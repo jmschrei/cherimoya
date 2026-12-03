@@ -47,6 +47,13 @@ from tangermeme._deep_lift_utils import _layer_normalization_terms
 from tangermeme.ersatz import dinucleotide_shuffle
 from tangermeme.utils import validate_input
 
+try:
+	# The rule moves to tangermeme in jmschrei/tangermeme#141; until a
+	# release ships it, `log_softmax_op` falls back to the copy below.
+	from tangermeme._deep_lift_utils import _log_softmax as _tangermeme_log_softmax
+except ImportError:
+	_tangermeme_log_softmax = None
+
 from ._deep_lift_shap_engine import Engine
 from .cheri import CONV_NORM_EPS
 from .cheri import FusedDilatedConvNorm
@@ -173,13 +180,19 @@ def log_softmax_op(module, grad_input, grad_output):
 	fall back, where their changes are below 1e-6, to a_ref and 1 / v_ref,
 	as tangermeme's softmax rule's do.
 
+	When the installed tangermeme has this rule, as
+	`tangermeme._deep_lift_utils._log_softmax`, it is called instead of the
+	copy here. The two compute the same thing.
+
 
 	Parameters
 	----------
 	module: torch.nn.LogSoftmax
 		The module being corrected, carrying the cached `module.input`,
 		the observed batch concatenated with the reference batch along the
-		first axis, and the axis it normalizes over as `module.dim`.
+		first axis, and the axis it normalizes over as `module.dim`. A `dim`
+		of None picks the axis torch's forward does: the first for an
+		input of zero, one or three dimensions, otherwise the second.
 
 	grad_input: tuple of torch.Tensor
 		The gradient torch would otherwise propagate. Unused.
@@ -201,9 +214,15 @@ def log_softmax_op(module, grad_input, grad_output):
 		If the module normalizes over the batch axis.
 	"""
 
+	if _tangermeme_log_softmax is not None:
+		grad, = _tangermeme_log_softmax(module, grad_input, grad_output)
+		return (grad.to(grad_output[0].dtype),)
+
 	dim = module.dim
-	if dim is None or dim < 0:
-		dim = module.input.ndim - 1 if dim is None else module.input.ndim + dim
+	if dim is None:
+		dim = 0 if module.input.ndim in (0, 1, 3) else 1
+	elif dim < 0:
+		dim = module.input.ndim + dim
 
 	if dim == 0:
 		raise ValueError("LogSoftmax over the batch axis is not supported. "

@@ -479,6 +479,57 @@ def test_log_softmax_op_rejects_the_batch_axis():
 		log_softmax_op(module, None, (torch.zeros(4, 3),))
 
 
+@pytest.fixture(params=["tangermeme", "local"])
+def log_softmax_source(request, monkeypatch):
+	"""Runs a test through tangermeme's copy of the rule, when the
+	installed tangermeme has one, and through the local fallback."""
+
+	import cherimoya.deep_lift_shap as dls
+	if request.param == "tangermeme":
+		if dls._tangermeme_log_softmax is None:
+			pytest.skip("the installed tangermeme has no LogSoftmax rule")
+	else:
+		monkeypatch.setattr(dls, "_tangermeme_log_softmax", None)
+	return request.param
+
+
+def test_log_softmax_op_dim_none_follows_torch(log_softmax_source):
+	"""With dim=None torch normalizes a 3-D input over its first axis,
+	the batch axis here, and a 4-D input over its second."""
+
+	module = types.SimpleNamespace(input=torch.zeros(4, 3, 5), dim=None)
+	with pytest.raises(ValueError, match="batch axis"):
+		log_softmax_op(module, None, (torch.zeros(4, 3, 5),))
+
+	gen = torch.Generator().manual_seed(2)
+	x, x_ref, g = (torch.randn(3, 6, 2, 5, generator=gen, dtype=torch.float64)
+		for _ in range(3))
+	assert torch.equal(_log_softmax_rule(x, x_ref, g, dim=None),
+		_log_softmax_rule(x, x_ref, g, dim=1))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float64])
+def test_log_softmax_op_keeps_the_gradient_dtype(log_softmax_source, dtype):
+	x, x_ref, g = (torch.randn(2, 9).to(dtype) for _ in range(3))
+	assert _log_softmax_rule(x, x_ref, g).dtype == dtype
+
+
+def test_log_softmax_op_matches_tangermeme(monkeypatch):
+	"""The local fallback and tangermeme's rule agree."""
+
+	import cherimoya.deep_lift_shap as dls
+	if dls._tangermeme_log_softmax is None:
+		pytest.skip("the installed tangermeme has no LogSoftmax rule")
+
+	gen = torch.Generator().manual_seed(3)
+	x, x_ref, g = (torch.randn(5, 40, generator=gen, dtype=torch.float64) * 4
+		for _ in range(3))
+	theirs = _log_softmax_rule(x, x_ref, g)
+	monkeypatch.setattr(dls, "_tangermeme_log_softmax", None)
+	torch.testing.assert_close(_log_softmax_rule(x, x_ref, g), theirs,
+		rtol=1e-12, atol=1e-14)
+
+
 def test_negative_entropy_needs_log_softmax_op(small_model):
 	"""Without `log_softmax_op` the log-softmax is treated as linear and
 	the negative entropy's attributions do not sum to its change."""
@@ -490,10 +541,20 @@ def test_negative_entropy_needs_log_softmax_op(small_model):
 
 	ops = attribution_ops()
 	with_rule = _worst_delta(model, X, references, ops)
-	del ops[torch.nn.LogSoftmax]
+	# Deleting the entry is not enough once tangermeme registers the rule
+	# itself; mapping the module to its plain gradient treats it as linear.
+	ops[torch.nn.LogSoftmax] = _linear
 	without_rule = _worst_delta(model, X, references, ops)
 
 	assert without_rule > 100 * with_rule
+
+
+def _linear(module, grad_input, grad_output):
+	"""A rule that keeps the ordinary gradient, as for a linear module."""
+	return grad_input
+
+
+_linear._reads = ()
 
 
 class _Log(torch.nn.Module):
