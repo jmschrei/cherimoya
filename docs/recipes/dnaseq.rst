@@ -30,7 +30,7 @@ Generate the pipeline JSON
        -m JASPAR_2024.meme \
        -n dnase_experiment \
        -o dnase.pipeline.json \
-       -u
+       -ps 0 -ns 1 -u
 
 Flag-by-flag:
 
@@ -39,9 +39,8 @@ Flag-by-flag:
 * No ``-pe`` (single-end reads).
 * No ``-f`` (the input is a BAM of aligned reads, not a fragment
   file).
-* No shift by default. If your protocol calls for a DNase I-specific
-  shift (some pipelines apply +1 / 0 to mark cut sites), set
-  ``-ps`` / ``-ns`` here.
+* ``-ps 0 -ns 1`` — 0 bp on + strand reads and +1 bp on − strand
+  reads. Use zero if the input is already shifted.
 
 For a stranded variant, omit ``-u``. Cherimoya will then produce two
 output tracks (+ and - strand) and the trained model will have
@@ -74,11 +73,6 @@ Steps invoked, in order:
 Notes
 -----
 
-* DNase-seq has historically been processed by many slightly
-  different protocols. If you trust the upstream pipeline that
-  produced the BAM, you can leave the shift parameters at 0; if you
-  produced the BAM yourself and want footprint-resolution
-  predictions, a small ``+1 / 0`` shift sometimes improves results.
 * Like ATAC-seq, DNase-seq peaks can vary significantly in summit
   height. The same ``max_jitter`` advice from the
   :doc:`atacseq` recipe applies.

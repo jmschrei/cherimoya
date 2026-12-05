@@ -4,6 +4,13 @@ Changelog
 Unreleased
 ----------
 
+Documentation
+~~~~~~~~~~~~~
+
+* The DNase-seq recipe and the bundled skill now recommend
+  ``-ps 0 -ns 1``, replacing ``+1 / 0``, which had the strands swapped.
+  The CLI tutorial's ATAC command no longer passes ``-f`` with ``-pe``.
+
 Attribution
 ~~~~~~~~~~~
 
