@@ -100,7 +100,7 @@ cherimoya pipeline-json \
 
 Note: `-i` is the ChIP signal (IP reads) and `-c` is the unenriched-DNA input control (optional).
 
-For unstranded paired-end ATAC-seq with the standard +4/−4 fragment shift (full recipe [here](https://cherimoya.readthedocs.io/en/latest/recipes/atacseq.html)):
+For unstranded paired-end ATAC-seq with the ChromBPNet +4/−4 shift (full recipe [here](https://cherimoya.readthedocs.io/en/latest/recipes/atacseq.html)):
 
 ```bash
 cherimoya pipeline-json \

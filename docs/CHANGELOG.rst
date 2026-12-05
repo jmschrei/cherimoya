@@ -4,6 +4,15 @@ Changelog
 Unreleased
 ----------
 
+Documentation
+~~~~~~~~~~~~~
+
+* The DNase-seq recipe and the bundled skill now recommend ChromBPNet's
+  shift, ``-ps 0 -ns 1``, replacing ``+1 / 0``, which put the +1 on the
+  wrong strand. The ATAC-seq shift is unchanged, ``-ps 4 -ns -4``,
+  now described as ChromBPNet's offset. The CLI tutorial's ATAC command
+  no longer passes ``-f`` together with ``-pe``.
+
 Attribution
 ~~~~~~~~~~~
 
