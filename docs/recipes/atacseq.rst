@@ -23,14 +23,12 @@ Inputs
 About the +4 / −4 shift
 -----------------------
 
-Tn5 transposes 9 bp apart and the standard correction many tools
-apply is +4 / −5. This recipe uses **+4 / −4** because the model treats
-the two end events symmetrically; the pipeline's own ``pos_shift`` and
-``neg_shift`` default to 0, so the shift has to be passed. 
-Apply the shift here, not upstream, and **don't double-shift** — 
-if your BAM is already shifted, set the shifts to zero, or to the relative
-offset if converting from +4 / -5. This idea was introduced with the
-ChromBPNet model.
+This recipe follows ChromBPNet, which found that +4 / −4 aligns the
+plus- and minus-strand Tn5 sequence preferences better than the other
+common convention, +4 / −5. ``pos_shift`` and ``neg_shift`` default to
+0, so pass them here, and don't double-shift: if the input is already
+shifted, use zero, or the difference from +4 / −4 (a +4 / −5 input
+needs ``-ns 1``).
 
 
 Generate the pipeline JSON
