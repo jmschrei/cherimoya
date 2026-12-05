@@ -74,7 +74,7 @@ For stranded ChIP-seq with input controls:
        -c control1.bam -c control2.bam \
        -m JASPAR_2024.meme -n my_experiment -o pipeline.json
 
-For unstranded paired-end ATAC-seq with the standard +4 / -4 fragment
+For unstranded paired-end ATAC-seq with the +4 / −4 fragment
 shift:
 
 .. code-block:: bash
@@ -83,7 +83,7 @@ shift:
        -s hg38.fa -p peaks.narrowPeak \
        -i fragments.bam -m JASPAR_2024.meme \
        -n atac_experiment -o pipeline.json \
-       -ps 4 -ns -4 -u -f -pe
+       -ps 4 -ns -4 -u -pe
 
 Repeating ``-i`` adds another signal file. Repeating ``-c`` adds
 another control. Repeating ``-p`` adds another peak file. The full
