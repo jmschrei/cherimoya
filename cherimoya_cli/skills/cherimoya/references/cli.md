@@ -18,11 +18,12 @@ exhaustive flag and JSON-key tables, defer to
 | Call seqlets from attributions | `seqlets` |
 | Measure a model's response to inserted motifs | `marginalize` |
 | Sample GC-matched negative regions | `negatives` |
+| Measure the read shift a BAM or fragment file carries | `detect-shift` |
 | Install this skill for Claude Code | `install-skill` |
 
 ## Two flag conventions
 
-- **`pipeline-json`, `negatives` and `install-skill` take direct CLI flags**
+- **`pipeline-json`, `negatives`, `detect-shift` and `install-skill` take direct CLI flags**
   (no JSON).
 - **Every other subcommand is driven by a JSON file passed with `-p,
   --parameters`.** Missing keys fall back to `cherimoya_cli/defaults.py`.
@@ -51,6 +52,13 @@ the command without them.
 `-b` bigwig (sets a min-counts threshold via `--beta`) · `-l` bin_width
 (0.02) · `-n` max_n_perc (0.1) · `-a` beta (0.5) · `-w` in_window (2114) ·
 `-x` out_window (1000) · `-v` verbose.
+
+## `detect-shift` flags (standalone)
+
+`-i` BAM or fragment file (required) · `-s` fasta (required) · `-a` assay,
+`atac` or `dnase` (`atac`) · `-c` chrom (first with enough reads) ·
+`-r` max_reads (2000000) · `-w` window (20). Prints JSON; exit 0 on a
+verdict, 1 `inconclusive`, 2 when it cannot measure.
 
 ## Key defaults (from `defaults.py`)
 

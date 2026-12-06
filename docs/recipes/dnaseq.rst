@@ -40,7 +40,9 @@ Flag-by-flag:
 * No ``-f`` (the input is a BAM of aligned reads, not a fragment
   file).
 * ``-ps 0 -ns 1`` — 0 bp on + strand reads and +1 bp on − strand
-  reads. Use zero if the input is already shifted.
+  reads. Use zero if the input is already shifted;
+  ``cherimoya detect-shift -i dnase.bam -s hg38.fa -a dnase`` reports which
+  shift a file carries (see :doc:`../cli`).
 
 For a stranded variant, omit ``-u``. Cherimoya will then produce two
 output tracks (+ and - strand) and the trained model will have

@@ -56,15 +56,19 @@ confirm (see the flag/filetype check in `references/input-files.md`).
 - **Paired-end read BAM** (`atac.bam`): `-u -ps 4 -ns -4 -pe`
 - **Fragment file** (`atac.fragments.tsv.gz`): `-u -ps 4 -ns -4 -f`
   (`-f`, not `-pe` — see the table.)
-- **Ask whether the data is already shifted.** Many pipelines (10x/CellRanger/
-  ArchR-derived fragments) pre-apply the Tn5 shift; applying it twice is wrong.
-  If already shifted, drop `-ps`/`-ns` (keep `-u` and the reads/fragments flag).
+- **Ask whether the data is already shifted, or measure it.** Many pipelines
+  (10x/CellRanger/ArchR-derived fragments) pre-apply the Tn5 shift; applying it
+  twice is wrong. `cherimoya detect-shift -i FILE -s GENOME.fa` reports the
+  verdict: `none` → `-ps 4 -ns -4`; `+4/-4` → drop `-ps`/`-ns` (keep `-u` and
+  the reads/fragments flag); `+4/-5` → `-ps 0 -ns 1`; `inconclusive` → ask.
 
 ### DNase-seq (unstranded, single-end, 0 / +1 shift)
 Typically a single-end read BAM modeled as one unstranded track:
 `-u -ps 0 -ns 1`: 0 bp on + strand reads and +1 bp on − strand reads.
 - No `-pe` (single-end), no `-f` (aligned reads, not fragments).
-- Already-shifted input: drop `-ps`/`-ns`.
+- Already-shifted input: drop `-ps`/`-ns`. `cherimoya detect-shift -i FILE -s
+  GENOME.fa -a dnase` reports `none` → `-ps 0 -ns 1`; `0/+1` → drop
+  `-ps`/`-ns`; `inconclusive` → ask.
 - For a paired-end DNase read BAM, add `-pe`; for a stranded variant, omit `-u`.
 
 ### ChIP-seq (TF or histone)
