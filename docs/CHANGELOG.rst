@@ -26,6 +26,17 @@ Attribution
   differ from tangermeme's by floating-point rounding; ``fast=False``
   gives tangermeme's.
 
+Command line
+~~~~~~~~~~~~
+
+* ``cherimoya detect-shift`` measures the read shift a BAM or fragment
+  file already carries and prints it as JSON: the symmetry axes of the
+  base profile around plus-strand starts and minus-strand ends, and the
+  strand offset, whose negative is ``pos_shift + neg_shift``. ``--assay
+  atac`` names the shift ``none``, ``+4/-4`` or ``+4/-5``; ``--assay
+  dnase`` names it ``none`` or ``0/+1``. ``pysam`` is now a direct
+  dependency.
+
 
 v0.3.1
 ------
