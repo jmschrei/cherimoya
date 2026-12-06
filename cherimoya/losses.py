@@ -89,7 +89,6 @@ def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
 		averaged across examples.
 	"""
 
-	# Per-channel true counts: (n, n_outputs).
 	y_per_track = y.sum(dim=-1)
 
 	if signal_groups is not None:
@@ -99,8 +98,6 @@ def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
 				"sum(signal_groups)={} does not match y.shape[1]={}"
 				.format(sum(signal_groups), y_per_track.shape[-1]))
 
-	# Restrict the profile loss to peak examples when labels are given;
-	# the count loss always runs on the full batch (below).
 	if labels is not None:
 		y_prof = y[labels == 1]
 		logits_prof = y_hat_logits[labels == 1]
@@ -108,19 +105,6 @@ def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
 		y_prof = y
 		logits_prof = y_hat_logits
 
-	# Profile loss. Each signal group is scored as a single multinomial
-	# over its channels and length jointly: the group's logits are
-	# flattened to (n, group_channels * length), one log_softmax is
-	# applied, and one MNLL is computed over the flattened axis. This
-	# couples a stranded (+, -) pair so the relative magnitude between its
-	# strands is part of the objective, matching how
-	# ExpectedCountsWrapper spreads a group's counts at inference.
-	#
-	# When every group is size one (the accessibility / unstranded
-	# multi-task case, and the signal_groups=None fallback) a joint
-	# softmax over a one-channel group is identical to a per-channel
-	# softmax over length, so this path is taken via the vectorized
-	# branch below and is bit-identical to the pre-grouping code.
 	groups = ([1] * y_prof.shape[1] if signal_groups is None
 		else list(signal_groups))
 
@@ -139,9 +123,6 @@ def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
 			offset += g
 		profile_loss = torch.stack(per_group)
 
-	# Per-group true counts (sum over each group's channels) so the count
-	# target matches the per-group count head. Skipped for the all-size-one
-	# case (pure identity) to avoid an unnecessary copy.
 	if signal_groups is not None and len(signal_groups) != y_per_track.shape[-1]:
 		groups_t = torch.tensor(signal_groups, device=y_per_track.device)
 		group_idx = torch.repeat_interleave(
@@ -154,7 +135,6 @@ def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
 		y_per_group.index_add_(1, group_idx, y_per_track)
 		y_per_track = y_per_group
 
-	# Count loss: per-example per-group squared error, then mean over examples.
 	count_sq_err = (torch.log(y_per_track + 1) - y_hat_logcounts) ** 2
 	count_loss = count_sq_err.mean(dim=0)
 

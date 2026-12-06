@@ -51,7 +51,6 @@ from cherimoya import Cherimoya
 from cherimoya.deep_lift_shap import attribution_ops
 
 
-# The submodule, not the function of the same name.
 TDLS = importlib.import_module("tangermeme.deep_lift_shap")
 
 

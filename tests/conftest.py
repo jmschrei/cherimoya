@@ -2,9 +2,6 @@
 
 import os
 
-# Disable torch.compile globally for the test suite. Tests need to run
-# quickly, deterministically, and on CPU; the compiled forward path adds
-# minutes of warm-up and isn't what we're trying to verify here.
 os.environ.setdefault("TORCH_COMPILE_DISABLE", "1")
 os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 
@@ -37,8 +34,6 @@ def device():
 
 
 def pytest_collection_modifyitems(config, items):
-	# Skip tests marked `cuda` when no GPU is available, and `triton` when
-	# Triton isn't usable (no GPU or no install).
 	skip_cuda = pytest.mark.skip(reason="No CUDA device available")
 	skip_triton = pytest.mark.skip(reason="Triton requires CUDA and an install")
 	for item in items:

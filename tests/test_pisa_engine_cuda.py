@@ -33,16 +33,11 @@ K = 3
 N = 4
 CHANNEL = {"A": 0, "B": 2, "C": 0}
 ACCURACY_MEDIAN, ACCURACY_MAX = 1e-4, 2e-4
-# The kernels in IEEE float32 sit within 1e-5 of float64 at the median and
-# 5e-5 at the max; a block's product off by 0.1% read 9.7e-5 at the median.
 PATH_MEDIAN, PATH_MAX = 2e-5, 1e-4
 MEMORY_FACTOR = 1.3
 RERUN_MAX = 1e-6
 REAL_K, REAL_B, REAL_PEAKS, REAL_LENGTH = 20, 50, 2, 2114
 RETAINED_MAX = 100e6
-# Tiny models that take each kernel path at a filter count configs A to C do
-# not reach: (filters, length, outputs_per_chunk, path). By position needs
-# at least `position_min_outputs` outputs per chunk.
 PATHS = [(32, 1024, None, "position"), (64, 512, None, "position"),
 	(256, 1024, None, "position"), (128, 512, 8, "block")]
 
@@ -125,7 +120,6 @@ def _inaccurate(name, attr, truth, bounds=(ACCURACY_MEDIAN, ACCURACY_MAX)):
 	return ["{}: median {:.3g}, max {:.3g}".format(name, median, largest)]
 
 
-##
 
 
 @pytest.mark.triton
@@ -150,7 +144,7 @@ def test_the_cuda_passes_are_as_accurate_as_the_cpu(config, ieee_kernels,
 	eager = _engine(config, eager=True).run(X, R).attr
 	counters.clear()
 	compiled = _engine(config).run(X, R).attr
-	assert counters["stats"]["unique_graphs"] >= 2  # it did compile
+	assert counters["stats"]["unique_graphs"] >= 2
 
 	failures = (_inaccurate("cpu", cpu, truth) + _inaccurate("eager", eager,
 		truth) + _inaccurate("compiled", compiled, truth))

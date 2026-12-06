@@ -24,10 +24,6 @@ def run(args):
 	if parameters["skip"]:
 		return
 
-	# Flatten any structured (list-of-lists) signals/controls so they
-	# can be handed to extract_loci. The model's own signal_groups
-	# (recovered below from the loaded checkpoint) drives count pooling
-	# under calculate_performance_measures.
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
 	parameters["signals"] = signal_files
@@ -43,8 +39,6 @@ def run(args):
 		"count_mse",
 	]
 
-	# Over peaks and negatives together, and NaN without negatives. The
-	# measures above are over the peaks alone.
 	negative_measure_names = [
 		"all_count_pearson",
 		"all_count_spearman",
@@ -66,7 +60,6 @@ def run(args):
 			parameters["chroms"], parameters["performance_filename"]))
 		return
 
-	# Centered as the training peaks are; negatives have no summit column.
 	examples = extract_loci(
 		sequences=parameters["sequences"],
 		signals=parameters["signals"],
@@ -82,8 +75,6 @@ def run(args):
 		verbose=parameters["verbose"],
 	)
 
-	# The negatives follow the peaks, which are the first `n_peaks` rows.
-	# The key is optional, so that JSONs written before it still run.
 	n_peaks = len(examples[0])
 	negatives = parameters.get("negatives")
 	if negatives is not None and len(_interleave_loci(negatives,
@@ -147,9 +138,6 @@ def run(args):
 		y_hat_logits = (y_hat_logits + y_hat_logits_rc) / 2
 		y_hat_logcounts = (y_hat_logcounts + y_hat_logcounts_rc) / 2
 
-	# Prefer the model's own grouping over whatever the caller passed
-	# in the JSON — the checkpoint is authoritative about how its count
-	# head is laid out.
 	model_signal_groups = getattr(model, "signal_groups", None)
 	if model_signal_groups is None:
 		model_signal_groups = signal_groups
@@ -165,16 +153,6 @@ def run(args):
 			y_hat_logcounts, signal_groups=model_signal_groups,
 			measures=["count_pearson", "count_spearman", "count_mse"])
 
-	# Build one row per signal group. Profile metrics come back shape
-	# (n_loci, sum(signal_groups)) — average over each group's channel
-	# slice and the locus dim. Count metrics already arrive at
-	# (n_groups,) when signal_groups is given, so the per-group value
-	# is just the i-th element.
-	#
-	# For a single-group model the output reduces to one row that is
-	# byte-identical to the legacy `.mean()`-over-everything line:
-	# the profile slice is the whole tensor (one group spans every
-	# channel), and the count vector has length 1.
 	groups = model_signal_groups or [y_hat_logits.shape[1]]
 	rows = []
 	offset = 0

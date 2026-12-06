@@ -79,7 +79,6 @@ def _cheri_conv(x, w, dilation):
 		The convolved tensor, in the same dtype as `x`.
 	"""
 
-	# F.conv1d expects (N, C, L) input and (C, 1, 3) weight for depthwise.
 	weight = w.t().unsqueeze(1).contiguous()
 	x_t = x.transpose(1, 2).contiguous()
 	y_t = F.conv1d(x_t, weight, padding=dilation, dilation=dilation,
@@ -123,7 +122,6 @@ def _cheri_conv_norm_cpu(x, w, dilation, eps=CONV_NORM_EPS):
 
 	y = _cheri_conv(x, w, dilation)
 
-	# Per-example layer norm across all (L, C) positions.
 	flat = y.reshape(N, -1).float()
 	mean = flat.mean(dim=1, keepdim=True)
 	var = flat.var(dim=1, keepdim=True, unbiased=False)
@@ -513,17 +511,6 @@ if HAS_TRITON:
 	###
 	# FWD-ONLY KERNELS FOR INFERENCE, E.G., SATURATION MUTAGENESIS
 	###
-	# When gradients are not needed (e.g., model.eval() under no_grad),
-	# the entire CheriBlock forward — 3-tap conv, per-example layer
-	# norm, MLP expansion + GELU + contraction, residual add — fuses
-	# into two GPU passes instead of the five separate ops the training
-	# path uses. Linear weights are cast to bf16 for fp32 inputs (the
-	# typical training/inference setup): this trades ~1.4e-04 max-abs
-	# on the default model's profile logits for ~2x throughput on
-	# Hopper. If tight fp32-input
-	# parity is required, change `_cast_weights` to keep dt=X.dtype
-	# unconditionally and verify that tl.dot compiles with fp32
-	# operands on the target hardware.
 
 	@triton.jit
 	def _fwd_inf_gelu(x):
@@ -533,8 +520,6 @@ if HAS_TRITON:
 		return x * tl.sigmoid(1.5957691216057308 * x * (1.0 + 0.044715 * x * x))
 
 
-	# Stats prepass: 3-tap dilated conv + per-N (sum, sq_sum) -> mean / rstd.
-	# Two-stage so the per-N reductions are atomic-free.
 	@triton.autotune(
 		configs=[triton.Config({}, num_warps=nw, num_stages=ns)
 		         for nw, ns in itertools.product([4, 8, 16], [2, 3, 4, 5])],
@@ -650,7 +635,6 @@ if HAS_TRITON:
 		mask_c = offs_c < C
 		offs_hk = tl.arange(0, BLOCK_HK)
 
-		# Per-row (N, L) split. (N,) buffers are tiny and L2-resident.
 		n_idx = offs_m // L
 		l_idx = offs_m - n_idx * L
 		mean = tl.load(Mean_ptr + n_idx, mask=mask_m, other=0.0)
@@ -696,7 +680,6 @@ if HAS_TRITON:
 			h_post = _fwd_inf_gelu(z).to(W1_ptr.dtype.element_ty)
 			acc += tl.dot(h_post, w2, out_dtype=tl.float32)
 
-		# Residual. In RECOMPUTE_CONV the address matches x_c (L1/L2 hit).
 		res_ptr_base = Y_ptr if RECOMPUTE_CONV else Res_ptr
 		res_stride   = stride_xm if RECOMPUTE_CONV else stride_rm
 		res = tl.load(res_ptr_base + offs_m[:, None] * res_stride + offs_c[None, :],
@@ -723,14 +706,11 @@ if HAS_TRITON:
 		rstd    = torch.empty((N,), dtype=torch.float32, device=x.device)
 
 		if write_y:
-			# bf16 storage halves y bandwidth at fp32 input; LN rescales
-			# any precision loss (conv output is unit-scale so well within
-			# bf16 range).
 			y_dtype = torch.bfloat16 if x.dtype == torch.float32 else x.dtype
 			y = torch.empty(x.shape, dtype=y_dtype, device=x.device)
 			y_arg = y
 		else:
-			y, y_arg = None, x  # any valid pointer; kernel won't write
+			y, y_arg = None, x
 
 		_fwd_inf_stats_kernel[(N, NUM_PARTIALS)](
 			x, w, y_arg, sum_buf, sq_buf,
@@ -785,7 +765,6 @@ if HAS_TRITON:
 		fp32:      materialize y as bf16 (3 fp32 X re-reads exceed the
 		           savings)."""
 
-		# The kernels index memory as contiguous; see fused_dilated_conv_norm.
 		X = X.contiguous()
 		recompute_conv = (X.dtype != torch.float32)
 		y, mean, rstd = _fwd_inf_run_stats(X, conv_w, dilation,

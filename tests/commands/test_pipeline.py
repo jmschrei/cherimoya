@@ -13,13 +13,9 @@ from cherimoya_cli.defaults import default_pipeline_parameters
 from cherimoya_cli.utils import merge_parameters
 
 
-# The keys a generated JSON always carries and a hand-written one may
-# not. Each has a default, so merging has to fill it in rather than
-# leaving the key absent for `pipeline.run` to trip over.
 OPTIONAL_KEYS = ("motifs", "model", "controls")
 
 
-##
 
 
 @pytest.mark.parametrize("key", OPTIONAL_KEYS)

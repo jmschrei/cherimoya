@@ -13,18 +13,13 @@ from cherimoya.io import (PeakGenerator, PeakNegativeSampler,
 
 def _make_sampler(n_peaks=8, n_negs=8, in_window=20, out_window=10,
 		max_jitter=4, controls=False, **kwargs):
-	# Allocate enough length for jitter on both sides.
 	in_len = in_window + 2 * max_jitter
 	out_len = out_window + 2 * max_jitter
 
 	peak_seqs = torch.zeros(n_peaks, 4, in_len)
-	# Mark each peak with a unique flag in channel 0 for traceability.
 	for i in range(n_peaks):
 		peak_seqs[i, 0, :] = float(i + 1)
 
-	# Deterministic signal data so repeat calls to _make_sampler produce
-	# bit-identical fixtures (otherwise determinism tests below would
-	# fail because the signal tensors differ run-to-run).
 	g = torch.Generator().manual_seed(12345)
 	peak_signals = torch.randint(0, 5, (n_peaks, 1, out_len),
 		generator=g).float()
@@ -38,7 +33,6 @@ def _make_sampler(n_peaks=8, n_negs=8, in_window=20, out_window=10,
 	peak_ctl = torch.zeros(n_peaks, 1, in_len) if controls else None
 	neg_ctl = torch.zeros(n_negs, 1, in_len) if controls else None
 
-	# Default the seed so tests are deterministic unless overridden.
 	kwargs.setdefault('random_state', 0)
 
 	sampler = PeakNegativeSampler(
@@ -60,7 +54,6 @@ def _make_sampler(n_peaks=8, n_negs=8, in_window=20, out_window=10,
 
 def test_len_combines_peaks_and_negative_ratio():
 	sampler = _make_sampler(n_peaks=10, n_negs=20, negative_ratio=0.1)
-	# 10 peaks + 0.1 * 10 = 1 negatives => length 11.
 	assert len(sampler) == 11
 
 
@@ -95,7 +88,7 @@ def test_peak_ordering_stable_within_an_epoch():
 	assert sorted(sampler.peak_ordering.tolist()) == list(range(16))
 
 	ordering_initial = sampler.peak_ordering.copy()
-	for idx in range(6):  # includes idx==0
+	for idx in range(6):
 		sampler[idx]
 		assert numpy.array_equal(sampler.peak_ordering, ordering_initial)
 
@@ -123,7 +116,7 @@ def test_wrap_around_triggers_reshuffle():
 		sampler[idx]
 	ordering_before_wrap = sampler.peak_ordering.copy()
 
-	sampler[2]   # wrap-around
+	sampler[2]
 	assert not numpy.array_equal(sampler.peak_ordering, ordering_before_wrap)
 
 
@@ -132,7 +125,6 @@ def test_no_reshuffle_when_shuffle_false():
 
 	sampler = _make_sampler(n_peaks=16, n_negs=4, negative_ratio=0,
 		max_jitter=1, shuffle=False)
-	# peak_ordering should be the identity in every epoch.
 	expected = numpy.arange(16)
 	for idx in [3, 4, 5, 0, 1, 2]:
 		sampler[idx]
@@ -147,7 +139,6 @@ def _draw_epoch(sampler, n=None):
 	out = []
 	for i in range(n):
 		X, y, label = sampler[i]
-		# Use a small fingerprint so we don't compare large tensors.
 		out.append((int(label), float(X[0, 0]), float(y[0, 0])))
 	return out
 
@@ -178,24 +169,15 @@ def test_getitem_is_pure_within_an_epoch():
 	sampler = _make_sampler(n_peaks=16, n_negs=8, negative_ratio=0.5,
 		max_jitter=2, random_state=5)
 	first = sampler[3]
-	# Visit some other indices, all monotonically increasing so we don't
-	# wrap into a new epoch.
 	sampler[5]; sampler[7]
-	# Now go back. This will wrap and prepare the next epoch — the value
-	# at idx=3 in the *next* epoch may differ. Compare within the same
-	# epoch instead by re-indexing forward.
 	sampler[8]
-	again_at_3 = sampler[3]   # wraps to a new epoch
-	# In the same epoch (epoch 0), the idx=3 result must reproduce when
-	# we rebuild a fresh sampler.
+	again_at_3 = sampler[3]
 	fresh = _make_sampler(n_peaks=16, n_negs=8, negative_ratio=0.5,
 		max_jitter=2, random_state=5)
 	again_in_fresh_epoch_0 = fresh[3]
 	assert torch.equal(first[0], again_in_fresh_epoch_0[0])
 	assert torch.equal(first[1], again_in_fresh_epoch_0[1])
 	assert first[2] == again_in_fresh_epoch_0[2]
-	# And the post-wrap reindex sees epoch 1 content, which differs from
-	# epoch 0 with high probability.
 	assert (
 		not torch.equal(again_at_3[0], first[0])
 		or not torch.equal(again_at_3[1], first[1])
@@ -213,14 +195,11 @@ def test_each_peak_drawn_exactly_once_per_epoch():
 	for i in range(len(sampler)):
 		X, _, label = sampler[i]
 		marker = int(X[0, 0].item())
-		# _make_sampler bakes a positive marker into peak rows and a
-		# negative marker into negative rows.
 		if label == 1:
 			peaks_drawn.append(marker)
 		else:
 			negatives_drawn.append(marker)
 	assert sorted(peaks_drawn) == list(range(1, 33))
-	# 16 negative draws, every marker in [-16, -1].
 	assert len(negatives_drawn) == 16
 	assert all(-16 <= m <= -1 for m in negatives_drawn)
 
@@ -426,8 +405,6 @@ def test_max_jitter_zero_returns_full_slice():
 		assert label == 1
 		assert X.shape == (4, 12)
 		assert y.shape == (1, 6)
-		# The whole peak row was filled with the same marker, so the
-		# offset-0 slice should be uniformly that value.
 		marker = X[0, 0].item()
 		assert (X[0] == marker).all()
 
@@ -470,8 +447,6 @@ def test_reverse_complement_flips_when_enabled():
 		if label != 1:
 			continue
 		peak_draws += 1
-		# Each unflipped peak has a positive marker in channel 0; flipping
-		# along (0, 1) puts a zero there.
 		if X[0, 0].item() == 0.0:
 			flipped += 1
 	assert peak_draws == 200
@@ -523,19 +498,6 @@ def test_normalize_signal_groups_rejects_bad_types():
 
 
 # --- Contract with the `cherimoya pipeline` command's bam2bw rewrite ----
-#
-# `cherimoya_cli/commands/pipeline.py` rewrites `signals` and `controls`
-# to two specific literal forms after `bam2bw` converts BAM/SAM/etc to
-# bigWigs. Both forms MUST resolve to a single group whose size matches
-# the strandedness:
-#
-#   unstranded=True  -> ``[name + ".bw"]``                    -> groups=[1]
-#   unstranded=False -> ``[[name + ".+.bw", name + ".-.bw"]]`` -> groups=[2]
-#
-# If either side of this contract changes (the pipeline drops the inner
-# list wrapper, or `normalize_signal_groups` re-interprets a singleton
-# list of strings), BAM-input pipeline runs would silently regress to
-# the original RC scrambling bug. These tests pin both forms in place.
 
 def test_pipeline_bam2bw_unstranded_form_is_one_unstranded_group():
 	flat, groups = normalize_signal_groups(["my_experiment.bw"])
@@ -574,7 +536,7 @@ def test_pipeline_bam2bw_control_stranded_form_is_one_stranded_pair():
 	[2, 1, 3],
 ])
 def test_validate_signal_groups_accepts_valid(groups):
-	_validate_signal_groups(groups)   # no raise
+	_validate_signal_groups(groups)
 
 
 def test_validate_signal_groups_rejects_empty():
@@ -590,12 +552,12 @@ def test_validate_signal_groups_rejects_non_list():
 
 
 @pytest.mark.parametrize("bad", [
-	[0],          # zero-size group
-	[1, 0],       # one of several is zero
-	[-1, 2],      # negative
-	[1, 1.5],     # float
-	[1, "2"],     # string
-	[1, True],    # bool — sneaky, isinstance(True, int) is True in plain Python
+	[0],
+	[1, 0],
+	[-1, 2],
+	[1, 1.5],
+	[1, "2"],
+	[1, True],
 ])
 def test_validate_signal_groups_rejects_bad_values(bad):
 	with pytest.raises(ValueError, match="positive ints"):
@@ -658,9 +620,6 @@ def _fake_extract_loci_factory(n=16, outlier_idx=None,
 
 
 def _patch_extract_loci(fake):
-	# tangermeme.io.extract_loci is re-exported as
-	# cherimoya.io.extract_loci by the `from ... import extract_loci`
-	# at the top of io.py, so patch the *bound* name in cherimoya.io.
 	return mock.patch('cherimoya.io.extract_loci', side_effect=fake)
 
 
@@ -756,7 +715,6 @@ def test_peak_generator_dict_signals_default_to_all_unstranded():
 		loader = PeakGenerator(**_minimal_peakgen_kwargs(
 			signals=dict_signals))
 
-	# All groups size 1 -> permutation is identity.
 	assert torch.equal(loader.dataset.signal_perm,
 		torch.tensor([0, 1, 2], dtype=torch.long))
 
@@ -808,7 +766,6 @@ def test_peak_generator_single_group_outlier_matches_legacy():
 		loader = PeakGenerator(**_minimal_peakgen_kwargs(
 			signals=["atac.bw"]))
 
-	# The outlier is filtered out of the peak set.
 	assert loader.dataset.peak_signals.shape[0] == N - 1
 
 
@@ -821,15 +778,13 @@ def test_peak_generator_per_group_outlier_or_logic():
 
 	N = 32
 
-	# Channel 0 baseline = 1, channel 1 baseline = 100. Both have
-	# their own outlier, at separate indices.
 	def fake(loci, sequences, signals, in_signals, chroms, in_window,
 			out_window, max_jitter, min_counts, max_counts, summits,
 			exclusion_lists, ignore, return_mask, verbose):
 		y = torch.ones(N, 2, out_window)
 		y[:, 1, :] = 100.0
-		y[5, 0, :] = 1_000_000.0    # outlier in group 0 only
-		y[19, 1, :] = 100_000_000.0  # outlier in group 1 only
+		y[5, 0, :] = 1_000_000.0
+		y[19, 1, :] = 100_000_000.0
 		X = torch.zeros(N, 4, in_window)
 		mask = torch.ones(N, dtype=torch.bool)
 		return X, y, mask
@@ -838,18 +793,16 @@ def test_peak_generator_per_group_outlier_or_logic():
 		loader = PeakGenerator(**_minimal_peakgen_kwargs(
 			signals=["a.bw", "b.bw"]))
 
-	# Both outliers should be filtered; legacy behavior would've
-	# missed the lower-magnitude one because it'd be drowned out.
 	assert loader.dataset.peak_signals.shape[0] == N - 2
 
 
 @pytest.mark.parametrize("groups,expected_perm", [
 	([1], [0]),
-	([1, 1, 1], [0, 1, 2]),                # all unstranded -> identity
-	([2], [1, 0]),                          # single stranded pair -> swap
-	([1, 2], [0, 2, 1]),                    # unstranded + stranded
-	([2, 1], [1, 0, 2]),                    # stranded + unstranded
-	([1, 2, 1, 2], [0, 2, 1, 3, 5, 4]),     # multiple groups, mixed
+	([1, 1, 1], [0, 1, 2]),
+	([2], [1, 0]),
+	([1, 2], [0, 2, 1]),
+	([2, 1], [1, 0, 2]),
+	([1, 2, 1, 2], [0, 2, 1, 3, 5, 4]),
 ])
 def test_channel_permutation_from_groups(groups, expected_perm):
 	perm = channel_permutation_from_groups(groups)
@@ -877,9 +830,6 @@ def _make_multichannel_sampler(group_sizes, control_group_sizes=None,
 		peak_seqs[i, 0, :] = float(i + 1)
 	neg_seqs = torch.zeros(1, 4, in_len)
 
-	# Signal: channel c has value (c+1) everywhere. Length positions are
-	# numbered 0..out_len-1 in channel-relative units so we can also see
-	# the length flip.
 	peak_signals = torch.zeros(n_peaks, n_signal_ch, out_len)
 	for c in range(n_signal_ch):
 		for p in range(out_len):
@@ -947,7 +897,6 @@ def test_signal_perm_validates_channel_count():
 	)
 	with pytest.raises(ValueError, match="signal_perm length"):
 		PeakNegativeSampler(signal_perm=torch.arange(2), **sampler_kwargs)
-	# Matching length is accepted.
 	PeakNegativeSampler(signal_perm=torch.arange(3), **sampler_kwargs)
 
 
@@ -955,18 +904,15 @@ def test_unstranded_group_does_not_swap_under_rc():
 	"""A 1-channel (unstranded) group must keep its channel in place
 	under RC — only the length dim flips."""
 
-	# Single unstranded track: perm = [0]; RC leaves channel identity.
 	sampler, peak_signals, _ = _make_multichannel_sampler(
 		group_sizes=[1], n_peaks=16)
 
 	rc_idx, non_rc_idx = _rc_idx(sampler, 16)
 	assert rc_idx is not None and non_rc_idx is not None
 
-	# Non-RC sample: matches the source slice exactly.
 	X, y, _ = sampler[non_rc_idx]
 	assert torch.equal(y, peak_signals[sampler._source_idx[non_rc_idx]])
 
-	# RC sample: channel 0 stays at index 0; length is reversed.
 	X, y, _ = sampler[rc_idx]
 	src = sampler._source_idx[rc_idx]
 	expected = peak_signals[src].flip(-1)
@@ -985,7 +931,6 @@ def test_stranded_pair_swaps_under_rc():
 
 	X, y, _ = sampler[rc_idx]
 	src = sampler._source_idx[rc_idx]
-	# Expected: channels swapped, then length reversed.
 	expected = peak_signals[src][[1, 0]].flip(-1)
 	assert torch.equal(y, expected)
 
@@ -1000,23 +945,15 @@ def test_mixed_unstranded_and_stranded_under_rc():
 
 	rc_idx, non_rc_idx = _rc_idx(sampler, 16)
 
-	# Non-RC: identity (no permutation, no length flip).
 	X, y, _ = sampler[non_rc_idx]
 	src = sampler._source_idx[non_rc_idx]
 	assert torch.equal(y, peak_signals[src])
 
-	# RC: permutation [0, 2, 1] (unstranded stays put; pair swaps),
-	# then length reversed.
 	X, y, _ = sampler[rc_idx]
 	src = sampler._source_idx[rc_idx]
 	expected = peak_signals[src][[0, 2, 1]].flip(-1)
 	assert torch.equal(y, expected)
 
-	# Critically: under RC, the unstranded channel's per-bp values must
-	# come from the SOURCE unstranded channel (not the TF-minus
-	# channel). That's the exact regression the old `flip(yi, [0, 1])`
-	# caused. Verify the marker value lives in channel 0 either way.
-	# Channel 0 markers are 100..100+out_len-1 (forward) or reversed.
 	assert y[0, 0].item() >= 100 and y[0, 0].item() < 200
 
 
@@ -1049,22 +986,11 @@ def test_control_perm_follows_same_rule_under_rc():
 
 
 @pytest.mark.parametrize("signal_group_sizes,control_group_sizes", [
-	# Stranded signal + unstranded control: signal swaps, control just
-	# flips length.
 	([2],       [1]),
-	# Stranded signal + stranded control: both swap independently.
 	([2],       [2]),
-	# Mixed signal + stranded control: the user's third scenario —
-	# unstranded ATAC + stranded TF signals plus a stranded input
-	# control. Each grouping is computed independently.
 	([1, 2],    [2]),
-	# Mixed signal + unstranded control.
 	([1, 2],    [1]),
-	# Mixed signal + mixed control with a *different* group layout —
-	# confirms signal and control groupings are fully orthogonal.
 	([1, 2],    [1, 1, 2]),
-	# Two stranded signal groups + one stranded control: every group
-	# is its own little swap.
 	([2, 2],    [2]),
 ])
 def test_signal_and_control_grouping_are_independent_under_rc(
@@ -1084,13 +1010,11 @@ def test_signal_and_control_grouping_are_independent_under_rc(
 	rc_idx, non_rc_idx = _rc_idx(sampler, 24)
 	assert rc_idx is not None and non_rc_idx is not None
 
-	# Non-RC: both tensors come through untouched.
 	X, X_ctl, y, _ = sampler[non_rc_idx]
 	src = sampler._source_idx[non_rc_idx]
 	assert torch.equal(y, peak_signals[src])
 	assert torch.equal(X_ctl, peak_controls[src])
 
-	# RC: each tensor gets its own group's permutation, then length flip.
 	X, X_ctl, y, _ = sampler[rc_idx]
 	src = sampler._source_idx[rc_idx]
 
@@ -1108,13 +1032,12 @@ def test_signal_and_control_can_have_different_group_counts():
 	are an independent input modality, not a per-signal-group thing."""
 
 	sampler, _, _ = _make_multichannel_sampler(
-		group_sizes=[1, 2, 1],          # 3 signal groups
-		control_group_sizes=[2],         # 1 control group
+		group_sizes=[1, 2, 1],
+		control_group_sizes=[2],
 		n_peaks=8)
-	# Smoke: every index produces a valid sample.
 	for i in range(len(sampler)):
 		out = sampler[i]
-		assert len(out) == 4   # X, X_ctl, y, label
+		assert len(out) == 4
 
 
 def test_no_perm_falls_back_to_length_only_flip():
@@ -1125,13 +1048,11 @@ def test_no_perm_falls_back_to_length_only_flip():
 
 	sampler, peak_signals, _ = _make_multichannel_sampler(
 		group_sizes=[3], n_peaks=16)
-	# Override: pretend the caller did not pass a perm.
 	sampler.signal_perm = None
 
 	rc_idx, _ = _rc_idx(sampler, 16)
 	X, y, _ = sampler[rc_idx]
 	src = sampler._source_idx[rc_idx]
-	# Channels in their original order, length reversed.
 	expected = peak_signals[src].flip(-1)
 	assert torch.equal(y, expected)
 

@@ -96,7 +96,6 @@ def _inaccurate(name, attr, truth):
 	return ["{}: median {:.3g}, max {:.3g}".format(name, median, largest)]
 
 
-##
 
 
 @pytest.mark.triton
@@ -116,7 +115,7 @@ def test_the_cuda_passes_are_as_accurate_as_the_cpu(config, dynamo_enabled,
 	eager = _engine(config, eager=True).run(X, R).attr
 	counters.clear()
 	compiled = _engine(config).run(X, R).attr
-	assert counters["stats"]["unique_graphs"] >= 2  # it did compile
+	assert counters["stats"]["unique_graphs"] >= 2
 
 	failures = (_inaccurate("cpu", cpu, truth) + _inaccurate("eager", eager,
 		truth) + _inaccurate("compiled", compiled, truth))

@@ -18,7 +18,6 @@ from cherimoya_cli.defaults import default_evaluate_parameters
 from cherimoya_cli.defaults import default_marginalize_parameters
 
 
-# Every subcommand that loads a model, and so has to carry both knobs.
 ALL_DEFAULTS = {
 	"attribute": default_attribute_parameters,
 	"evaluate": default_evaluate_parameters,
@@ -47,11 +46,7 @@ def _captured_load_kwargs(command, tmp_path, **overrides):
 
 	cfg = dict(ALL_DEFAULTS[command])
 	cfg["model"] = "m.torch"
-	# `evaluate` reads `signals` before it loads the model, and its default
-	# is null, so it has to be supplied here.
 	cfg.setdefault("signals", ["s.bw"])
-	# `attribute` loads uncompiled for DeepLIFT whatever `compile` says
-	# (see test_attribute.py); the knob applies to its ISM path.
 	if command == "attribute":
 		cfg["algorithm"] = "saturation_mutagenesis"
 	cfg.update(overrides)
@@ -70,7 +65,6 @@ def _captured_load_kwargs(command, tmp_path, **overrides):
 	return captured
 
 
-##
 
 
 @pytest.mark.parametrize("command", ["evaluate", "marginalize"])
@@ -123,8 +117,6 @@ def test_pipeline_shares_the_compile_setting(tmp_path, run_pipeline):
 
 	run_pipeline(compile=False, compile_mode="reduce-overhead")
 
-	# The attribute step pins its own `compile` but inherits the mode. The
-	# fit JSON is what `fit` copies into both evaluate JSONs.
 	with open(tmp_path / "demo.attribute.json") as f:
 		emitted = json.load(f)
 

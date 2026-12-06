@@ -49,9 +49,6 @@ _PRECISION = {
 	'float16': '16-mixed',
 }
 
-# The columns of the training log, `{name}.log`, which is also the table
-# printed under `verbose`. `{name}.detailed.log` adds a profile Pearson, count
-# Pearson, AUROC and AUPRC column per signal group.
 _LOG_COLUMNS = ["Epoch", "Iteration", "Training Time", "Validation Time",
 	"Training MNLL", "Training Count MSE", "Validation MNLL",
 	"Validation Profile Pearson", "Validation Count Pearson",
@@ -393,9 +390,6 @@ class CherimoyaModule(lightning.LightningModule):
 	def on_fit_start(self):
 		self.ema = EMA(self.model, decay=self.ema_decay)
 
-		# The training logs, in the format they have always had. They print
-		# nothing themselves; `verbose` prints through `self.print` so that
-		# rows go above the progress bar.
 		groups = range(self.model.n_groups)
 		self._log = Logger(_LOG_COLUMNS, verbose=False)
 		self._detailed_log = Logger(_LOG_COLUMNS
@@ -495,8 +489,6 @@ class CherimoyaModule(lightning.LightningModule):
 		self.ema.apply_shadow(self.model)
 
 	def validation_step(self, batch, batch_idx):
-		# Validation inputs, controls included, are cast to the training
-		# dtype, as `tangermeme.predict` did in the loop this replaces.
 		dtype = _INPUT_DTYPE.get(self.trainer.precision, torch.float32)
 		X = batch[0].to(dtype)
 		X_ctl = batch[1].to(dtype) if len(batch) == 2 else None
@@ -537,7 +529,6 @@ class CherimoyaModule(lightning.LightningModule):
 		y_hat_logcounts = torch.cat([counts for _, counts in self._valid_outputs])
 		self._valid_outputs = []
 
-		# A rank whose block holds no peaks adds nothing to the losses.
 		profile_loss = count_loss = torch.zeros(len(signal_groups))
 		if peaks.any():
 			profile_loss, count_loss = _mixture_loss(y[peaks],
@@ -560,8 +551,6 @@ class CherimoyaModule(lightning.LightningModule):
 		y_hat_logcounts = self._gather_rows(y_hat_logcounts)
 		observed = self._gather_rows(y.sum(dim=-1))
 
-		# The count measures need only per-channel totals, so pass those as
-		# a profile of length one.
 		count_pearson = calculate_performance_measures(
 			torch.zeros(*observed[peaks].shape, 1),
 			observed[peaks].unsqueeze(-1), y_hat_logcounts[peaks],
@@ -586,7 +575,6 @@ class CherimoyaModule(lightning.LightningModule):
 			auprc = numpy.array([average_precision_score(peaks, scores[:, i])
 				for i in range(n_groups)])
 
-		# Each group's profile Pearson averages over its channels and loci.
 		per_group_profile, lo = [], 0
 		for width in signal_groups:
 			per_group_profile.append(float(profile_pearson[:, lo:lo+width].mean()))
@@ -594,8 +582,6 @@ class CherimoyaModule(lightning.LightningModule):
 
 		valid_count_pearson = count_pearson.mean()
 
-		# The validation half of this epoch's log row, with the types the
-		# log has always written: the count Pearson stays a numpy float32.
 		self._valid_row = [time.time() - self._valid_tic,
 			profile_loss.mean().item(), float(numpy.mean(per_group_profile)),
 			valid_count_pearson, count_loss.mean().item(),
@@ -629,7 +615,6 @@ class CherimoyaModule(lightning.LightningModule):
 			metrics['train_count_mse'].item(), profile_mnll, profile_pearson,
 			count_pearson, count_mse] + negative_row + [saved]
 
-		# Written by rank 0 after every epoch, as the log always was.
 		if self.trainer.is_global_zero:
 			name = self.model.name
 			self._log.add(row)
@@ -637,15 +622,11 @@ class CherimoyaModule(lightning.LightningModule):
 			self._log.save("{}.log".format(name))
 			self._detailed_log.save("{}.detailed.log".format(name))
 
-		# `print` goes through the progress bar when there is one, which
-		# writes the line above the bar, and prints on rank 0 only. The row
-		# is formatted as the training log has always printed it.
+		# `self.print` writes above the progress bar when there is one, and prints on rank 0 only.
 		if self.verbose:
 			self.print("\t".join(map(str, [round(x, 4) if isinstance(x, float)
 				else x for x in row])))
 
-		# The gradient has been averaged across devices, so every rank
-		# makes the same call.
 		if not self._lw_frozen and self._lw0_grad < 1:
 			self._lw_frozen = True
 

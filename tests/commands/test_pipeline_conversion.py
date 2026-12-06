@@ -55,7 +55,6 @@ def _preprocessing(**kwargs):
 		**kwargs)
 
 
-##
 
 
 def test_conversion_runs_figwig_bam2bw_on_signals_and_controls(tmp_path,
@@ -107,7 +106,6 @@ def test_conversion_writes_the_bigwigs_the_fit_json_names(unstranded,
 	pysam = pytest.importorskip("pysam")
 	from figwig import read_bigwig
 
-	# Not g.fa, which the `pipeline_json` fixture empties on every call.
 	(tmp_path / "genome.fa").write_text(">chr1\n" + "ACGT" * 250 + "\n")
 
 	header = {"HD": {"VN": "1.6", "SO": "coordinate"},
