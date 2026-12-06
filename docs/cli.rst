@@ -196,8 +196,15 @@ JSON schema (top-level keys, with defaults from
        ``list[str]`` (multi-channel group, e.g. a stranded
        ``(+, -)`` pair). Example: ``["atac.bw",
        ["ctcf.+.bw", "ctcf.-.bw"]]`` declares one unstranded ATAC group
-       and one stranded CTCF group. See the note in
-       ``cherimoya_cli/defaults.py`` for full semantics.
+       and one stranded CTCF group. The grouping decides how
+       reverse-complement augmentation permutes channels (an unstranded
+       group stays in place, a stranded pair swaps ``+`` and ``-``) and
+       how many predictions the count head emits (one per group).
+       ``["atac.bw"]`` is one group with one count prediction;
+       ``[["ctcf.+.bw", "ctcf.-.bw"]]`` is one group with one count
+       prediction shared across both strands. A stranded pair has to be
+       nested: ``["plus.bw", "minus.bw"]`` is two independent unstranded
+       groups. See :doc:`multi_task`.
    * - ``controls``
      - ``null``
      - Optional list of control files. Same grouping rule as ``signals``.

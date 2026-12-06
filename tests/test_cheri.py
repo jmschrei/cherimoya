@@ -37,7 +37,7 @@ def test_cpu_fallback_per_example_zero_mean_unit_var():
 
 	g = torch.Generator().manual_seed(0)
 	x = torch.randn(4, 128, 16, generator=g)
-	w = torch.randn(3, 16, generator=g)  # std 1, not 0.1 -- conv var dominates eps
+	w = torch.randn(3, 16, generator=g)
 	y = _cheri_conv_norm_cpu(x, w, dilation=4)
 	flat = y.reshape(y.shape[0], -1)
 	assert torch.allclose(flat.mean(dim=1), torch.zeros(4), atol=1e-4)
@@ -48,7 +48,6 @@ def test_cpu_fallback_per_example_zero_mean_unit_var():
 def test_cpu_fallback_dilation_uses_correct_taps():
 	"""Verify the 3-tap dilated convolution against a manual reference."""
 	x, w, d = _make_inputs(N=1, L=10, C=2, dilation=3)
-	# Manual conv: out[i, c] = w[0,c]*x[i-d,c] + w[1,c]*x[i,c] + w[2,c]*x[i+d,c]
 	N, L, C = x.shape
 	expected_conv = torch.zeros_like(x)
 	for c in range(C):
@@ -62,7 +61,6 @@ def test_cpu_fallback_dilation_uses_correct_taps():
 				val = val + w[2, c] * x[0, hi, c]
 			expected_conv[0, i, c] = val
 
-	# Reproduce the per-example normalization the fallback applies.
 	flat = expected_conv.reshape(1, -1).float()
 	mean = flat.mean(dim=1, keepdim=True)
 	var = flat.var(dim=1, keepdim=True, unbiased=False)
@@ -114,7 +112,6 @@ def test_cheri_block_expansion_configurable(expansion):
 	block = CheriBlock(n_filters=8, dilation=1, expansion=expansion)
 	assert block.linear1.out_features == 8 * expansion
 	assert block.linear2.in_features == 8 * expansion
-	# Forward pass must still preserve shape regardless of expansion.
 	x = torch.randn(2, 32, 8)
 	assert block(x).shape == x.shape
 
@@ -155,12 +152,9 @@ def test_cheri_block_residual_scale_controls_output(residual_scale):
 	block = CheriBlock(n_filters=8, dilation=1, residual_scale=residual_scale)
 	x = torch.randn(2, 32, 8)
 	y = block(x)
-	# residual = (y - x) / residual_scale must equal X_mlp regardless of scale.
-	# Check the special case residual_scale=0: output must equal input exactly.
 	if residual_scale == 0.0:
 		assert torch.allclose(y, x, atol=1e-6)
 	else:
-		# Recompute MLP path explicitly.
 		x_conv = fused_dilated_conv_norm(x, block.conv.conv_weight, block.dilation)
 		x_mlp = block.linear2(block.activation(block.linear1(x_conv)))
 		expected = x + x_mlp * residual_scale
@@ -232,9 +226,6 @@ def test_cheri_block_runs_on_cuda():
 
 
 # --------- Inference fast-path invariants ---------------------------------
-#
-# These tests pin down the invariants the no_grad inference megakernel must
-# preserve relative to the training path it stands in for.
 
 def _block_forward(block, x, *, no_grad):
 	"""Run a block forward optionally under torch.no_grad()."""
@@ -257,8 +248,6 @@ def test_cheri_block_no_grad_matches_grad_cpu(n_filters, expansion):
 	y_grad = _block_forward(block, x, no_grad=False)
 	y_nograd = _block_forward(block, x, no_grad=True)
 
-	# CPU goes through a single code path regardless of grad state; tolerate
-	# only floating-point reordering noise.
 	assert torch.allclose(y_grad.detach(), y_nograd, atol=1e-6, rtol=1e-5)
 
 
@@ -291,7 +280,6 @@ def test_cheri_block_residual_scale_attribute_preserved_after_no_grad_forward():
 	with torch.no_grad():
 		_ = block(x)
 	assert block.residual_scale == 0.07
-	# The Parameter on linear2 must not have been mutated by the forward.
 	assert torch.isfinite(block.linear2.weight).all()
 
 
@@ -310,18 +298,15 @@ def test_cheri_block_load_state_dict_reflects_in_subsequent_no_grad_forward():
 	block_b = CheriBlock(n_filters=16, dilation=2)
 	x = torch.randn(2, 64, 16)
 
-	# Prime A's forward (and any internal cache) under no_grad.
 	with torch.no_grad():
 		y_a_before = block_a(x)
 		y_b = block_b(x)
 
-	# Overwrite A's weights with B's via load_state_dict.
 	block_a.load_state_dict(block_b.state_dict())
 
 	with torch.no_grad():
 		y_a_after = block_a(x)
 
-	# After the load, A must behave like B, not its old self.
 	assert torch.allclose(y_a_after, y_b, atol=1e-6, rtol=1e-5)
 	assert not torch.allclose(y_a_after, y_a_before, atol=1e-3)
 
@@ -346,7 +331,6 @@ def test_cheri_block_in_place_param_update_reflects_in_subsequent_no_grad_forwar
 	with torch.no_grad():
 		y_after = block(x)
 
-	# Outputs must differ — proves the new weights were actually used.
 	assert not torch.allclose(y_after, y_before, atol=1e-3)
 
 
@@ -362,13 +346,11 @@ def test_cheri_block_small_hidden_works_under_no_grad(n_filters, expansion):
 	x = torch.randn(2, 32, n_filters)
 
 	with torch.no_grad():
-		y = block(x)  # must not raise
+		y = block(x)
 	assert y.shape == x.shape
 	assert torch.isfinite(y).all()
 
 
-# --- The same parity checks on CUDA, where a fused inference kernel
-# would actually take effect.
 
 @pytest.mark.cuda
 @pytest.mark.triton
@@ -488,8 +470,6 @@ def test_cheri_block_triton_backward_matches_cpu_autograd():
 	torch.manual_seed(0)
 	cpu_block = CheriBlock(n_filters=32, dilation=2)
 	gpu_block = CheriBlock(n_filters=32, dilation=2).cuda()
-	# Mirror CPU parameters onto the GPU block so both are bit-identical
-	# at the start of the comparison.
 	gpu_block.load_state_dict(cpu_block.state_dict())
 
 	x_cpu = torch.randn(2, 128, 32, requires_grad=True)
@@ -501,11 +481,8 @@ def test_cheri_block_triton_backward_matches_cpu_autograd():
 	y_cpu.sum().backward()
 	y_gpu.sum().backward()
 
-	# Forward outputs should agree up to TF32 / fp32 reorder noise.
 	assert torch.allclose(y_cpu, y_gpu.cpu(), atol=1e-4, rtol=1e-4)
 
-	# Backward grads. TF32 noise in cuBLAS linear bwd dominates the
-	# tolerance budget here; the Triton conv+norm bwd itself is fp32.
 	assert torch.allclose(cpu_block.linear1.weight.grad,
 		gpu_block.linear1.weight.grad.cpu(), atol=1e-3, rtol=1e-3), \
 		"linear1 grad diverged"
@@ -515,7 +492,6 @@ def test_cheri_block_triton_backward_matches_cpu_autograd():
 	assert torch.allclose(cpu_block.conv.conv_weight.grad,
 		gpu_block.conv.conv_weight.grad.cpu(), atol=1e-3, rtol=1e-3), \
 		"conv_weight grad diverged"
-	# x.grad goes through both the Triton bwd and the linear bwds.
 	assert torch.allclose(x_cpu.grad, x_gpu.grad.cpu(),
 		atol=1e-3, rtol=1e-3), "input grad diverged"
 
@@ -541,9 +517,6 @@ def test_inference_megakernel_matches_cpu_fallback():
 		y_gpu = gpu_block(x.cuda())
 
 	diff = (y_cpu - y_gpu.cpu()).abs().max().item()
-	# bf16 weight cast + bf16 y_unnorm storage gives ~1e-3 to 1e-2
-	# absolute error at unit-ish output scale. We pin 1e-2 as the
-	# upper-bound budget; in practice diffs are well below this.
 	assert diff <= 1e-2, f"CPU vs CUDA-megakernel max-abs-diff={diff:.3e}"
 
 
@@ -564,9 +537,7 @@ def test_inference_megakernel_matches_previous_triton_forward():
 
 	x = torch.randn(2, 128, 32, device='cuda')
 
-	# Existing Triton fwd kernel + PyTorch MLP via the training path.
 	y_train = block_grad(x)
-	# New megakernel.
 	with torch.no_grad():
 		y_inf = block_nograd(x)
 
@@ -653,10 +624,10 @@ def test_fused_module_rejects_wrong_rank_and_channels():
 	mod = FusedDilatedConvNorm(n_filters=8, dilation=1)
 
 	with pytest.raises(AssertionError):
-		mod(torch.randn(64, 8))          # missing the batch dim
+		mod(torch.randn(64, 8))
 
 	with pytest.raises(AssertionError):
-		mod(torch.randn(2, 64, 4))       # channel dim != n_filters
+		mod(torch.randn(2, 64, 4))
 
 
 def test_fused_module_is_differentiable():
@@ -686,8 +657,6 @@ def test_cheri_block_exposes_fused_module_as_child():
 		if isinstance(m, FusedDilatedConvNorm)]
 	assert len(found) == 1, "expected exactly one fused node in the tree"
 
-	# It must be reachable under the documented name, since the state
-	# dict migration below keys off `conv.conv_weight`.
 	assert dict(block.named_modules())['conv'] is block.conv
 
 
@@ -744,25 +713,11 @@ def test_fused_submodule_hook_skipped_by_inference_path_cuda():
 
 	assert calls == [], "megakernel unexpectedly routed through self.conv"
 
-	# Gradients enabled -> training path -> the hook fires as documented.
 	block(x)
 	assert len(calls) == 1, f"training path hook fired {len(calls)} times"
 
 
 # --------- Checkpoint compatibility (conv_weight <-> conv.conv_weight) ----
-#
-# Two properties, each checked once across the cases that can break it
-# rather than once per hand-written combination.
-#
-#   emission  what `state_dict()` writes: the historical `conv_weight`
-#             spelling, in its original position
-#   loading   what `load_state_dict` accepts: either spelling, whatever
-#             the depth of the block in the tree
-#
-# Nesting is a parameter because the two hooks key off `prefix`, and
-# because the emission hook rebuilds a `destination` dict it shares with
-# every other module -- a bug there disturbs siblings, not itself, so a
-# standalone block cannot show it.
 
 LEGACY_KEYS = ['conv_weight', 'linear1.weight', 'linear2.weight']
 
@@ -791,10 +746,6 @@ def _respell(state_dict, spelling):
 
 	out = {}
 	for key, value in state_dict.items():
-		# The second test guards against double-rewriting a key that is
-		# already in submodule form, which `state_dict()` should never
-		# produce -- but if it ever did, mangling the key here would fail
-		# the test for the wrong reason and hide the real cause.
 		if not key.endswith('conv_weight') or key.endswith('conv.conv_weight'):
 			out[key] = value
 			continue
@@ -805,7 +756,6 @@ def _respell(state_dict, spelling):
 		elif spelling == 'submodule':
 			out[new_key] = value
 		elif spelling == 'both':
-			# A stray legacy key alongside the real one must not win.
 			out[new_key] = value
 			out[key] = torch.zeros_like(value)
 		else:
@@ -864,7 +814,6 @@ def test_checkpoint_loads_from_any_spelling(spelling, nested):
 	state_dict = _respell(source.state_dict(), spelling)
 
 	target, _ = _build(nested, seed=1)
-	# A stray legacy key is unexpected rather than wrong; ignore it.
 	target.load_state_dict(state_dict, strict=(spelling != 'both'))
 
 	for restored, original in zip(_conv_weights(target), _conv_weights(source)):
@@ -929,7 +878,6 @@ def test_cheri_block_conv_weight_alias_reads_submodule():
 	assert block.conv_weight is block.conv.conv_weight
 	assert isinstance(block.conv_weight, torch.nn.Parameter)
 
-	# The alias must not add a second registered parameter.
 	assert [n for n, _ in block.named_parameters()] == [
 		'conv.conv_weight', 'linear1.weight', 'linear2.weight']
 
@@ -955,8 +903,6 @@ def test_cheri_block_init_matches_legacy_rng_order():
 	torch.manual_seed(0)
 	block = CheriBlock(n_filters=8, dilation=1, expansion=2)
 
-	# Read through the submodule, not the `conv_weight` alias, so this
-	# test fails only on an RNG-order change and not on the alias.
 	assert_array_almost_equal(block.conv.conv_weight.detach().numpy(), [
 		[-0.031542,  0.007219, -0.027066, -0.004142, -0.004975, -0.024640,
 		  0.012513, -0.024463],

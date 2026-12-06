@@ -12,7 +12,6 @@ import json
 import pytest
 
 
-# Written as empty files so the pipeline's pre-flight path check passes.
 PIPELINE_INPUTS = ("g.fa", "x.bed", "n.bed", "s.bw", "m.meme")
 
 

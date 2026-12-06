@@ -45,8 +45,6 @@ MIN_READS = 1000
 AXIS_MARGIN = 1.5
 STRAND_MARGIN = 5.0
 
-# Axes (start, last covered base) of each ATAC-seq state, and the strand
-# offset of each DNase-seq state.
 ATAC_STATES = {"+4/-5": (0, 1), "+4/-4": (0, 0), "none": (4, -4)}
 DNASE_STATES = {0: "none", -1: "0/+1"}
 

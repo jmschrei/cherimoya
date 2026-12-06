@@ -17,7 +17,6 @@ import torch
 from cherimoya import Cherimoya
 
 
-# Use a tiny config everywhere so CPU runs stay fast.
 def _tiny_kwargs(**overrides):
 	base = dict(n_filters=8, n_layers=3, signal_groups=[1],
 		n_control_tracks=0, verbose=False)
@@ -29,8 +28,6 @@ def _input_window_for(model):
 	return 2 * model.trimming + 64
 
 
-# ---------------------------------------------------------------------------
-# 1. Default behavior is unchanged
 # ---------------------------------------------------------------------------
 
 def test_default_compile_is_true():
@@ -73,8 +70,6 @@ def test_compile_mode_default_value_in_signature():
 
 
 # ---------------------------------------------------------------------------
-# 2. Opt-out works
-# ---------------------------------------------------------------------------
 
 def test_compile_false_skips_torch_compile(dynamo_enabled):
 	"""With compile=False, `_forward_fn` should be the raw bound method,
@@ -115,15 +110,12 @@ def test_load_accepts_compile_kwarg(tmp_path):
 
 	loaded = Cherimoya.load(str(p), compile=False).eval()
 	assert loaded._compile is False
-	# Weights must round-trip regardless of compile.
 	for (n1, p1), (n2, p2) in zip(m.named_parameters(),
 								   loaded.named_parameters()):
 		assert n1 == n2
 		assert torch.equal(p1, p2)
 
 
-# ---------------------------------------------------------------------------
-# 2b. compile_mode kwarg
 # ---------------------------------------------------------------------------
 
 def test_compile_mode_stored_on_instance():
@@ -158,8 +150,6 @@ def test_compile_mode_ignored_when_compile_false(dynamo_enabled):
 	m = Cherimoya(**_tiny_kwargs(), compile=False,
 		compile_mode='max-autotune-no-cudagraphs')
 	assert m._compile is False
-	# Same identity check as test_compile_false_skips_torch_compile —
-	# `_forward_fn` is the raw bound method, no torch.compile wrapping.
 	assert getattr(m._forward_fn, '__func__', None) is \
 		Cherimoya._forward_impl
 
@@ -182,10 +172,7 @@ def test_load_accepts_compile_mode_kwarg(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 3. Checkpoint back-compat: neither runtime knob may leak into a config
-# ---------------------------------------------------------------------------
 
-# The two knobs, and the non-default value to set each to.
 RUNTIME_KNOBS = [("compile", False),
 	("compile_mode", "max-autotune-no-cudagraphs")]
 
@@ -214,8 +201,6 @@ def test_runtime_knob_not_in_saved_checkpoint(tmp_path, knob, value):
 
 
 # ---------------------------------------------------------------------------
-# 4. Subclass `super().forward(...)` still works
-# ---------------------------------------------------------------------------
 
 def test_subclass_super_forward_resolution():
 	"""A subclass that overrides forward and delegates to
@@ -242,8 +227,6 @@ def test_subclass_super_forward_resolution():
 	assert torch.isfinite(y_count).all()
 
 
-# The inference megakernel needs at least 16 filters and an MLP width that
-# is a multiple of 16.
 _CUDA_KWARGS = dict(n_filters=32, n_layers=2)
 
 
@@ -253,13 +236,11 @@ def _build_pair(device, **overrides):
 	kwargs = _tiny_kwargs(**overrides)
 	m_eager = Cherimoya(**kwargs, compile=False).to(device).eval()
 	m_compiled = Cherimoya(**kwargs, compile=True).to(device).eval()
-	# Copy weights from eager to compiled so both share state.
 	m_compiled.load_state_dict(m_eager.state_dict())
 	return m_eager, m_compiled
 
 
 def _assert_close(a, b, atol=1e-4, rtol=1e-4):
-	# Compare in fp32 to avoid silently swallowing dtype mismatches.
 	assert a.shape == b.shape
 	assert torch.allclose(a.float(), b.float(), atol=atol, rtol=rtol), (
 		f"max abs diff = {(a.float() - b.float()).abs().max().item():.3e}, "
@@ -327,7 +308,6 @@ def test_compiled_forward_sees_ema_swap_in_eval_cuda(dynamo_enabled):
 		m_fresh.load_state_dict(m_swapped.state_dict())
 		m_fresh.eval()
 
-		# Clone: both models replay CUDA graphs that reuse output memory.
 		y_swap_p, y_swap_c = [y.clone() for y in m_swapped(X)]
 		y_fresh_p, y_fresh_c = [y.clone() for y in m_fresh(X)]
 

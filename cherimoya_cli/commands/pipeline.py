@@ -83,19 +83,12 @@ def run(args):
 
 	_validate_inputs(parameters)
 
-	# The negatives step reads the first peak file, which for a bare string
-	# would be its first character.
 	for key in ("loci", "negatives"):
 		if isinstance(parameters[key], str):
 			parameters[key] = [parameters[key]]
 
 	pname = parameters["name"]
 
-	# Flatten any grouped signals/controls early — every preprocessing
-	# step (MACS3 callpeak, figwig bam2bw, file-extension sniffing) operates on
-	# the underlying files regardless of how they're grouped for the
-	# model. The downstream fit step receives the *original* grouped
-	# form via the pipeline JSON, so grouping is preserved end-to-end.
 	signal_files, _ = normalize_signal_groups(parameters["signals"])
 	control_files, _ = normalize_signal_groups(parameters["controls"])
 
@@ -199,11 +192,6 @@ def run(args):
 		if not parameters["dry_run"]:
 			subprocess.run(cmd_args, check=True)
 
-		# After conversion, rewrite `signals` in the grouped form so the
-		# downstream fit JSON declares strandedness correctly. Unstranded
-		# figwig bam2bw produces one bigWig — one unstranded group. Stranded
-		# figwig bam2bw produces a (+, -) pair which must be wrapped in an
-		# inner list to land as a single stranded group.
 		if preprocess_parameters["unstranded"]:
 			parameters["signals"] = [pname + ".bw"]
 		else:

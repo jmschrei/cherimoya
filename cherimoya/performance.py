@@ -195,7 +195,6 @@ def jensen_shannon_distance(logps, true_counts):
 	jsd: torch.Tensor
 		The Jensen-Shannon divergence for each element.
 	"""
-	# Renormalize both distributions, and if the sum is NaN, put NaNs all around
 
 	probs1 = torch.exp(logps)
 	probs1_sum = torch.sum(probs1, dim=-1, keepdims=True)
@@ -238,11 +237,10 @@ def pearson_corr(arr1, arr2):
 	dev1, dev2 = arr1 - mean1, arr2 - mean2
 
 	sqdev1, sqdev2 = torch.square(dev1), torch.square(dev2)
-	numer = torch.sum(dev1 * dev2, axis=-1)  # Covariance
+	numer = torch.sum(dev1 * dev2, axis=-1)
 	var1, var2 = torch.sum(sqdev1, axis=-1), torch.sum(sqdev2, axis=-1)  # Variances
 	denom = torch.sqrt(var1 * var2)
 
-	# Divide numerator by denominator, but use 0 where the denominator is 0
 	correlation = torch.zeros_like(numer)
 	correlation[denom != 0] = numer[denom != 0] / denom[denom != 0]
 	return correlation
@@ -447,7 +445,6 @@ def calculate_performance_measures(logps, true_counts, pred_log_counts,
 	
 	logps = torch.nn.functional.log_softmax(logps, dim=-1)
 
-	# Profile Performance Meausres
 	if measures is None or 'profile_mnll' in measures: 
 		measures_['profile_mnll'] = batched_smoothed_function(logps=logps, 
 			true_counts=true_counts, f=MNLLLoss, 
@@ -475,19 +472,8 @@ def calculate_performance_measures(logps, true_counts, pred_log_counts,
 			kernel_width=kernel_width)
 
 
-	# Count Performance Measures.
-	#
-	# Build the per-example true count target. The model-driven path is
-	# the first branch: `signal_groups` is given and matches the number
-	# of predicted counts, so the true counts are pooled per group and
-	# each predicted count is scored against its own group's target.
-	# The else branch is a fall-through for direct external callers
-	# that pass multi-channel predictions without grouping — every
-	# predicted count is compared against the same per-example total
-	# across all channels. Single-output models (`pred.shape[-1] == 1`)
-	# land here too and degenerate to the single-target case.
 	n_pred = pred_log_counts.shape[-1]
-	per_channel = true_counts.sum(dim=-1)  # (n, sum(signal_groups))
+	per_channel = true_counts.sum(dim=-1)
 
 	if signal_groups is not None:
 		# A grouping that does not match the count head would otherwise
@@ -503,7 +489,7 @@ def calculate_performance_measures(logps, true_counts, pred_log_counts,
 				"count ({})".format(sum(signal_groups),
 					per_channel.shape[-1]))
 		if len(signal_groups) == per_channel.shape[-1]:
-			per_target = per_channel  # all groups size 1
+			per_target = per_channel
 		else:
 			group_idx = torch.repeat_interleave(
 				torch.arange(len(signal_groups), device=per_channel.device),

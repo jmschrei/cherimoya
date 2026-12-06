@@ -60,7 +60,7 @@ def test_pearson_corr_matches_numpy_reference():
 
 def test_spearman_corr_monotonic_relationship():
 	a = torch.tensor([[1.0, 2.0, 3.0, 4.0]])
-	b = torch.tensor([[1.0, 4.0, 9.0, 16.0]])  # monotonic but non-linear
+	b = torch.tensor([[1.0, 4.0, 9.0, 16.0]])
 	assert torch.allclose(spearman_corr(a, b), torch.tensor([1.0]), atol=1e-6)
 
 
@@ -75,7 +75,6 @@ def test_mse_zero_when_equal():
 def test_mse_known_value():
 	a = torch.tensor([[1.0, 2.0, 3.0]])
 	b = torch.tensor([[2.0, 4.0, 6.0]])
-	# Errors: 1, 4, 9 -> mean 14/3
 	assert torch.allclose(mean_squared_error(a, b),
 		torch.tensor([14.0 / 3.0]), atol=1e-6)
 
@@ -139,11 +138,9 @@ def test_calculate_performance_measures_per_group_count_target():
 	near-perfect) per-group Pearson."""
 
 	g = torch.Generator().manual_seed(0)
-	# 4 examples, 3 channels (1 unstranded + 1 stranded pair), length 8.
 	logits = torch.randn(4, 3, 8, generator=g)
 	true_counts = torch.randint(0, 7, (4, 3, 8), generator=g).float()
 
-	# Build a "perfect" per-group prediction.
 	per_channel = true_counts.sum(dim=-1)
 	per_group = torch.stack([
 		per_channel[:, 0],
@@ -156,7 +153,6 @@ def test_calculate_performance_measures_per_group_count_target():
 		measures=['count_pearson', 'count_mse'],
 		signal_groups=[1, 2],
 	)
-	# Perfect predictions: MSE per group is ~0, Pearson is ~1.
 	assert torch.allclose(measures['count_mse'], torch.zeros(2), atol=1e-5)
 	assert torch.allclose(measures['count_pearson'],
 		torch.ones(2), atol=1e-4)
@@ -172,8 +168,6 @@ def test_calculate_performance_measures_legacy_total_when_no_groups():
 	logits = torch.randn(4, 3, 8, generator=g)
 	true_counts = torch.randint(0, 7, (4, 3, 8), generator=g).float()
 
-	# A "perfect" prediction against the TOTAL count, repeated for every
-	# output head, must still produce Pearson == 1 in the legacy path.
 	total = true_counts.sum(dim=(-1, -2), keepdim=False).unsqueeze(-1)
 	pred = torch.log(total + 1).repeat(1, 3)
 
@@ -193,9 +187,8 @@ def test_calculate_performance_measures_signal_groups_sum_mismatch_raises():
 
 	logits = torch.randn(2, 3, 8)
 	true_counts = torch.randint(0, 5, (2, 3, 8)).float()
-	pred = torch.randn(2, 2)  # 2 group-count outputs
+	pred = torch.randn(2, 2)
 
-	# signal_groups=[1, 1] sums to 2, but true_counts has 3 channels.
 	with pytest.raises(ValueError, match="sum.signal_groups"):
 		calculate_performance_measures(
 			logits, true_counts, pred,

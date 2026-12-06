@@ -29,7 +29,7 @@ def _run_attribute(tmp_path, n_loci=3, signal_groups=(1, 2), **overrides):
 		captured['extract'] = kwargs
 		width = kwargs.get('in_window') or 2114
 		X = torch.zeros(n_loci, 4, width)
-		X[:, 0, :] = 1.0            # a clean one-hot, so nothing is filtered
+		X[:, 0, :] = 1.0
 		return X, torch.ones(n_loci, dtype=bool)
 
 	def fake_sm(model, X, **kwargs):
@@ -41,8 +41,6 @@ def _run_attribute(tmp_path, n_loci=3, signal_groups=(1, 2), **overrides):
 	def fake_dls(model, X, **kwargs):
 		captured['dls'] = kwargs
 		captured['wrapper'] = model
-		# Each column holds its own index, so the slice `attribute`
-		# saves can be located in the full-window output.
 		return torch.arange(X.shape[-1]).float().expand(X.shape).clone()
 
 	cfg = dict(default_attribute_parameters)
@@ -76,7 +74,6 @@ def _run_attribute(tmp_path, n_loci=3, signal_groups=(1, 2), **overrides):
 	return captured
 
 
-##
 
 
 def test_in_window_reaches_extract_loci(tmp_path):
@@ -226,7 +223,6 @@ def test_group_out_of_range_raises(tmp_path):
 		_run_attribute(tmp_path, group=2)
 
 
-##
 
 
 def test_default_algorithm_is_deep_lift_shap(tmp_path):
@@ -269,7 +265,6 @@ def test_deep_lift_shap_saves_the_centred_slice(tmp_path):
 
 	captured = _run_attribute(tmp_path, in_window=2114, attr_window=600)
 
-	# The stub writes each column's index into it.
 	assert captured['attr'][0, 0, 0] == 2114 // 2 - 300
 	assert captured['attr'][0, 0, -1] == 2114 // 2 + 299
 

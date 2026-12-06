@@ -32,7 +32,6 @@ def test_copy_install_writes_skill_and_references(tmp_path):
 	assert os.path.isfile(os.path.join(dest, "SKILL.md"))
 	refs = os.path.join(dest, "references")
 	assert os.path.isdir(refs)
-	# There is at least one reference and every one is a .md file.
 	names = os.listdir(refs)
 	assert any(name.endswith(".md") for name in names)
 
@@ -54,7 +53,6 @@ def test_collision_without_force_errors(tmp_path):
 
 def test_force_overwrites_existing(tmp_path):
 	dest = _run(tmp_path)
-	# Drop a stray file; --force should wipe the directory before copying.
 	stray = os.path.join(dest, "stray.txt")
 	with open(stray, "w") as f:
 		f.write("x")

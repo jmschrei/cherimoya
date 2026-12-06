@@ -33,7 +33,6 @@ def test_update_blends_toward_current_weights():
 	model = _Tiny()
 	ema = EMA(model, decay=0.5)
 
-	# Start with shadow at zero so the difference is obvious.
 	for k in ema.shadow:
 		ema.shadow[k].zero_()
 
@@ -49,10 +48,8 @@ def test_update_obeys_decay_factor():
 	model = _Tiny()
 	ema = EMA(model, decay=0.7)
 
-	# Capture initial shadow (= initial weights).
 	old_shadow = {k: v.clone() for k, v in ema.shadow.items()}
 
-	# Mutate the model so update has something to blend toward.
 	with torch.no_grad():
 		for p in model.parameters():
 			p.add_(torch.ones_like(p))
@@ -68,7 +65,6 @@ def test_apply_shadow_then_restore_is_identity():
 	model = _Tiny()
 	ema = EMA(model)
 
-	# Mutate shadow so apply_shadow is observable.
 	for k in ema.shadow:
 		ema.shadow[k].fill_(7.0)
 
@@ -78,7 +74,6 @@ def test_apply_shadow_then_restore_is_identity():
 
 	ema.restore(model)
 	assert torch.equal(_flatten(model), original)
-	# After restore the backup is cleared so apply_shadow can be called again.
 	assert ema._backup == {}
 
 
@@ -102,16 +97,6 @@ def test_non_floating_buffers_are_not_tracked():
 	assert all(not k.endswith("counter") for k in ema.shadow)
 
 
-##
-# Interaction with CheriBlock's eval-time weight cache.
-#
-# `CheriBlock.train(False)` materializes bf16 casts of the MLP weights
-# into non-persistent buffers, which the inference megakernel reads.
-# EMA swaps parameters in place, so a swap performed while the model is
-# already in eval mode has to be visible to that cache -- otherwise the
-# depthwise convolution runs on EMA weights and the MLP runs on the
-# pre-EMA ones.
-##
 
 
 def test_apply_shadow_bumps_the_parameter_version():
@@ -125,8 +110,6 @@ def test_apply_shadow_bumps_the_parameter_version():
 	with torch.no_grad():
 		model.lin.weight.add_(torch.randn_like(model.lin.weight))
 
-	# Captured after the mutation above, so only `apply_shadow` can be
-	# what moves it.
 	before = model.lin.weight._version
 	ema.apply_shadow(model)
 
@@ -158,13 +141,12 @@ def test_apply_shadow_is_visible_to_the_cheri_eval_cache():
 	block = CheriBlock(n_filters=16, dilation=1)
 	ema = EMA(block, decay=0.999)
 
-	# "Train" the live weights away from the shadow.
 	with torch.no_grad():
 		for p in block.parameters():
 			p.add_(torch.randn_like(p))
 
-	block.eval()               # cache built from the live weights
-	ema.apply_shadow(block)    # ... which are now the wrong ones
+	block.eval()
+	ema.apply_shadow(block)
 
 	w1, w2 = block._cast_weights(torch.zeros(1, 1, 16))
 
@@ -196,8 +178,8 @@ def test_restore_is_visible_to_the_cheri_eval_cache():
 			p.add_(torch.randn_like(p))
 
 	ema.apply_shadow(block)
-	block.eval()               # cache built from the shadow weights
-	ema.restore(block)         # ... which are no longer what is loaded
+	block.eval()
+	ema.restore(block)
 
 	w1, _ = block._cast_weights(torch.zeros(1, 1, 16))
 

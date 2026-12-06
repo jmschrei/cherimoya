@@ -31,7 +31,6 @@ LENGTH = 400000
 READ = 36
 COMPLEMENT = str.maketrans("ACGT", "TGCA")
 
-# Left half, centre base, reverse complement of the left half.
 PALINDROME = "ACGTAC" + "A" + "ACGTAC".translate(COMPLEMENT)[::-1]
 ASYMMETRIC = "AAAGCTTCCG"
 
@@ -60,7 +59,6 @@ def _atac_fragments():
 	for _ in range(5000):
 		i = rng.randrange(len(sites) - 5)
 		j = i + rng.randint(1, 4)
-		# The motif's centre base is at +6; Tn5 centres sit 4 from the ends.
 		fragments.append((sites[i] + 6 - 4, sites[j] + 6 + 5))
 	return genome, fragments
 
@@ -175,8 +173,6 @@ def test_atac_fragments(atac, a, b, verdict, gzipped):
 @pytest.mark.parametrize("pos,neg,verdict", [
 	(0, 0, "none"), (0, 1, "0/+1"), (0, -1, "inconclusive"),
 	(0, 2, "inconclusive"), (2, -2, "none"),
-	# The sum does not say which strand moved, so these read as the state
-	# with the same sum.
 	(1, 0, "0/+1"), (4, -4, "none")])
 def test_dnase_bam(dnase, pos, neg, verdict):
 	directory, fasta, genome, fragments = dnase

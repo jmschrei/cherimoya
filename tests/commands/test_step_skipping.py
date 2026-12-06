@@ -27,7 +27,6 @@ def _skip_cfg(defaults, **overrides):
 	return cfg
 
 
-##
 
 
 @pytest.mark.parametrize("command", ["evaluate", "attribute", "seqlets",
@@ -49,7 +48,6 @@ def test_skip_returns_rather_than_exiting(tmp_path, command):
 	mod = __import__("cherimoya_cli.commands." + command, fromlist=["run"])
 	path = _write(tmp_path, command, _skip_cfg(defaults))
 
-	# Returns None rather than raising SystemExit.
 	assert mod.run(argparse.Namespace(parameters=path)) is None
 
 

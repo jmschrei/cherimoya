@@ -74,8 +74,8 @@ def test_extract_set_combines_top_level_with_subdict_overrides():
 		'in_window': 200,
 		'out_window': 80,
 		'fit_parameters': {
-			'in_window': None,        # falls through to top-level (200)
-			'out_window': 40,         # explicit override (40)
+			'in_window': None,
+			'out_window': 40,
 		},
 	}
 	out = _extract_set(parameters, defaults, 'fit_parameters')

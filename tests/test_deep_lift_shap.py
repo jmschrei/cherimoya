@@ -54,13 +54,6 @@ class _Isolated(torch.nn.Module):
 		self.dense = torch.nn.Linear(LENGTH * CHANNELS, 1)
 
 	def forward(self, X):
-		# `.contiguous()` is not optional. The Triton kernel is handed only
-		# `x.stride(0)` and indexes the rest as `offs * C + offs_c`, so it
-		# assumes an (N, L, C) tensor laid out contiguously; a bare
-		# `transpose(1, 2)` view has strides (L*C, 1, L) and the kernel
-		# reads the wrong elements, silently and only on CUDA. The model
-		# itself calls `.contiguous()` at both of its transposes for the
-		# same reason.
 		h = self.conv(self.proj(X).transpose(1, 2).contiguous())
 		return self.dense(h.reshape(h.shape[0], -1))
 
@@ -130,8 +123,6 @@ def _worst_delta(model, X, references, ops, batch_size=8, device='cpu'):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_conv_norm_op_matches_the_decomposed_model(X, references, dtype):
-	# The rule exists to reach the same answer as rewriting the model into
-	# `F.conv1d` + `nn.LayerNorm`, without giving up the fused kernel.
 	fused, decomposed = _build(_Isolated, dtype), _build(_Decomposed, dtype)
 	X, references = X.to(dtype), references.to(dtype)
 
@@ -157,8 +148,6 @@ def test_conv_norm_op_converges(X, references):
 
 
 def test_conv_norm_op_improves_on_registering_nothing(X, references):
-	# Treating the fused op as linear is what happens with no rule, and it
-	# is wrong by more than the prediction itself on a model this size.
 	model = _build(_Isolated)
 
 	unregistered = _worst_delta(model, X, references, None)
@@ -174,11 +163,6 @@ def test_conv_norm_op_improves_on_registering_nothing(X, references):
 
 @pytest.mark.parametrize("K", [4, 8])
 def test_integrated_gradients_also_converges(X, references, K):
-	# The path integral is the other way to attribute this op without a
-	# rewrite. It converges too, so the delta alone does not choose
-	# between them -- the reasons to prefer the closed form are that it is
-	# exact rather than quadrature, and that it costs one extra
-	# convolution rather than K evaluations of the whole module.
 	delta = _worst_delta(_build(_Isolated), X, references,
 		{FusedDilatedConvNorm: integrated_gradients_op(K=K)})
 
@@ -208,7 +192,6 @@ def test_closed_form_and_integrated_gradients_differ_by_method(X, references):
 
 	scale = float(X_attr.abs().max())
 
-	# Different enough to matter, and unchanged by doubling K.
 	assert gaps[0] > scale / 100
 	assert_array_almost_equal(gaps[0], gaps[1], 6)
 
@@ -358,9 +341,9 @@ def test_profile_wrapper_converges_where_logits_do_not_move():
 	"""
 
 	X = torch.zeros(1, 4, 8, dtype=torch.float64)
-	X[0, [0, 1, 1, 2, 3, 0, 2, 3], range(8)] = 1    # ACCGTAGT
+	X[0, [0, 1, 1, 2, 3, 0, 2, 3], range(8)] = 1
 	references = torch.zeros(1, 1, 4, 8, dtype=torch.float64)
-	references[0, 0, [1, 2, 3, 2, 3, 0, 2, 3], range(8)] = 1    # CGTGTAGT
+	references[0, 0, [1, 2, 3, 2, 3, 0, 2, 3], range(8)] = 1
 
 	model = ProfileWrapper(_LinearProfile())
 	logits = model.model(torch.cat([X, references[:, 0]]))[0]
@@ -414,8 +397,6 @@ def test_conv_norm_op_matches_the_decomposed_model_on_cuda(X, references):
 
 
 def test_conv_norm_op_declares_it_reads_only_the_input():
-	# tangermeme clones only what a rule declares it reads; the rule
-	# recomputes the convolution rather than reading the cached output.
 	assert conv_norm_op._reads == ("input",)
 
 
