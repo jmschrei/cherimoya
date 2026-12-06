@@ -24,8 +24,10 @@ About the +4 / −4 shift
 -----------------------
 
 ``pos_shift`` and ``neg_shift`` default to 0, so pass them here, and
-don't double-shift: if the input is already shifted, use zero. This
-idea was introduced with the ChromBPNet model.
+don't double-shift: if the input is already shifted, use zero.
+``cherimoya detect-shift -i atac.bam -s hg38.fa`` reports which shift a
+file carries (see :doc:`../cli`). This idea was introduced with the
+ChromBPNet model.
 
 
 Generate the pipeline JSON

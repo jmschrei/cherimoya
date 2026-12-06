@@ -64,6 +64,14 @@ validation_chroms = ['chr8', 'chr20']
 test_chroms = ['chr1', 'chr3', 'chr6']
 
 
+default_detect_shift_parameters = {
+	'assay': 'atac',
+	'chrom': None,
+	'max_reads': 2000000,
+	'window': 20,
+}
+
+
 default_fit_parameters = {
 	'n_filters': 128,
 	'n_layers': 9,
