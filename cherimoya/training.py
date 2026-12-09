@@ -24,6 +24,7 @@ import numpy
 import torch
 
 import lightning
+from lightning.fabric.utilities.data import sized_len
 from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.plugins.io import TorchCheckpointIO
@@ -180,6 +181,33 @@ def _is_loader_factory(training_data):
 		and not isinstance(training_data, torch.utils.data.Dataset))
 
 
+def _check_training_data(training_data):
+	"""Refuse training data that is neither a function nor a dataset the
+	module can build a loader around.
+
+	A loader, an iterable-style dataset, or an object without both a
+	length and indexing, such as a generator of batches, would otherwise be
+	indexed with `(epoch, index)` pairs, or fail on `len()`, with nothing
+	pointing at the fix.
+	"""
+
+	if isinstance(training_data, (torch.utils.data.DataLoader,
+		torch.utils.data.IterableDataset)):
+		kind = type(training_data).__name__
+	elif (not _is_loader_factory(training_data)
+		and not (hasattr(training_data, "__len__")
+			and hasattr(training_data, "__getitem__"))):
+		kind = type(training_data).__name__
+	else:
+		return
+
+	raise TypeError("training_data is a {}; pass a dataset that accepts "
+		"(epoch, index) pairs, or a function f(rank, world_size) that builds "
+		"that device's loader. `lambda rank, world_size: loader` is right "
+		"only on one device, since every rank would then train on the whole "
+		"of each batch.".format(kind))
+
+
 class _CherimoyaCheckpointIO(TorchCheckpointIO):
 	"""Write checkpoints in the `Cherimoya.save` format.
 
@@ -221,7 +249,11 @@ class CherimoyaModule(lightning.LightningModule):
 		:class:`~cherimoya.io.ShardedEpochSampler` addresses it, and the
 		module builds the loader around it. A function is called as
 		`training_data(rank, world_size)` once the devices are known, and
-		returns what Lightning iterates over; see :func:`fit`.
+		returns what Lightning iterates over; see :func:`fit`. Anything
+		callable that is not a `torch.utils.data.Dataset` is taken to be a
+		function, so a dataset that defines `__call__` must subclass
+		`Dataset`. A loader, an iterable-style dataset, or anything else
+		without both a length and indexing, raises `TypeError`.
 
 	X_valid: torch.tensor, shape=(n, 4, length)
 		Validation sequences.
@@ -258,8 +290,19 @@ class CherimoyaModule(lightning.LightningModule):
 	n_decay_steps: int or None, optional
 		Steps of cosine decay for the Muon and AdamW rates after warmup.
 		Past it the cosine rises again. If None, the decay spans the rest
-		of the run, Lightning's estimate of its steps less the warmup. The
-		`lw` rate is held constant instead. Default is None.
+		of the run, Lightning's estimate of its steps less the warmup,
+		which needs a training loader with a `len()`; a function whose
+		loader has none raises `ValueError` without it. The `lw` rate is
+		held constant instead. Default is None.
+
+	steps_per_epoch: int or None, optional
+		The number of batches each rank's loader must yield per epoch when
+		`training_data` is a function, checked when the loader has a
+		`len()`. A caller that laid out `n_warmup_steps` and
+		`n_decay_steps` from its own count of steps passes that count, so
+		a loader that yields a different number per rank raises rather
+		than training under schedules of the wrong length. Ignored for a
+		dataset. Default is None.
 
 	muon_lr, muon_wd: float, optional
 		Muon learning rate and weight decay. Defaults are 0.025 and 0.03.
@@ -292,9 +335,12 @@ class CherimoyaModule(lightning.LightningModule):
 		X_ctl_valid=None, labels_valid=None, batch_size=64, num_workers=1,
 		n_warmup_steps=0, n_decay_steps=None, muon_lr=0.025, muon_wd=0.03,
 		adam_lr=0.001, adam_wd=0.0, lw_lr=0.001, lw_wd=0.0, lw_momentum=0.9,
-		loss_weights=None, ema_decay=0.999, verbose=False):
+		loss_weights=None, ema_decay=0.999, steps_per_epoch=None,
+		verbose=False):
 		super().__init__()
 		self.automatic_optimization = False
+
+		_check_training_data(training_data)
 
 		self.model = model
 		self.training_data = training_data
@@ -314,6 +360,7 @@ class CherimoyaModule(lightning.LightningModule):
 		self.lw_lr, self.lw_wd, self.lw_momentum = lw_lr, lw_wd, lw_momentum
 		self.loss_weights = loss_weights
 		self.ema_decay = ema_decay
+		self.steps_per_epoch = steps_per_epoch
 		self.verbose = verbose
 
 		# Fixed weights take `lw0`/`lw1` out of the loss entirely. Turning
@@ -328,6 +375,7 @@ class CherimoyaModule(lightning.LightningModule):
 		self.final_checkpoint = None
 		self._lw0_grad = None
 		self._iteration = 0
+		self._epoch_start_iteration = 0
 		self._best_valid = float("-inf")
 		self._valid_outputs = []
 		self._valid_row = None
@@ -336,7 +384,7 @@ class CherimoyaModule(lightning.LightningModule):
 		if _is_loader_factory(self.training_data):
 			loader = self.training_data(self.global_rank,
 				self.trainer.world_size)
-			self._check_batch_counts(loader)
+			self._check_loader_length(loader)
 			return loader
 
 		sampler = ShardedEpochSampler(len(self.training_data), self.batch_size,
@@ -347,25 +395,54 @@ class CherimoyaModule(lightning.LightningModule):
 			pin_memory=self.device.type != "cpu",
 			persistent_workers=self.num_workers > 0)
 
-	def _check_batch_counts(self, loader):
-		"""Refuse loaders whose batch counts differ across ranks.
+	def _check_loader_length(self, loader):
+		"""Refuse a loader function's loaders when their lengths would make
+		training hang, take no steps, or run under the wrong schedules.
 
 		DDP waits in every step for each rank's gradients, so a rank that
 		runs out of batches first would leave the others waiting until the
-		collective times out. A loader without a length cannot be checked.
+		collective times out. Every rank joins the gather whatever its
+		loader, and every rank then sees the same counts, so a refusal is
+		raised on every rank together rather than leaving the others in a
+		collective. Loaders without a length are not checked, which needs
+		every rank's loader to lack one.
 		"""
 
 		world_size = self.trainer.world_size
-		if world_size == 1 or not hasattr(loader, "__len__"):
+		length = sized_len(loader)
+		length = -1 if length is None else length
+
+		if world_size > 1:
+			counts = self.trainer.strategy.all_gather(torch.tensor(length,
+				device=self.device))
+			counts = [int(count) for count in counts.flatten()]
+		else:
+			counts = [length]
+
+		if -1 in counts:
+			if any(count != -1 for count in counts):
+				raise ValueError("The training loaders yield {} batches on "
+					"ranks 0 to {}, -1 for a loader without a len(); either "
+					"every rank's loader has a length or none does."
+					.format(counts, world_size - 1))
 			return
 
-		counts = self.trainer.strategy.all_gather(torch.tensor(len(loader),
-			device=self.device))
-		counts = [int(count) for count in counts.flatten()]
 		if len(set(counts)) > 1:
 			raise ValueError("The training loaders yield {} batches on "
 				"ranks 0 to {}; every rank must yield the same number."
 				.format(counts, world_size - 1))
+
+		if counts[0] == 0:
+			raise ValueError("The training loader yields no batches, so no "
+				"training step could be taken.")
+
+		if self.steps_per_epoch is not None and counts[0] != self.steps_per_epoch:
+			raise ValueError("The training loader yields {} batches per "
+				"epoch on each rank, but the learning-rate schedules were laid "
+				"out for {}; a loader for rank r of world_size devices must "
+				"yield its share of every global batch, as many batches as "
+				"the loader for one device.".format(counts[0],
+					self.steps_per_epoch))
 
 	def val_dataloader(self):
 		tensors = [self.X_valid]
@@ -545,6 +622,7 @@ class CherimoyaModule(lightning.LightningModule):
 
 	def on_train_epoch_start(self):
 		self._epoch_tic = time.time()
+		self._epoch_start_iteration = self._iteration
 
 	def on_validation_epoch_start(self):
 		self._train_time = time.time() - self._epoch_tic
@@ -668,6 +746,14 @@ class CherimoyaModule(lightning.LightningModule):
 		self.ema.restore(self.model)
 
 	def on_train_epoch_end(self):
+		# A loader that can be iterated only once, such as a generator,
+		# yields nothing after the first epoch, which would otherwise pass
+		# silently and log the last epoch's validation row again.
+		if self._iteration == self._epoch_start_iteration:
+			raise ValueError("The training loader yielded no batches in "
+				"epoch {}; a loader function must return a loader that can "
+				"be iterated once per epoch.".format(self.current_epoch))
+
 		# Validation has already run for this epoch. The checkpoint and
 		# early-stopping callbacks read `valid_count_pearson` from here, and
 		# the latest validation Pearsons sit to the right of the progress
@@ -776,17 +862,28 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		controls, as :class:`~cherimoya.io.PeakNegativeSampler` yields;
 		the label is not read. Each of the ``world_size`` devices takes
 		its own ``1 / world_size`` share of every global batch, so the
-		loader for ``rank`` yields only that share, and every rank must
-		yield the same number of batches, which is checked when the
-		loaders have a length. Every rank must also draw the same examples
-		for each epoch, so seed the loader explicitly: rank 0's seed is
-		given to the other ranks only for a dataset. Lightning calls
-		``set_epoch`` on the loader's sampler before every epoch, if it
-		has one. The learning-rate decay is laid out from ``len()`` of the
-		loader unless ``n_decay_steps`` is passed, and a loader without a
-		length raises without it. ``batch_size`` is then only the batch
-		size validation runs with. A ``DataLoader`` itself is refused;
-		wrap it as ``lambda rank, world_size: loader``.
+		loader for ``rank`` yields only that share, every rank must yield
+		the same number of batches, and every rank's batch must be the
+		same size at every step, so a trailing partial batch is dropped;
+		the batch counts are checked when the loaders have a length, and
+		either all of them or none must have one. Every rank must also
+		draw the same examples for each epoch, so seed the loader
+		explicitly: rank 0's seed is given to the other ranks only for a
+		dataset. The loader is built once and iterated once per epoch, so
+		it must be re-iterable, unlike a generator; an epoch that yields
+		no batches raises. Lightning calls ``set_epoch`` on the loader's
+		sampler before every epoch, if it has one. The learning-rate decay
+		is laid out from ``len()`` of the loader unless ``n_decay_steps``
+		is passed, and a loader without a length raises without it.
+		``batch_size`` is then only the batch size validation runs with.
+		Anything callable that is not a ``torch.utils.data.Dataset`` is
+		taken to be a function. A ``DataLoader``, an iterable-style
+		dataset, or anything else without both a length and indexing, such
+		as a generator of batches, is refused; on one device
+		it can be wrapped as ``lambda rank, world_size: loader``, but on
+		more every rank would train on the whole of each batch, so build
+		each rank's share instead, e.g. with
+		:class:`~cherimoya.io.ShardedEpochSampler`.
 
 	X_valid, y_valid, X_ctl_valid: torch.tensor
 		The validation set; see :class:`CherimoyaModule`.
@@ -840,11 +937,6 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		the EMA weights, and ``trainer.checkpoint_callback.best_model_score``
 		the best validation count Pearson.
 	"""
-
-	if isinstance(training_data, torch.utils.data.DataLoader):
-		raise TypeError("training_data is a DataLoader; pass the dataset, or "
-			"a function that builds the loader, such as "
-			"`lambda rank, world_size: loader`.")
 
 	if dtype not in _PRECISION:
 		raise ValueError("dtype must be one of {}, got {!r}".format(
