@@ -83,9 +83,8 @@ example. It is zero for a profile with all of its mass at one position and
 ``-log(n)`` for a uniform one over ``n`` positions, so its attributions show
 what makes the predicted profile peaked. This is the wrapper used by
 ``cherimoya attribute`` when ``output`` is ``"negative_entropy"``. Its
-log-softmax needs the DeepLIFT rule
-:func:`cherimoya.deep_lift_shap.log_softmax_op`, which
-:func:`~cherimoya.deep_lift_shap.attribution_ops` includes. ``group``
+log-softmax has a DeepLIFT rule in tangermeme since 1.7.0, so it needs
+nothing beyond :func:`~cherimoya.deep_lift_shap.attribution_ops`. ``group``
 works as for :class:`ProfileWrapper`.
 
 

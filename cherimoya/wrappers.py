@@ -171,9 +171,8 @@ class _ProfileNegativeEntropy(torch.nn.Module):
 
 	The softmax and the log-softmax are a ``torch.nn.Softmax`` and a
 	``torch.nn.LogSoftmax``, and their product is a tangermeme
-	``BilinearOp``. tangermeme has rules for the softmax and the product;
-	:func:`cherimoya.deep_lift_shap.attribution_ops` adds the one for the
-	log-softmax, :func:`cherimoya.deep_lift_shap.log_softmax_op`.
+	``BilinearOp``. tangermeme has a rule for each of the three, the
+	log-softmax's since version 1.7.0.
 	"""
 
 	def __init__(self):

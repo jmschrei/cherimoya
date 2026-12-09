@@ -28,7 +28,7 @@ from a forward and a backward written out by hand:
   `NegativeEntropyWrapper`'s, are non-linear in the logits, so their
   gradient is each pair's: `profile_head_rule` applies the wrappers' rules
   (tangermeme's `_bilinear` midpoint rule, written out, its `_softmax` and
-  `cherimoya.deep_lift_shap.log_softmax_op`) to the pair's logits, and the
+  `_log_softmax`) to the pair's logits, and the
   profile convolution's input gradient carries it to the stream. The
   backward below the stream is the same for every head.
 
@@ -60,6 +60,7 @@ import torch.nn.functional as F
 from tangermeme._deep_lift_utils import _layer_normalization_grad
 from tangermeme._deep_lift_utils import _layer_normalization_stats
 from tangermeme._deep_lift_utils import _layer_normalization_terms
+from tangermeme._deep_lift_utils import _log_softmax
 from tangermeme._deep_lift_utils import _rescale
 from tangermeme._deep_lift_utils import _softmax
 from tangermeme.deep_lift_shap import hypothetical_attributions
@@ -252,7 +253,7 @@ def profile_head_rule(logits, S, K, output):
 	rule: each operand's gradient is the mean of the other operand's
 	sequence and reference values, times the upstream gradient of one. The
 	softmax and log-softmax gradients are their rules', `_softmax` and
-	`log_softmax_op`, applied to the pairs; the gradients of the two
+	`_log_softmax`, applied to the pairs; the gradients of the two
 	branches sum where autograd sums them, at their shared input, and the
 	mean-centering is linear.
 
@@ -265,8 +266,6 @@ def profile_head_rule(logits, S, K, output):
 	grad: torch.Tensor, shape=(S*K, M)
 		Each pair's gradient at the logits.
 	"""
-
-	from .deep_lift_shap import log_softmax_op
 
 	if output == "profile":
 		logits = logits - logits.mean(dim=-1, keepdim=True)
@@ -292,7 +291,7 @@ def profile_head_rule(logits, S, K, output):
 		lx, lr = pairs(lp)
 		y = (p * lp).sum(dim=-1)
 		grad = (_pair_rule(_softmax, zx, zr, 0.5 * (lx + lr))
-			+ _pair_rule(log_softmax_op, zx, zr, 0.5 * (px + pr)))
+			+ _pair_rule(_log_softmax, zx, zr, 0.5 * (px + pr)))
 
 	return y, grad
 

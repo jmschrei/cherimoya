@@ -196,8 +196,8 @@ changes is how they are computed:
   is the same for every sequence-reference pair. ``"profile"`` and
   ``"negative_entropy"`` are non-linear in the logits, and their softmax
   couples every position to every other, so their gradient is each
-  pair's: the wrappers' rules (tangermeme's product and softmax rules, and
-  :func:`~cherimoya.deep_lift_shap.log_softmax_op`) are applied to each
+  pair's: the wrappers' rules (tangermeme's product, softmax and
+  log-softmax rules) are applied to each
   pair's logits, in float64, and the profile convolution's input gradient
   carries the result to the stream. Below the stream the backward is the
   same for all three outputs.

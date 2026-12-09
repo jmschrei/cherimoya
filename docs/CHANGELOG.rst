@@ -32,10 +32,8 @@ Attribution
   attribute``, attributes the negative entropy of the predicted profile,
   ``sum(p * log(p))`` of its softmax, through the new
   :class:`cherimoya.NegativeEntropyWrapper`, on either path. Its
-  log-softmax takes the new DeepLIFT rule
-  :func:`cherimoya.deep_lift_shap.log_softmax_op`, which
-  :func:`~cherimoya.deep_lift_shap.attribution_ops` now returns for
-  ``torch.nn.LogSoftmax``.
+  log-softmax takes the DeepLIFT rule tangermeme 1.7.0 added for
+  ``torch.nn.LogSoftmax``, so the ``tangermeme`` requirement is now 1.7.0.
 
 
 v0.3.1
