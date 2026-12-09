@@ -14,6 +14,7 @@ the gradients, so every step sees the examples one device would have.
 
 import copy
 import logging
+import math
 import os
 import sys
 import time
@@ -169,7 +170,11 @@ class _ContiguousShardSampler(torch.utils.data.Sampler):
 
 def _is_loader_factory(training_data):
 	"""Whether `training_data` builds the training loader itself, rather
-	than being the dataset the module builds a loader around."""
+	than being the dataset the module builds a loader around.
+
+	Anything callable that is not a `torch.utils.data.Dataset` counts as a
+	function, so a dataset that defines `__call__` must subclass `Dataset`.
+	"""
 
 	return (callable(training_data)
 		and not isinstance(training_data, torch.utils.data.Dataset))
@@ -238,11 +243,13 @@ class CherimoyaModule(lightning.LightningModule):
 		example is a peak. Default is None.
 
 	batch_size: int, optional
-		The global batch size, split evenly across devices. Also the batch
-		size each device validates with. Default is 64.
+		The global batch size, split evenly across devices, and the batch
+		size each device validates with. When `training_data` is a
+		function, it is only the latter. Default is 64.
 
 	num_workers: int, optional
-		Data-loading workers per device. Default is 1.
+		Data-loading workers per device, for the loader the module builds
+		around a dataset. Not passed to a function. Default is 1.
 
 	n_warmup_steps: int, optional
 		Steps of linear learning-rate warmup, from 1% of each rate. Default
@@ -327,8 +334,10 @@ class CherimoyaModule(lightning.LightningModule):
 
 	def train_dataloader(self):
 		if _is_loader_factory(self.training_data):
-			return self.training_data(self.global_rank,
+			loader = self.training_data(self.global_rank,
 				self.trainer.world_size)
+			self._check_batch_counts(loader)
+			return loader
 
 		sampler = ShardedEpochSampler(len(self.training_data), self.batch_size,
 			rank=self.global_rank, world_size=self.trainer.world_size)
@@ -337,6 +346,26 @@ class CherimoyaModule(lightning.LightningModule):
 			batch_size=sampler.local_batch_size, num_workers=self.num_workers,
 			pin_memory=self.device.type != "cpu",
 			persistent_workers=self.num_workers > 0)
+
+	def _check_batch_counts(self, loader):
+		"""Refuse loaders whose batch counts differ across ranks.
+
+		DDP waits in every step for each rank's gradients, so a rank that
+		runs out of batches first would leave the others waiting until the
+		collective times out. A loader without a length cannot be checked.
+		"""
+
+		world_size = self.trainer.world_size
+		if world_size == 1 or not hasattr(loader, "__len__"):
+			return
+
+		counts = self.trainer.strategy.all_gather(torch.tensor(len(loader),
+			device=self.device))
+		counts = [int(count) for count in counts.flatten()]
+		if len(set(counts)) > 1:
+			raise ValueError("The training loaders yield {} batches on "
+				"ranks 0 to {}; every rank must yield the same number."
+				.format(counts, world_size - 1))
 
 	def val_dataloader(self):
 		tensors = [self.X_valid]
@@ -366,8 +395,16 @@ class CherimoyaModule(lightning.LightningModule):
 
 		n_decay_steps = self.n_decay_steps
 		if n_decay_steps is None:
-			n_decay_steps = max(1, self.trainer.estimated_stepping_batches
-				- self.n_warmup_steps)
+			# Lightning cannot count the steps of a loader without a length,
+			# and reports -1 or infinity; a decay laid out from either would
+			# be one step long or never move.
+			n_steps = self.trainer.estimated_stepping_batches
+			if not (math.isfinite(n_steps) and n_steps > 0):
+				raise ValueError("The training loader has no len(), so the "
+					"length of the learning-rate decay cannot be worked out; "
+					"pass n_decay_steps.")
+
+			n_decay_steps = max(1, n_steps - self.n_warmup_steps)
 
 		def cosine(optimizer):
 			return CosineAnnealingLR(optimizer, T_max=n_decay_steps,
@@ -458,6 +495,11 @@ class CherimoyaModule(lightning.LightningModule):
 		return loss + (torch.log(lw0) ** 2).sum() + (torch.log(lw1) ** 2).sum()
 
 	def training_step(self, batch, batch_idx):
+		if len(batch) not in (3, 4):
+			raise ValueError("A training batch holds {} items; it must be "
+				"(X, y, label), or (X, X_ctl, y, label) with controls."
+				.format(len(batch)))
+
 		X, y = batch[0].float(), batch[-2]
 		X_ctl = batch[1] if len(batch) == 4 else None
 
@@ -735,11 +777,16 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		the label is not read. Each of the ``world_size`` devices takes
 		its own ``1 / world_size`` share of every global batch, so the
 		loader for ``rank`` yields only that share, and every rank must
-		yield the same number of batches. Lightning calls ``set_epoch``
-		on the loader's sampler before every epoch, if it has one. The
-		learning-rate decay is laid out from ``len()`` of the loader
-		unless ``n_decay_steps`` is passed. ``batch_size`` is then only
-		the batch size validation runs with.
+		yield the same number of batches, which is checked when the
+		loaders have a length. Every rank must also draw the same examples
+		for each epoch, so seed the loader explicitly: rank 0's seed is
+		given to the other ranks only for a dataset. Lightning calls
+		``set_epoch`` on the loader's sampler before every epoch, if it
+		has one. The learning-rate decay is laid out from ``len()`` of the
+		loader unless ``n_decay_steps`` is passed, and a loader without a
+		length raises without it. ``batch_size`` is then only the batch
+		size validation runs with. A ``DataLoader`` itself is refused;
+		wrap it as ``lambda rank, world_size: loader``.
 
 	X_valid, y_valid, X_ctl_valid: torch.tensor
 		The validation set; see :class:`CherimoyaModule`.
@@ -793,6 +840,11 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		the EMA weights, and ``trainer.checkpoint_callback.best_model_score``
 		the best validation count Pearson.
 	"""
+
+	if isinstance(training_data, torch.utils.data.DataLoader):
+		raise TypeError("training_data is a DataLoader; pass the dataset, or "
+			"a function that builds the loader, such as "
+			"`lambda rank, world_size: loader`.")
 
 	if dtype not in _PRECISION:
 		raise ValueError("dtype must be one of {}, got {!r}".format(
