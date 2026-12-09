@@ -6,6 +6,7 @@ right downstream calls without actually training."""
 
 import argparse
 import json
+import pathlib
 from unittest import mock
 
 import pytest
@@ -918,9 +919,10 @@ def test_fit_validates_without_negatives_on_the_validation_chromosomes(
 
 
 def _set(fit_json, **values):
-	cfg = json.loads(open(fit_json).read())
+	path = pathlib.Path(fit_json)
+	cfg = json.loads(path.read_text())
 	cfg.update(values)
-	open(fit_json, 'w').write(json.dumps(cfg))
+	path.write_text(json.dumps(cfg))
 
 
 @pytest.fixture
@@ -933,6 +935,8 @@ def plugin_calls():
 
 
 def test_default_fit_parameters_load_no_data_functions():
+	"""Both keys default to null, which keeps fit's own data loading."""
+
 	from cherimoya_cli.defaults import default_fit_parameters
 
 	assert default_fit_parameters['training_loader'] is None
@@ -976,9 +980,10 @@ def test_fit_validates_on_the_named_validation_data(fit_json, plugin_calls,
 	"""A `validation_data` replaces the validation reads, and what it
 	returns is what training validates on."""
 
-	_set(fit_json, validation_data={
-		"target": "tests.commands.plugins:validation_data",
-		"kwargs": {"n_peaks": 3, "n_negatives": 2, "controls": controls}})
+	_set(fit_json, controls=["fake_control.bw"] if controls else None,
+		validation_data={
+			"target": "tests.commands.plugins:validation_data",
+			"kwargs": {"n_peaks": 3, "n_negatives": 2, "controls": controls}})
 
 	captured = _run_capturing_training_fit(fit_json)
 	X_valid, y_valid = captured['valid']
@@ -1027,3 +1032,77 @@ def test_fit_trains_from_the_named_functions_alone(tmp_path, monkeypatch):
 	assert (tmp_path / "plugged.torch").exists()
 	assert (tmp_path / "plugged.final.torch").exists()
 	assert len((tmp_path / "plugged.log").read_text().splitlines()) == 2
+
+
+def _run_with_both_functions(fit_json, **values):
+	"""Run `fit.run` with both functions named, so nothing reads the fake
+	files, and the given keys overriding the JSON."""
+
+	_set(fit_json, **{"training_loader":
+		"tests.commands.plugins:training_loader", "validation_data":
+		"tests.commands.plugins:validation_data", **values})
+	return _run_capturing_training_fit(fit_json)
+
+
+def test_fit_refuses_a_training_loader_without_a_length(fit_json):
+	"""The schedules are laid out from the loader's length, so a loader
+	without one is refused with a message naming the key."""
+
+	from cherimoya_cli.commands import fit as fit_cmd
+
+	_set(fit_json, training_loader="tests.commands.plugins:unsized_loader",
+		validation_data="tests.commands.plugins:validation_data")
+
+	with pytest.raises(ValueError, match="training_loader returned a loader "
+		"without len"):
+		fit_cmd.run(argparse.Namespace(parameters=fit_json))
+
+
+@pytest.mark.parametrize("controls,returned,match", [
+	(["fake_control.bw"], False, "no controls"),
+	(None, True, "declare none"),
+	(["a.bw", "b.bw"], True, "1 control tracks"),
+])
+def test_fit_refuses_validation_controls_unlike_the_declared_ones(fit_json,
+	controls, returned, match):
+	"""Controls the model was not built for would fail only in the first
+	validation pass, after a whole epoch of training."""
+
+	from cherimoya_cli.commands import fit as fit_cmd
+
+	_set(fit_json, controls=controls,
+		training_loader="tests.commands.plugins:training_loader",
+		validation_data={"target": "tests.commands.plugins:validation_data",
+			"kwargs": {"controls": returned}})
+
+	with pytest.raises(ValueError, match=match):
+		fit_cmd.run(argparse.Namespace(parameters=fit_json))
+
+
+def test_fit_refuses_validation_data_of_different_lengths(fit_json):
+	from cherimoya_cli.commands import fit as fit_cmd
+
+	_set(fit_json, training_loader="tests.commands.plugins:training_loader",
+		validation_data="tests.commands.plugins:mismatched_validation")
+
+	with pytest.raises(ValueError, match="different lengths"):
+		fit_cmd.run(argparse.Namespace(parameters=fit_json))
+
+
+def test_fit_verbose_with_functions_names_them_instead_of_files(fit_json,
+	capsys):
+	"""Under `verbose`, the functions are named in place of the files they
+	replace, and the sampler's negative ratio, which they ignore, is not
+	printed."""
+
+	captured = _run_with_both_functions(fit_json, verbose=True)
+	out = capsys.readouterr().out
+
+	assert "Loading training loader with:  tests.commands.plugins:" \
+		"training_loader" in out
+	assert "Loading validation data with:  tests.commands.plugins:" \
+		"validation_data" in out
+	assert "Loading peaks from" not in out
+	assert "Negative Ratio" not in out
+	assert "Validation Set Size:  2" in out
+	assert 'peak_generator' not in captured

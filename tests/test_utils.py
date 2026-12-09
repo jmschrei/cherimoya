@@ -133,7 +133,8 @@ def test_load_callable_without_kwargs_returns_the_attribute(spec):
 
 
 @pytest.mark.parametrize("spec", ["os.path.join", "os:path:join", 3,
-	{"kwargs": {}}, {"target": "os.path:join", "args": []}])
+	{"kwargs": {}}, {"target": "os.path:join", "args": []}, "os.path:",
+	":join", {"target": "builtins:int", "kwargs": [1]}])
 def test_load_callable_rejects_a_malformed_name(spec):
 	from cherimoya_cli.utils import load_callable
 
@@ -155,3 +156,12 @@ def test_merge_allows_the_data_functions_to_be_left_out():
 		"validation_data": None})
 
 	assert out == {"training_loader": None, "validation_data": None}
+
+
+@pytest.mark.parametrize("spec,error", [("no_such_module_xyz:f", ImportError),
+	("os.path:no_such_attribute", AttributeError)])
+def test_load_callable_names_the_spec_it_could_not_find(spec, error):
+	from cherimoya_cli.utils import load_callable
+
+	with pytest.raises(error, match=spec):
+		load_callable(spec)

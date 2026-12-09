@@ -1,3 +1,5 @@
+# plugins.py
+
 """Functions the `cherimoya fit` tests name in `training_loader` and
 `validation_data`, which have to be importable by name to be named.
 
@@ -67,3 +69,20 @@ def random_loader(rank, world_size, n=16, batch_size=4, in_window=128,
 def random_validation(n=6, in_window=128, out_window=40):
 	X, y = _examples(n, in_window, out_window, seed=1)
 	return X, y, None, None
+
+
+class _Unsized(torch.utils.data.IterableDataset):
+	def __iter__(self):
+		return iter(())
+
+
+def unsized_loader(rank, world_size):
+	"""A loader with no length, as a streaming reader's often is."""
+
+	return torch.utils.data.DataLoader(_Unsized(), batch_size=4)
+
+
+def mismatched_validation():
+	"""Three sequences but two signals."""
+
+	return torch.zeros(3, 4, 16), torch.zeros(2, 1, 8), None, None
