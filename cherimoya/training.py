@@ -167,6 +167,14 @@ class _ContiguousShardSampler(torch.utils.data.Sampler):
 		return iter(range(self.start, self.stop))
 
 
+def _is_loader_factory(training_data):
+	"""Whether `training_data` builds the training loader itself, rather
+	than being the dataset the module builds a loader around."""
+
+	return (callable(training_data)
+		and not isinstance(training_data, torch.utils.data.Dataset))
+
+
 class _CherimoyaCheckpointIO(TorchCheckpointIO):
 	"""Write checkpoints in the `Cherimoya.save` format.
 
@@ -202,9 +210,13 @@ class CherimoyaModule(lightning.LightningModule):
 	model: Cherimoya
 		The model to train.
 
-	training_data: PeakNegativeSampler
-		The training dataset. It must accept `(epoch, index)` pairs, which
-		is how :class:`~cherimoya.io.ShardedEpochSampler` addresses it.
+	training_data: PeakNegativeSampler or callable
+		The training dataset, or a function that builds the training
+		loader. A dataset must accept `(epoch, index)` pairs, which is how
+		:class:`~cherimoya.io.ShardedEpochSampler` addresses it, and the
+		module builds the loader around it. A function is called as
+		`training_data(rank, world_size)` once the devices are known, and
+		returns what Lightning iterates over; see :func:`fit`.
 
 	X_valid: torch.tensor, shape=(n, 4, length)
 		Validation sequences.
@@ -314,6 +326,10 @@ class CherimoyaModule(lightning.LightningModule):
 		self._valid_row = None
 
 	def train_dataloader(self):
+		if _is_loader_factory(self.training_data):
+			return self.training_data(self.global_rank,
+				self.trainer.world_size)
+
 		sampler = ShardedEpochSampler(len(self.training_data), self.batch_size,
 			rank=self.global_rank, world_size=self.trainer.world_size)
 
@@ -706,8 +722,24 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 	model: Cherimoya
 		The model to train.
 
-	training_data: PeakNegativeSampler
-		The training dataset.
+	training_data: PeakNegativeSampler or callable
+		The training dataset, or a function that builds the training
+		loader in its place. The function is called as
+		``training_data(rank, world_size)`` on every device, once Lightning
+		knows how many there are, and returns an iterable of batches, such
+		as a ``torch.utils.data.DataLoader``. Anything else it needs, the
+		batch size or the number of workers among them, is bound
+		beforehand, e.g. with :func:`functools.partial`. Each batch is a
+		tuple ``(X, y, label)``, or ``(X, X_ctl, y, label)`` with
+		controls, as :class:`~cherimoya.io.PeakNegativeSampler` yields;
+		the label is not read. Each of the ``world_size`` devices takes
+		its own ``1 / world_size`` share of every global batch, so the
+		loader for ``rank`` yields only that share, and every rank must
+		yield the same number of batches. Lightning calls ``set_epoch``
+		on the loader's sampler before every epoch, if it has one. The
+		learning-rate decay is laid out from ``len()`` of the loader
+		unless ``n_decay_steps`` is passed. ``batch_size`` is then only
+		the batch size validation runs with.
 
 	X_valid, y_valid, X_ctl_valid: torch.tensor
 		The validation set; see :class:`CherimoyaModule`.
@@ -773,7 +805,8 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		raise ValueError("The validation set is empty, so no checkpoint could "
 			"be chosen.")
 
-	if len(training_data) < module.batch_size:
+	if (not _is_loader_factory(training_data)
+		and len(training_data) < module.batch_size):
 		raise ValueError("The training set has {} examples, fewer than one "
 			"batch of {}, so no training step could be taken.".format(
 				len(training_data), module.batch_size))
