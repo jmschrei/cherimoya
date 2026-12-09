@@ -380,13 +380,18 @@ The batches are tuples ``(X, y, label)``, or ``(X, X_ctl, y, label)``
 with controls, as :class:`~cherimoya.io.PeakNegativeSampler` yields
 them. The loader for ``rank`` yields that device's share of each global
 batch, as :class:`~cherimoya.io.ShardedEpochSampler` splits it, and
-every rank yields the same number of batches. Lightning calls
+every rank yields the same number of batches; ``fit`` checks the
+counts when the loaders have a length, and refuses batches of any other
+layout. Every rank must also draw the same examples for each epoch, so
+seed the dataset explicitly: rank 0's seed is given to the other ranks
+only when ``training_data`` is a dataset. Lightning calls
 ``set_epoch`` on the loader's sampler before each epoch if it has one,
 which is how the sampler above learns the epoch. Unless
 ``n_decay_steps`` is passed, the decay is laid out from the loader's
-``len()``. ``batch_size`` and ``num_workers`` passed to ``fit`` do not
-reach the function; ``batch_size`` is still the batch size validation
-runs with.
+``len()``, and a loader without one is refused. A ``DataLoader`` itself
+is refused too; wrap it as ``lambda rank, world_size: loader``.
+``batch_size`` and ``num_workers`` passed to ``fit`` do not reach the
+function; ``batch_size`` is still the batch size validation runs with.
 
 
 Saving and loading

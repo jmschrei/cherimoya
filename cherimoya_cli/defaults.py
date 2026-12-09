@@ -32,10 +32,21 @@
 # `f(rank, world_size)` and returns the training loader for that device;
 # `validation_data` is called with no arguments and returns
 # `(X, y, X_ctl, labels)`, where `X_ctl` and `labels` may be null. Either
-# may be set without the other. `signals` and `controls` still declare the
-# tracks and their grouping, which is what the model is built from, and
-# the evaluation after training still reads the files they name; set
-# `validation_chroms` and `test_chroms` to null to skip it.
+# may be set without the other, and the module must be importable where
+# `fit` runs (on `PYTHONPATH`; the working directory is not searched).
+# `fit` also calls `training_loader` as `f(0, 1)` and takes the length of
+# what it returns as the steps per epoch, so the loader must have a
+# `len()`. Nothing else in this file reaches a `training_loader`:
+# `batch_size`, `num_workers`, `max_jitter`, `negative_ratio`,
+# `reverse_complement`, `training_chroms` and `random_state` do not change
+# its data, so bind what it needs in its kwargs, a seed included, so that
+# every device draws the same examples. `sequences`, `loci` and
+# `negatives` must still be present, as null if nothing else reads them.
+# `signals` and `controls` still declare the tracks and their grouping,
+# which is what the model is built from, and the controls `validation_data`
+# returns must match them. The evaluation after training still reads the
+# files they name; set `validation_chroms` and `test_chroms` to null to
+# skip it.
 
 # A note on `random_state`:
 #

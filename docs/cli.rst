@@ -750,17 +750,21 @@ Two more keys of the fit JSON, both ``null`` by default, replace
   from ``loci``, ``negatives``, ``sequences``, ``signals`` and
   ``controls``. ``fit`` also calls it as ``f(0, 1)`` and takes the
   loader's ``len()`` as the steps in an epoch, for the learning-rate
-  schedules and ``min_total_steps``.
+  schedules and ``min_total_steps``, so the loader must have a length;
+  ``fit`` refuses one without.
 * ``validation_data`` is called with no arguments and returns
   ``(X, y, X_ctl, labels)``, the validation sequences, signals,
   controls and peak labels that :func:`cherimoya.training.fit` and
   :class:`cherimoya.training.CherimoyaModule` take. ``X_ctl`` is
   ``None`` without controls and ``labels`` is ``None`` when every
   example is a peak. It replaces the read of the ``validation_chroms``.
+  ``fit`` refuses items of different lengths, and controls that do not
+  match ``controls``, before it builds the model.
 
 Either may be set without the other. Each names the function as
 ``"package.module:attribute"``, which must be importable where ``fit``
-runs, or as a dict that also binds keyword arguments to it:
+runs (on ``PYTHONPATH``; the working directory is not searched), or as
+a dict that also binds keyword arguments to it:
 
 .. code-block:: json
 
@@ -770,12 +774,16 @@ runs, or as a dict that also binds keyword arguments to it:
    },
    "validation_data": "mypackage.loaders:validation_data"
 
-``batch_size`` and ``num_workers`` in the fit JSON do not reach a
-``training_loader``; bind what it needs in its ``kwargs``.
+No other key of the fit JSON reaches a ``training_loader``:
+``batch_size``, ``num_workers``, ``max_jitter``, ``negative_ratio``,
+``reverse_complement``, ``training_chroms`` and ``random_state`` do not
+change its data, so bind what it needs in its ``kwargs``, including a
+seed, so that every device draws the same examples for each epoch.
 ``batch_size`` is still the batch size validation runs with.
-``signals`` and ``controls`` still declare the tracks and their
-grouping, which the model is built from, so they must be given even
-when no file they name is read. The evaluations after training read
+``sequences``, ``loci`` and ``negatives`` must still be present, as
+``null`` when nothing else reads them. ``signals`` and ``controls``
+still declare the tracks and their grouping, which the model is built
+from, so they must be given even when no file they name is read. The evaluations after training read
 those files as usual; set ``validation_chroms`` and ``test_chroms`` to
 ``null`` to skip them.
 
