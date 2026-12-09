@@ -24,6 +24,19 @@
 # "minus.bw"]`` as a stranded pair must update to the nested form
 # ``[["plus.bw", "minus.bw"]]`` to keep the +/- swap on RC.
 
+# A note on `training_loader` / `validation_data`:
+#
+# Each names a function that `fit` calls in place of its own data loading,
+# as "package.module:attribute", or as {"target": ..., "kwargs": {...}} to
+# bind keyword arguments. `training_loader` is called as
+# `f(rank, world_size)` and returns the training loader for that device;
+# `validation_data` is called with no arguments and returns
+# `(X, y, X_ctl, labels)`, where `X_ctl` and `labels` may be null. Either
+# may be set without the other. `signals` and `controls` still declare the
+# tracks and their grouping, which is what the model is built from, and
+# the evaluation after training still reads the files they name; set
+# `validation_chroms` and `test_chroms` to null to skip it.
+
 # A note on `random_state`:
 #
 # Training is seeded by default so that a run can be repeated: the seed
@@ -116,6 +129,8 @@ default_fit_parameters = {
 	'negatives': None,
 	'signals': None,
 	'controls': None,
+	'training_loader': None,
+	'validation_data': None,
 	'random_state': 0,
 	'skip': False,
 }
