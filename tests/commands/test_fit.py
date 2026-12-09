@@ -915,3 +915,115 @@ def test_fit_validates_without_negatives_on_the_validation_chromosomes(
 	assert len(X_valid) == 1
 	assert captured['labels_valid'] is None
 	assert 'fake_negatives.bed' not in captured['extract']
+
+
+def _set(fit_json, **values):
+	cfg = json.loads(open(fit_json).read())
+	cfg.update(values)
+	open(fit_json, 'w').write(json.dumps(cfg))
+
+
+@pytest.fixture
+def plugin_calls():
+	from tests.commands import plugins
+
+	plugins.CALLS.clear()
+	yield plugins.CALLS
+	plugins.CALLS.clear()
+
+
+def test_default_fit_parameters_load_no_data_functions():
+	from cherimoya_cli.defaults import default_fit_parameters
+
+	assert default_fit_parameters['training_loader'] is None
+	assert default_fit_parameters['validation_data'] is None
+
+
+def test_fit_trains_from_the_named_training_loader(fit_json, plugin_calls):
+	"""A `training_loader` replaces PeakGenerator, and training receives
+	the function itself, to call once per device."""
+
+	from tests.commands import plugins
+
+	_set(fit_json, training_loader="tests.commands.plugins:training_loader")
+
+	captured = _run_capturing_training_fit(fit_json)
+
+	assert 'peak_generator' not in captured
+	assert captured['training_data'] is plugins.training_loader
+
+
+def test_fit_binds_the_training_loader_s_kwargs(fit_json, plugin_calls):
+	"""The kwargs are bound to the function, and the schedules are laid out
+	from the length of the loader it builds for one device."""
+
+	_set(fit_json, training_loader={
+		"target": "tests.commands.plugins:training_loader",
+		"kwargs": {"n_batches": 5, "tag": "a"}}, min_total_steps=None)
+
+	captured = _run_capturing_training_fit(fit_json)
+	captured['training_data'](3, 4)
+
+	assert plugin_calls == [("training_loader", 0, 1, 5, "a"),
+		("training_loader", 3, 4, 5, "a")]
+	assert captured['n_warmup_steps'] == 5 * 2
+	assert captured['n_decay_steps'] == 5 * (20 - 2)
+
+
+@pytest.mark.parametrize("controls", [False, True])
+def test_fit_validates_on_the_named_validation_data(fit_json, plugin_calls,
+	controls):
+	"""A `validation_data` replaces the validation reads, and what it
+	returns is what training validates on."""
+
+	_set(fit_json, validation_data={
+		"target": "tests.commands.plugins:validation_data",
+		"kwargs": {"n_peaks": 3, "n_negatives": 2, "controls": controls}})
+
+	captured = _run_capturing_training_fit(fit_json)
+	X_valid, y_valid = captured['valid']
+
+	assert 'extract' not in captured
+	assert plugin_calls == [("validation_data", 3, 2, controls)]
+	assert len(X_valid) == len(y_valid) == 5
+	assert captured['labels_valid'].tolist() == [1, 1, 1, 0, 0]
+	assert (captured['X_ctl_valid'] is not None) == controls
+
+
+def test_fit_refuses_validation_data_without_four_items(fit_json):
+	"""Both functions are named so that nothing reads the fake files."""
+
+	_set(fit_json, training_loader="tests.commands.plugins:training_loader",
+		validation_data="tests.commands.plugins:validation_pair")
+
+	from cherimoya_cli.commands import fit as fit_cmd
+
+	with pytest.raises(ValueError, match="got 2 items"):
+		fit_cmd.run(argparse.Namespace(parameters=fit_json))
+
+
+def test_fit_trains_from_the_named_functions_alone(tmp_path, monkeypatch):
+	"""With both functions named, a fit runs end to end without any of the
+	data files: `signals` only declares the tracks, and the evaluation
+	that would read them is switched off."""
+
+	from cherimoya_cli.commands import fit as fit_cmd
+	from cherimoya_cli.defaults import default_fit_parameters
+
+	cfg = dict(default_fit_parameters)
+	cfg.update(sequences=None, loci=None, signals=["absent.bw"],
+		name=str(tmp_path / "plugged"), device="cpu", compile=False,
+		n_filters=8, n_layers=2, in_window=128, out_window=40, batch_size=4,
+		num_workers=0, max_epochs=1, min_total_steps=None,
+		n_warmup_epochs=0, validation_chroms=None, test_chroms=None,
+		training_loader="tests.commands.plugins:random_loader",
+		validation_data="tests.commands.plugins:random_validation")
+	path = tmp_path / "fit.json"
+	path.write_text(json.dumps(cfg))
+	monkeypatch.chdir(tmp_path)
+
+	fit_cmd.run(argparse.Namespace(parameters=str(path)))
+
+	assert (tmp_path / "plugged.torch").exists()
+	assert (tmp_path / "plugged.final.torch").exists()
+	assert len((tmp_path / "plugged.log").read_text().splitlines()) == 2

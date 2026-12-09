@@ -1,6 +1,7 @@
 # test_training.py
 # Contact: Jacob Schreiber <jmschreiber91@gmail.com>
 
+import functools
 import warnings
 
 import numpy
@@ -16,7 +17,8 @@ from tangermeme.predict import predict
 
 from cherimoya import Cherimoya, EMA
 from cherimoya.cherimoya import _group_depths
-from cherimoya.io import PeakNegativeSampler, channel_permutation_from_groups
+from cherimoya.io import PeakNegativeSampler, ShardedEpochSampler
+from cherimoya.io import channel_permutation_from_groups
 from cherimoya.losses import _mixture_loss
 from cherimoya.performance import calculate_performance_measures
 from cherimoya.training import fit, _split_parameters, _shard_bounds
@@ -538,6 +540,83 @@ def test_fit_refuses_a_training_set_smaller_than_one_batch(tmp_path):
 	with pytest.raises(ValueError, match="fewer than one batch"):
 		fit(model, training_data, X_valid, y_valid, accelerator='cpu',
 			batch_size=64, num_workers=0)
+
+
+def _sampler_loader(sampler, rank, world_size, batch_size=BATCH_SIZE):
+	"""The loader `CherimoyaModule` builds around a dataset, built outside
+	it, as a `training_data` function would."""
+
+	shard = ShardedEpochSampler(len(sampler), batch_size, rank=rank,
+		world_size=world_size)
+	return torch.utils.data.DataLoader(sampler, sampler=shard,
+		batch_size=shard.local_batch_size)
+
+
+@pytest.mark.parametrize("n_controls", [0, 2])
+def test_fit_trains_from_a_loader_function_as_from_the_dataset(tmp_path,
+	n_controls):
+	"""A function building the same loader the module would build around
+	the dataset trains to the same weights, so the module adds nothing to
+	the batches a function hands it."""
+
+	dataset_model = _model([1, 2], n_controls)
+	loader_model = _model([1, 2], n_controls)
+	dataset, X_valid, y_valid, X_ctl_valid = _data([1, 2], 4, n_controls)
+	loader_dataset, _, _, _ = _data([1, 2], 4, n_controls)
+
+	calls = []
+	def training_loader(rank, world_size):
+		calls.append((rank, world_size))
+		return _sampler_loader(loader_dataset, rank, world_size)
+
+	(tmp_path / "dataset").mkdir()
+	(tmp_path / "loader").mkdir()
+	expected = _lightning_fit(tmp_path / "dataset", dataset_model, dataset,
+		X_valid, y_valid, 2, X_ctl_valid=X_ctl_valid)
+	module = _lightning_fit(tmp_path / "loader", loader_model,
+		training_loader, X_valid, y_valid, 2, X_ctl_valid=X_ctl_valid)
+
+	assert calls == [(0, 1)]
+	assert module._iteration == expected._iteration > 0
+	for name, value in expected.ema.shadow.items():
+		assert torch.equal(module.ema.shadow[name], value), name
+
+
+def test_fit_binds_a_loader_function_s_other_arguments_with_partial(
+	tmp_path):
+	"""Everything but the rank and the world size is bound beforehand, and
+	the module's `batch_size` does not reach the function."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	model = _model([1])
+	model.name = str(tmp_path / "partial")
+
+	calls = []
+	def training_loader(rank, world_size, batch_size):
+		calls.append((rank, world_size, batch_size))
+		return _sampler_loader(dataset, rank, world_size, batch_size)
+
+	trainer = fit(model, functools.partial(training_loader, batch_size=6),
+		X_valid, y_valid, max_epochs=1, accelerator='cpu', batch_size=64,
+		num_workers=0)
+
+	assert calls == [(0, 1, 6)]
+	assert trainer.lightning_module._iteration == len(dataset) // 6
+
+
+def test_fit_does_not_size_a_loader_function_against_the_batch(tmp_path):
+	"""The one-batch check reads the dataset's length, which a function
+	does not have; a function is trusted to yield whole batches."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	model = _model([1])
+	model.name = str(tmp_path / "unchecked")
+
+	trainer = fit(model, lambda rank, world_size: _sampler_loader(dataset,
+		rank, world_size), X_valid, y_valid, max_epochs=1, accelerator='cpu',
+		batch_size=64, num_workers=0)
+
+	assert trainer.lightning_module._iteration == len(dataset) // BATCH_SIZE
 
 
 def test_fit_rejects_an_unknown_dtype(tmp_path):
