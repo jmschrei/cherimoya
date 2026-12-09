@@ -82,6 +82,21 @@ def unsized_loader(rank, world_size):
 	return torch.utils.data.DataLoader(_Unsized(), batch_size=4)
 
 
+def empty_loader(rank, world_size):
+	"""A loader with a length of zero."""
+
+	return _Loader()
+
+
+def labelled_validation(labels):
+	"""Validation data of the shapes `validation_data` returns, with the
+	given labels."""
+
+	n = len(labels)
+	return (torch.zeros(n, 4, 16), torch.zeros(n, 1, 8), None,
+		torch.tensor(labels))
+
+
 def mismatched_validation():
 	"""Three sequences but two signals."""
 
