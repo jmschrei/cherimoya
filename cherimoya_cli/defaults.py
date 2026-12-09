@@ -33,13 +33,18 @@
 # `validation_data` is called with no arguments and returns
 # `(X, y, X_ctl, labels)`, where `X_ctl` and `labels` may be null. Either
 # may be set without the other, and the module must be importable where
-# `fit` runs (on `PYTHONPATH`; the working directory is not searched).
-# `fit` also calls `training_loader` as `f(0, 1)` and takes the length of
-# what it returns as the steps per epoch, so the loader must have a
-# `len()`. Nothing else in this file reaches a `training_loader`:
-# `batch_size`, `num_workers`, `max_jitter`, `negative_ratio`,
-# `reverse_complement`, `training_chroms` and `random_state` do not change
-# its data, so bind what it needs in its kwargs, a seed included, so that
+# `fit` runs (on `PYTHONPATH`, or installed). `steps_per_epoch` is the
+# number of batches the loader for one device yields in an epoch, from
+# which the learning-rate schedules and `min_total_steps` are laid out;
+# when it is null, `fit` calls `training_loader` as `f(0, 1)` and takes
+# the length of what it returns, so the loader must then have a `len()`.
+# Either way each device's loader must yield that many batches, which is
+# checked when it has a length. `steps_per_epoch` is ignored without a
+# `training_loader`. `batch_size`, `num_workers`, `max_jitter`,
+# `negative_ratio`, `reverse_complement` and `training_chroms` do not
+# reach a `training_loader`. `random_state` seeds the global random number
+# generators before it is called, which reach its data only if it draws
+# from them; bind what it needs in its kwargs, a seed included, so that
 # every device draws the same examples. `sequences`, `loci` and
 # `negatives` must still be present, as null if nothing else reads them.
 # `signals` and `controls` still declare the tracks and their grouping,
@@ -142,6 +147,7 @@ default_fit_parameters = {
 	'controls': None,
 	'training_loader': None,
 	'validation_data': None,
+	'steps_per_epoch': None,
 	'random_state': 0,
 	'skip': False,
 }

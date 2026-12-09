@@ -161,12 +161,14 @@ def _extract_validation_data(parameters, signal_files, control_files):
 	return valid_data[0], valid_data[1], valid_data[2], valid_labels
 
 
-def _call_validation_data(validation_data, control_files):
+def _call_validation_data(validation_data, control_files, signal_groups,
+	in_window, out_window):
 	"""Call a `validation_data` function and check what it returns.
 
-	Everything is checked here, before the model is built, because a
-	mismatch would otherwise surface only in the first validation pass,
-	after a whole epoch of training.
+	The item count, the lengths, the shapes against the declared tracks and
+	windows, and the labels are checked here, before the model is built,
+	because a mismatch would otherwise surface only in the first validation
+	pass, after a whole epoch of training.
 
 
 	Parameters
@@ -177,13 +179,19 @@ def _call_validation_data(validation_data, control_files):
 	control_files: list of str or None
 		The flattened `controls`, which the returned controls must match.
 
+	signal_groups: list of int
+		The channels in each signal group; `y` must hold their sum.
+
+	in_window, out_window: int
+		The input and output window lengths `X`, `X_ctl` and `y` must have.
+
 
 	Returns
 	-------
 	X, y, X_ctl, labels: torch.tensor
-		What it returned: the validation sequences, signals, controls and
-		peak labels, the last two of which may be None. `labels` is made a
-		tensor.
+		What it returned, each made a tensor: the validation sequences,
+		signals, controls and peak labels, the last two of which may be
+		None.
 	"""
 
 	import torch
@@ -196,6 +204,13 @@ def _call_validation_data(validation_data, control_files):
 				if isinstance(valid, (tuple, list)) else type(valid).__name__))
 
 	X, y, X_ctl, labels = valid
+	if X is None or y is None:
+		raise ValueError("validation_data returned None for {}; only X_ctl "
+			"and labels may be None.".format("X" if X is None else "y"))
+
+	X, y = torch.as_tensor(X), torch.as_tensor(y)
+	if X_ctl is not None:
+		X_ctl = torch.as_tensor(X_ctl)
 	if labels is not None:
 		labels = torch.as_tensor(labels)
 
@@ -205,18 +220,56 @@ def _call_validation_data(validation_data, control_files):
 		raise ValueError("validation_data returned items of different "
 			"lengths: {}.".format(lengths))
 
+	shapes = [("X", X, (4, in_window)),
+		("y", y, (sum(signal_groups), out_window))]
+	if X_ctl is not None and control_files is not None:
+		shapes.append(("X_ctl", X_ctl, (len(control_files), in_window)))
+	for name, value, expected in shapes:
+		if tuple(value.shape[1:]) != expected:
+			raise ValueError("validation_data returned {} of shape {}, but "
+				"the parameters call for (n, {}, {}).".format(name,
+					tuple(value.shape), *expected))
+
 	if (X_ctl is None) != (control_files is None):
 		raise ValueError("validation_data returned {} controls, but the "
 			"parameters declare {}.".format(
 				"no" if X_ctl is None else "some",
 				"none" if control_files is None else len(control_files)))
 
-	if X_ctl is not None and X_ctl.shape[1] != len(control_files):
-		raise ValueError("validation_data returned {} control tracks, but "
-			"the parameters declare {}.".format(X_ctl.shape[1],
-				len(control_files)))
+	if labels is not None:
+		if not bool(((labels == 0) | (labels == 1)).all()):
+			raise ValueError("validation_data returned labels other than 0 "
+				"and 1.")
+		if not bool((labels == 1).any()):
+			raise ValueError("validation_data returned no peaks: every label "
+				"is 0, and the validation measures are computed on peaks.")
 
 	return X, y, X_ctl, labels
+
+
+def _steps_per_epoch(training_loader, steps_per_epoch):
+	"""The steps in one epoch of a `training_loader`.
+
+	`steps_per_epoch` is used when given, so the loader need not be built
+	here or have a length. Otherwise the loader for one device is built and
+	its length taken, which is the number of global batches.
+	"""
+
+	if steps_per_epoch is None:
+		loader = training_loader(0, 1)
+		try:
+			steps_per_epoch = len(loader)
+		except TypeError:
+			raise ValueError("The training_loader returned a loader without "
+				"len(); set steps_per_epoch to lay out the learning-rate "
+				"schedules.") from None
+		del loader
+
+	if steps_per_epoch <= 0:
+		raise ValueError("The training_loader yields {} batches per epoch, so "
+			"no training step could be taken.".format(steps_per_epoch))
+
+	return steps_per_epoch
 
 
 def run(args):
@@ -305,6 +358,17 @@ def run(args):
 	# everything else that training touches.
 	lightning.seed_everything(parameters["random_state"], verbose=False)
 
+	# The data functions are resolved, and a training loader sized, before
+	# any file is read, so that a mistyped spec or an unusable loader fails
+	# in seconds rather than after the data has loaded.
+	training_loader = validation_data = None
+	if parameters["training_loader"] is not None:
+		training_loader = load_callable(parameters["training_loader"])
+		loader_steps = _steps_per_epoch(training_loader,
+			parameters["steps_per_epoch"])
+	if parameters["validation_data"] is not None:
+		validation_data = load_callable(parameters["validation_data"])
+
 	# Resolve grouped/flat signal specs into a flat list of files plus
 	# the per-group sizes. The flat list is what extract_loci and the
 	# `bam2bw`-style tooling need; the group sizes determine the
@@ -343,8 +407,8 @@ def run(args):
 	# A `training_loader` builds the training loader itself, once per
 	# device, in place of the loader the training module would build
 	# around this dataset to split each batch across devices.
-	if parameters["training_loader"] is not None:
-		training_data = load_callable(parameters["training_loader"])
+	if training_loader is not None:
+		training_data = training_loader
 	else:
 		training_data = PeakGenerator(
 			peaks=parameters["loci"],
@@ -366,10 +430,11 @@ def run(args):
 			control_groups=control_groups,
 		).dataset
 
-	if parameters["validation_data"] is not None:
+	if validation_data is not None:
 		valid_sequences, valid_signals, valid_controls, valid_labels = \
-			_call_validation_data(load_callable(parameters["validation_data"]),
-				control_files)
+			_call_validation_data(validation_data, control_files,
+				signal_groups, parameters["in_window"],
+				parameters["out_window"])
 	else:
 		valid_sequences, valid_signals, valid_controls, valid_labels = \
 			_extract_validation_data(parameters, signal_files, control_files)
@@ -423,17 +488,10 @@ def run(args):
 
 	# The learning rate schedules count a trailing partial batch as a
 	# step, as the length of a plain DataLoader does, although training
-	# drops it. A `training_loader` is asked for the length of the loader
-	# it builds for one device, which is the number of global batches.
-	if parameters["training_loader"] is not None:
-		loader = training_data(0, 1)
-		try:
-			steps_per_epoch = len(loader)
-		except TypeError:
-			raise ValueError("The training_loader returned a loader without "
-				"len(), which fit needs to lay out the learning-rate "
-				"schedules.") from None
-		del loader
+	# drops it. A `training_loader`'s were counted above, and each rank's
+	# loader is checked against that count.
+	if training_loader is not None:
+		steps_per_epoch = loader_steps
 	else:
 		steps_per_epoch = -(-len(training_data) // parameters["batch_size"])
 
@@ -492,6 +550,7 @@ def run(args):
 		lw_wd=parameters["lw_wd"],
 		lw_momentum=parameters["lw_momentum"],
 		loss_weights=parameters["loss_weights"],
+		steps_per_epoch=loader_steps if training_loader is not None else None,
 	)
 
 	if not trainer.is_global_zero:
