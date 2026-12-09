@@ -103,15 +103,28 @@ def load_callable(spec):
 				"keys {}.".format(sorted(spec)))
 
 		spec, kwargs = spec["target"], spec.get("kwargs") or {}
+		if not isinstance(kwargs, dict):
+			raise ValueError("The kwargs of {!r} must be a dict; got {!r}."
+				.format(spec, type(kwargs).__name__))
 
-	if not isinstance(spec, str) or spec.count(":") != 1:
+	if (not isinstance(spec, str) or spec.count(":") != 1
+		or "" in spec.split(":")):
 		raise ValueError("A callable is named \"package.module:attribute\"; "
 			"got {!r}.".format(spec))
 
 	module_name, attribute = spec.split(":")
-	target = importlib.import_module(module_name)
+	try:
+		target = importlib.import_module(module_name)
+	except ImportError as error:
+		raise ImportError("Cannot import {!r} for {}: {}".format(module_name,
+			spec, error)) from error
+
 	for name in attribute.split("."):
-		target = getattr(target, name)
+		try:
+			target = getattr(target, name)
+		except AttributeError as error:
+			raise AttributeError("Cannot find {}: {}".format(spec, error)
+				) from error
 
 	if not callable(target):
 		raise TypeError("{} is not callable.".format(spec))

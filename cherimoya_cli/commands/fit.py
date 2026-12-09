@@ -20,7 +20,8 @@ def _max_epochs_for_min_steps(max_epochs, steps_per_epoch, min_total_steps):
 
 	steps_per_epoch: int
 		Batches in one pass over the training data, counting a trailing
-		partial batch: `ceil(len(training_data) / batch_size)`.
+		partial batch: `ceil(len(training_data) / batch_size)`, or the
+		length of the loader a `training_loader` builds for one device.
 
 	min_total_steps: int or None
 		The minimum number of optimizer steps the run should take. None
@@ -160,8 +161,12 @@ def _extract_validation_data(parameters, signal_files, control_files):
 	return valid_data[0], valid_data[1], valid_data[2], valid_labels
 
 
-def _call_validation_data(validation_data):
+def _call_validation_data(validation_data, control_files):
 	"""Call a `validation_data` function and check what it returns.
+
+	Everything is checked here, before the model is built, because a
+	mismatch would otherwise surface only in the first validation pass,
+	after a whole epoch of training.
 
 
 	Parameters
@@ -169,13 +174,19 @@ def _call_validation_data(validation_data):
 	validation_data: callable
 		Called with no arguments.
 
+	control_files: list of str or None
+		The flattened `controls`, which the returned controls must match.
+
 
 	Returns
 	-------
 	X, y, X_ctl, labels: torch.tensor
 		What it returned: the validation sequences, signals, controls and
-		peak labels, the last two of which may be None.
+		peak labels, the last two of which may be None. `labels` is made a
+		tensor.
 	"""
+
+	import torch
 
 	valid = validation_data()
 	if not isinstance(valid, (tuple, list)) or len(valid) != 4:
@@ -184,7 +195,28 @@ def _call_validation_data(validation_data):
 			.format("{} items".format(len(valid))
 				if isinstance(valid, (tuple, list)) else type(valid).__name__))
 
-	return tuple(valid)
+	X, y, X_ctl, labels = valid
+	if labels is not None:
+		labels = torch.as_tensor(labels)
+
+	lengths = {name: len(value) for name, value in (("X", X), ("y", y),
+		("X_ctl", X_ctl), ("labels", labels)) if value is not None}
+	if len(set(lengths.values())) > 1:
+		raise ValueError("validation_data returned items of different "
+			"lengths: {}.".format(lengths))
+
+	if (X_ctl is None) != (control_files is None):
+		raise ValueError("validation_data returned {} controls, but the "
+			"parameters declare {}.".format(
+				"no" if X_ctl is None else "some",
+				"none" if control_files is None else len(control_files)))
+
+	if X_ctl is not None and X_ctl.shape[1] != len(control_files):
+		raise ValueError("validation_data returned {} control tracks, but "
+			"the parameters declare {}.".format(X_ctl.shape[1],
+				len(control_files)))
+
+	return X, y, X_ctl, labels
 
 
 def run(args):
@@ -290,12 +322,19 @@ def run(args):
 		say("Validation Chroms: ", parameters["validation_chroms"])
 		say("Test Chroms: ", parameters["test_chroms"])
 
-		say("\nLoading peaks from: ", parameters["loci"])
-		say("Loading negatives from: ", parameters["negatives"])
-		say("Loading sequence from: ", parameters["sequences"])
-		say("Loading signal from: ", parameters["signals"])
-		say("Loading controls from: ", parameters["controls"])
-		say("Loading exclusion list from: ", parameters["exclusion_lists"])
+		say()
+		if (parameters["training_loader"] is None
+			or parameters["validation_data"] is None):
+			say("Loading peaks from: ", parameters["loci"])
+			say("Loading negatives from: ", parameters["negatives"])
+			say("Loading sequence from: ", parameters["sequences"])
+			say("Loading signal from: ", parameters["signals"])
+			say("Loading controls from: ", parameters["controls"])
+			say("Loading exclusion list from: ", parameters["exclusion_lists"])
+		for key in ("training_loader", "validation_data"):
+			if parameters[key] is not None:
+				say("Loading {} with: ".format(key.replace("_", " ")),
+					parameters[key])
 		say("Random State: ", parameters["random_state"])
 		say()
 
@@ -329,7 +368,8 @@ def run(args):
 
 	if parameters["validation_data"] is not None:
 		valid_sequences, valid_signals, valid_controls, valid_labels = \
-			_call_validation_data(load_callable(parameters["validation_data"]))
+			_call_validation_data(load_callable(parameters["validation_data"]),
+				control_files)
 	else:
 		valid_sequences, valid_signals, valid_controls, valid_labels = \
 			_extract_validation_data(parameters, signal_files, control_files)
@@ -340,14 +380,16 @@ def run(args):
 	n_valid_peaks = len(valid_sequences) - n_valid_negatives
 
 	if parameters["verbose"]:
+		say()
 		if parameters["training_loader"] is None:
-			say("\nTraining Set Peaks: ", training_data.peak_sequences.shape[0])
+			say("Training Set Peaks: ", training_data.peak_sequences.shape[0])
 			say("Training Set Negatives: ",
 				training_data.negative_sequences.shape[0])
 		say("Validation Set Size: ", n_valid_peaks)
 		say("Validation Set Negatives: ", n_valid_negatives, "\n")
-		say("Negative Ratio: 1:{:4.4} pos:neg\n".format(
-			parameters["negative_ratio"]))
+		if parameters["training_loader"] is None:
+			say("Negative Ratio: 1:{:4.4} pos:neg\n".format(
+				parameters["negative_ratio"]))
 
 	###
 
@@ -384,7 +426,14 @@ def run(args):
 	# drops it. A `training_loader` is asked for the length of the loader
 	# it builds for one device, which is the number of global batches.
 	if parameters["training_loader"] is not None:
-		steps_per_epoch = len(training_data(0, 1))
+		loader = training_data(0, 1)
+		try:
+			steps_per_epoch = len(loader)
+		except TypeError:
+			raise ValueError("The training_loader returned a loader without "
+				"len(), which fit needs to lay out the learning-rate "
+				"schedules.") from None
+		del loader
 	else:
 		steps_per_epoch = -(-len(training_data) // parameters["batch_size"])
 
