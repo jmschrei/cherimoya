@@ -49,6 +49,7 @@ from tangermeme.ersatz import dinucleotide_shuffle
 from tangermeme.utils import validate_input
 
 from ._deep_lift_shap_engine import Engine
+from ._deep_lift_shap_engine import OUTPUTS
 from .cheri import CONV_NORM_EPS
 from .cheri import FusedDilatedConvNorm
 from .cheri import _cheri_conv
@@ -179,9 +180,6 @@ def attribution_ops() -> dict:
 		FusedDilatedConvNorm: conv_norm_op,
 	}
 
-
-OUTPUTS = ("logcounts", "profile", "negative_entropy")
-"""The outputs `deep_lift_shap` attributes."""
 
 _CHECK_SEQUENCES = 4
 """`deep_lift_shap` attributes the first this many sequences with the default

@@ -462,10 +462,6 @@ class Engine:
 		n_shuffles=20, random_state=0, warning_threshold=1e-3,
 		seqs_per_step=None):
 
-		if output not in OUTPUTS:
-			raise ValueError("output must be one of {}, got {!r}".format(
-				OUTPUTS, output))
-
 		if device is None:
 			device = model.iconv.weight.device
 
@@ -673,10 +669,9 @@ class Engine:
 
 		The rules run in float64, on the float32 logits. Their secants divide
 		the change in a softmax or a log-softmax by the change in a logit,
-		and near a flat profile both are small differences of numbers near
-		-log(n): in float32 the attributions of an untrained model, whose
-		profile is nearly uniform, were 0.11 (relative L2) from float64's on
-		either path, and 1e-5 with the rules in float64.
+		and near a flat profile, as an untrained model predicts, both are
+		small differences of numbers near -log(n), which float32 mostly
+		loses.
 		"""
 
 		R, L, C = hL.shape

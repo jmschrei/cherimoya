@@ -48,8 +48,7 @@ HYP_TOL = {torch.float32: 1e-5, F64: 1e-9}
 # amplified, on either path. The engine computes those rules in float64, so
 # in float32 both paths are held to the float64 oracle: the engine at most
 # `PROFILE_F32_RATIO` times as far from it as tangermeme's float32 path,
-# plus `PROFILE_F32_SLACK` (at most 1.03 times and up to 30 times closer on
-# these cases), and within `PROFILE_F32_MAX` (1.0e-4 at most).
+# plus `PROFILE_F32_SLACK`, and within `PROFILE_F32_MAX`.
 PROFILE_F64_TOL = 1e-9
 PROFILE_F32_RATIO, PROFILE_F32_SLACK, PROFILE_F32_MAX = 1.25, 1e-6, 2e-4
 PROFILE_OUTPUTS = ("profile", "negative_entropy")
@@ -236,7 +235,7 @@ def test_outputs_and_deltas_match_tangermeme(config, output):
 	assert float(rel.min()) >= RULES_MIN
 
 
-@pytest.mark.parametrize("output", ["logcounts", "profile"])
+@pytest.mark.parametrize("output", ["logcounts", *PROFILE_OUTPUTS])
 @pytest.mark.parametrize("config", ["A", "B"])
 def test_results_do_not_depend_on_the_step_size(config, output):
 	"""Steps of 3 and 8 sequences against steps of 1, for 13 sequences, the

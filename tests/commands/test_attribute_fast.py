@@ -1,6 +1,6 @@
 """Tests of `cherimoya attribute`'s ``"fast"`` key on the CPU. With
 ``"fast": true``, the default, `cherimoya.deep_lift_shap.deep_lift_shap`
-takes its fast path for the log-counts, and the command writes the files
+takes its fast path, and the command writes the files
 that ``"fast": false`` writes.
 
 The inputs: a FASTA of 3 contigs of 3 kb with a run of 20 Ns, and 12 loci,

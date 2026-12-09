@@ -16,7 +16,7 @@ def run(args):
 	from cherimoya import LogCountWrapper
 	from cherimoya import NegativeEntropyWrapper
 	from cherimoya import ProfileWrapper
-	from cherimoya.deep_lift_shap import OUTPUTS
+	from cherimoya._deep_lift_shap_engine import OUTPUTS
 	from cherimoya.deep_lift_shap import deep_lift_shap
 	from ..defaults import default_attribute_parameters
 	from ..utils import merge_parameters

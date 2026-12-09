@@ -197,24 +197,24 @@ changes is how they are computed:
   ``"negative_entropy"`` are non-linear in the logits, and their softmax
   couples every position to every other, so their gradient is each
   pair's: the wrappers' rules (tangermeme's product, softmax and
-  log-softmax rules) are applied to each
-  pair's logits, in float64, and the profile convolution's input gradient
-  carries the result to the stream. Below the stream the backward is the
-  same for all three outputs.
+  log-softmax rules) are applied to each pair's logits, in float64, and
+  the profile convolution's input gradient carries the result to the
+  stream. Below the stream the backward is the same for all three
+  outputs.
 
 **When it is used.** The fast path applies to every ``output`` of a
 Cherimoya model computed in float32, with dinucleotide-shuffled references
 or references passed in. Other dtypes, other reference functions and jobs
 of four sequences or fewer take tangermeme's ``deep_lift_shap``, and
-saturation mutagenesis is unaffected. Where the fast path applies, every sequence is
-checked first as tangermeme checks its input, so an unknown character
-raises the same error with either path; then the first four sequences are
-attributed with tangermeme's ``deep_lift_shap`` and the last two of them
-timed. A job that would take tangermeme's path
-less than thirty seconds at that rate stays on it, because on a GPU the
-fast path warms up the first time a process runs it, compiling its passes,
-which took 23 seconds on an H200 with empty compile caches and from 7 to
-23 seconds with warm ones in our measurements. Otherwise the fast path
+saturation mutagenesis is unaffected. Where the fast path applies, every
+sequence is checked first as tangermeme checks its input, so an unknown
+character raises the same error with either path; then the first four
+sequences are attributed with tangermeme's ``deep_lift_shap`` and the last
+two of them timed. A job that would take tangermeme's path less than thirty
+seconds at that rate stays on it, because on a GPU the fast path warms up
+the first time a process runs it, compiling its passes, which took 23
+seconds on an H200 with empty compile caches and from 7 to 23 seconds with
+warm ones in our measurements. Otherwise the fast path
 attributes every sequence and is checked against those first four: a
 Pearson correlation below 0.9999 or a relative L2 distance above 1e-2 on
 any of them, or an error in the fast path, gives a ``RuntimeWarning``, and
@@ -234,20 +234,14 @@ models with 64, 128 and 256 filters, for the log-counts.
 
 For ``"profile"`` and ``"negative_entropy"`` the tests hold the fast path
 on the CPU to tangermeme's ``deep_lift_shap`` in float64, to a relative L2
-distance of 1e-9; in float32 they hold both paths to float64, the fast
+distance of 1e-9. In float32 they hold both paths to float64: the fast
 path within 2e-4 and no more than 1.25 times as far as tangermeme's
 float32 path. Its CUDA passes are held to the float64 engine within the
-same bounds as the log-counts'. On an RTX 3080, over 40
-sequences with 20 references each, a 64-filter, 8-layer model with the
-tests' redrawn weights gave a largest per-sequence distance between the two
-paths of 2.6e-4 and 2.9e-4 respectively. Near a flat profile, as an
-untrained model predicts, the softmax rules divide small differences of
-nearly equal numbers, and float32 loses most of their digits: on such a
-model the negative entropy's attributions on tangermeme's path were 0.11
-(relative L2) from float64's, and on the fast path, which computes those
-rules in float64, 1e-5. The two paths then disagree beyond the check's
-bounds, and ``deep_lift_shap`` falls back to tangermeme's path with a
-warning.
+same bounds as the log-counts'. The softmax rules divide small differences
+of nearly equal numbers, and float32 loses most of their digits near a flat
+profile, as an untrained model predicts, so the fast path computes them in
+float64. The two paths can still disagree beyond the check's bounds there,
+and ``deep_lift_shap`` then falls back to tangermeme's path with a warning.
 
 **Speed.** On an H200, with 1,000 peaks of 2,114 bp and 20 shuffles each,
 the fast path attributed 7,753 sequence-reference pairs per second at

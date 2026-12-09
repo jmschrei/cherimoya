@@ -21,7 +21,7 @@ Repository layout
    │   ├── losses.py               # Profile MNLL + log1pMSE mixture loss
    │   ├── wrappers.py             # Control / profile / count output wrappers
    │   ├── deep_lift_shap.py       # deep_lift_shap and the DeepLIFT rules
-   │   ├── _deep_lift_shap_engine.py  # The fast DeepLIFT/SHAP path for the log-counts
+   │   ├── _deep_lift_shap_engine.py  # The fast DeepLIFT/SHAP path
    │   ├── pisa.py                 # pisa, PISA of the profile logits
    │   ├── _pisa_engine.py         # The fast PISA path
    │   └── performance.py          # Evaluation metrics

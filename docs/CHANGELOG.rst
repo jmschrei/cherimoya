@@ -26,14 +26,14 @@ Attribution
   :class:`cherimoya.ProfileWrapper`'s objective as before, 6.6 times
   faster than tangermeme's ``deep_lift_shap`` on an RTX 3080 with 64
   filters. Its attributions differ from tangermeme's by floating-point
-  rounding; ``fast=False`` gives tangermeme's.
+  rounding; ``fast=False`` gives tangermeme's. Thanks @adamyhe!
 * ``output="negative_entropy"``, in
   :func:`cherimoya.deep_lift_shap.deep_lift_shap` and ``cherimoya
   attribute``, attributes the negative entropy of the predicted profile,
   ``sum(p * log(p))`` of its softmax, through the new
   :class:`cherimoya.NegativeEntropyWrapper`, on either path. Its
   log-softmax takes the DeepLIFT rule tangermeme 1.7.0 added for
-  ``torch.nn.LogSoftmax``, so the ``tangermeme`` requirement is now 1.7.0.
+  ``torch.nn.LogSoftmax``, so the ``tangermeme`` requirement is now 1.7.0. Thanks @adamyhe!
 
 
 v0.3.1
