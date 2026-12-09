@@ -81,8 +81,9 @@ Quote these; don't guess others — read `defaults.py` or the docs.
   `true`/`false` force it).
 - Data loading: `training_loader` and `validation_data` `null` (fit reads the
   files itself). Each may name a function, `"package.module:attribute"` or
-  `{"target": ..., "kwargs": {...}}`, that loads the data instead; see "Loading
-  the data yourself" in the CLI reference.
+  `{"target": ..., "kwargs": {...}}`, that loads the data instead;
+  `steps_per_epoch` `null` (measured from the `training_loader`'s `len()`).
+  See "Loading the data yourself" in the CLI reference.
 - Inference stages: `batch_size` 512.
 - Device/dtype: `cuda` / `float32`. For a `fit` with `device` `cpu`, raise
   `num_threads` or set it to `null`; 4 threads is sized for GPU training.
