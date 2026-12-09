@@ -29,9 +29,27 @@ Attribution
   fit. Its attributions differ from tangermeme's by floating-point
   rounding; ``fast=False`` gives tangermeme's.
 
+Training
+~~~~~~~~
+
+* :func:`cherimoya.training.fit` takes, in place of the training
+  dataset, a function that builds the training loader. It is called as
+  ``training_data(rank, world_size)`` on every device, and anything
+  else it needs is bound beforehand, e.g. with ``functools.partial``.
+  This lets training read data that
+  :class:`~cherimoya.io.PeakNegativeSampler` does not hold.
+
 Command line
 ~~~~~~~~~~~~
 
+* ``cherimoya fit`` takes two new keys, ``training_loader`` and
+  ``validation_data``, each naming a function as
+  ``"package.module:attribute"``, or as ``{"target": ..., "kwargs":
+  {...}}`` to bind keyword arguments. ``training_loader`` builds the
+  training loader in place of ``fit``'s own, and ``validation_data``
+  returns the validation tensors in place of the read of the
+  ``validation_chroms``. Both default to ``null``, which keeps the
+  loading as it was.
 * ``cherimoya detect-shift`` measures the read shift a BAM or fragment
   file already carries and prints it as JSON: the symmetry axes of the
   base profile around plus-strand starts and minus-strand ends, and the

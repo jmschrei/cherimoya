@@ -79,6 +79,10 @@ Quote these; don't guess others — read `defaults.py` or the docs.
   per-epoch table of `{name}.log`), `progress_bar` `null` (with `verbose`, draw
   Lightning's progress bar only when stdout is a terminal or a Jupyter kernel;
   `true`/`false` force it).
+- Data loading: `training_loader` and `validation_data` `null` (fit reads the
+  files itself). Each may name a function, `"package.module:attribute"` or
+  `{"target": ..., "kwargs": {...}}`, that loads the data instead; see "Loading
+  the data yourself" in the CLI reference.
 - Inference stages: `batch_size` 512.
 - Device/dtype: `cuda` / `float32`. For a `fit` with `device` `cpu`, raise
   `num_threads` or set it to `null`; 4 threads is sized for GPU training.

@@ -347,6 +347,48 @@ training and validation data in host memory and runs its own
 <cli-several-devices>` in the CLI reference covers SLURM.
 
 
+Bringing your own loader
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``training_data`` may instead be a function that builds the training
+loader, for data that :class:`~cherimoya.io.PeakNegativeSampler` does
+not hold, such as examples read from disk as they are needed. ``fit``
+calls it as ``training_data(rank, world_size)`` on every device once
+the devices are known, and trains on what it returns. Bind everything
+else it needs beforehand:
+
+.. code-block:: python
+
+   import functools
+
+   import torch
+
+   from cherimoya.io import ShardedEpochSampler
+
+   def training_loader(rank, world_size, dataset, batch_size, num_workers):
+       sampler = ShardedEpochSampler(len(dataset), batch_size, rank=rank,
+           world_size=world_size)
+       return torch.utils.data.DataLoader(dataset, sampler=sampler,
+           batch_size=sampler.local_batch_size, num_workers=num_workers)
+
+   trainer = fit(model,
+       functools.partial(training_loader, dataset=my_dataset,
+           batch_size=64, num_workers=4),
+       X_valid, y_valid, accelerator='gpu', devices=1)
+
+The batches are tuples ``(X, y, label)``, or ``(X, X_ctl, y, label)``
+with controls, as :class:`~cherimoya.io.PeakNegativeSampler` yields
+them. The loader for ``rank`` yields that device's share of each global
+batch, as :class:`~cherimoya.io.ShardedEpochSampler` splits it, and
+every rank yields the same number of batches. Lightning calls
+``set_epoch`` on the loader's sampler before each epoch if it has one,
+which is how the sampler above learns the epoch. Unless
+``n_decay_steps`` is passed, the decay is laid out from the loader's
+``len()``. ``batch_size`` and ``num_workers`` passed to ``fit`` do not
+reach the function; ``batch_size`` is still the batch size validation
+runs with.
+
+
 Saving and loading
 ------------------
 

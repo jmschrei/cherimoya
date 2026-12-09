@@ -736,6 +736,50 @@ Both checkpoints load with :meth:`cherimoya.Cherimoya.load`.
 are formed.
 
 
+.. _cli-own-data:
+
+Loading the data yourself
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Two more keys of the fit JSON, both ``null`` by default, replace
+``fit``'s own data loading with a function of yours:
+
+* ``training_loader`` is called as ``f(rank, world_size)`` on every
+  device and returns the training loader for that device, which
+  :func:`cherimoya.training.fit` describes. It replaces the loader built
+  from ``loci``, ``negatives``, ``sequences``, ``signals`` and
+  ``controls``. ``fit`` also calls it as ``f(0, 1)`` and takes the
+  loader's ``len()`` as the steps in an epoch, for the learning-rate
+  schedules and ``min_total_steps``.
+* ``validation_data`` is called with no arguments and returns
+  ``(X, y, X_ctl, labels)``, the validation sequences, signals,
+  controls and peak labels that :func:`cherimoya.training.fit` and
+  :class:`cherimoya.training.CherimoyaModule` take. ``X_ctl`` is
+  ``None`` without controls and ``labels`` is ``None`` when every
+  example is a peak. It replaces the read of the ``validation_chroms``.
+
+Either may be set without the other. Each names the function as
+``"package.module:attribute"``, which must be importable where ``fit``
+runs, or as a dict that also binds keyword arguments to it:
+
+.. code-block:: json
+
+   "training_loader": {
+       "target": "mypackage.loaders:training_loader",
+       "kwargs": {"batch_size": 64, "num_workers": 4}
+   },
+   "validation_data": "mypackage.loaders:validation_data"
+
+``batch_size`` and ``num_workers`` in the fit JSON do not reach a
+``training_loader``; bind what it needs in its ``kwargs``.
+``batch_size`` is still the batch size validation runs with.
+``signals`` and ``controls`` still declare the tracks and their
+grouping, which the model is built from, so they must be given even
+when no file they name is read. The evaluations after training read
+those files as usual; set ``validation_chroms`` and ``test_chroms`` to
+``null`` to skip them.
+
+
 .. _cli-several-devices:
 
 Training on several devices
