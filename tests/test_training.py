@@ -1,6 +1,8 @@
 # test_training.py
 # Contact: Jacob Schreiber <jmschreiber91@gmail.com>
 
+import contextlib
+import os
 import warnings
 
 import numpy
@@ -848,3 +850,241 @@ def test_optimizer_routing_is_stable_without_control_tracks():
 			assert names[name] == ['muon'], f"{name} -> {names[name]}"
 		elif name.endswith('conv_weight'):
 			assert names[name] == ['adam'], f"{name} -> {names[name]}"
+
+
+#	Resuming a fit
+
+RESUME_EPOCHS = 4
+
+
+class _Crash(Exception):
+	pass
+
+
+@contextlib.contextmanager
+def _dies(monkeypatch, hook, epoch=None):
+	"""A node dying: `hook` of `CherimoyaModule` raises, at the start of
+	`epoch` if one is given, and the patch is gone again afterwards."""
+
+	original = getattr(CherimoyaModule, hook)
+
+	def die(self, *args):
+		if epoch is None or self.current_epoch == epoch:
+			raise _Crash()
+		original(self, *args)
+
+	with monkeypatch.context() as patch:
+		patch.setattr(CherimoyaModule, hook, die)
+		with pytest.raises(_Crash):
+			yield
+
+
+def _resumable_fit(directory, signal_groups=(1, 2), counts=4, **kwargs):
+	"""A fresh model and dataset every call, as a restarted process has."""
+
+	model = _model(list(signal_groups))
+	training_data, X_valid, y_valid, _ = _data(list(signal_groups), counts)
+	model.name = str(directory / "run")
+
+	settings = dict(max_epochs=RESUME_EPOCHS, accelerator='cpu', devices=1,
+		batch_size=BATCH_SIZE, num_workers=0, n_warmup_steps=N_WARMUP_STEPS,
+		n_decay_steps=N_DECAY_STEPS, resume=True, **LR)
+	settings.update(kwargs)
+	return fit(model, training_data, X_valid, y_valid, **settings)
+
+
+def _files(directory):
+	return sorted(os.listdir(directory))
+
+
+def _assert_same_run(a, b):
+	"""The EMA, live weights, counters, logs and checkpoints of two runs."""
+
+	module_a, module_b = a.lightning_module, b.lightning_module
+
+	assert module_a._iteration == module_b._iteration
+	assert module_a._lw_frozen == module_b._lw_frozen
+	assert (module_a.trainer.checkpoint_callback.best_model_score
+		== module_b.trainer.checkpoint_callback.best_model_score)
+
+	for name, value in module_a.ema.shadow.items():
+		assert torch.equal(module_b.ema.shadow[name], value), name
+	for name, value in module_a.ema._backup.items():
+		assert torch.equal(module_b.ema._backup[name], value), name
+
+	for suffix in ("log", "detailed.log"):
+		logs = [pandas.read_csv(os.path.join(os.path.dirname(
+			m.model.name), "run." + suffix), sep="\t",
+			float_precision='round_trip') for m in (module_a, module_b)]
+		columns = [c for c in logs[0].columns if "Time" not in c]
+		for column in columns:
+			x, y = (log[column].to_numpy(numpy.float32) for log in logs)
+			assert numpy.array_equal(x, y, equal_nan=True), (suffix, column)
+
+	for suffix in ("torch", "final.torch"):
+		payloads = [torch.load(os.path.join(os.path.dirname(m.model.name),
+			"run." + suffix), weights_only=True) for m in (module_a, module_b)]
+		for payload in payloads:
+			payload['config']['name'] = None
+		_assert_same_payload(*payloads)
+
+
+@pytest.mark.parametrize("counts,early_stopping,dtype", [
+	(4, None, 'float32'),
+	(0, None, 'float32'),
+	(4, 3, 'float32'),
+	(4, None, 'bfloat16'),
+])
+def test_a_resumed_fit_is_the_uninterrupted_fit(tmp_path, monkeypatch,
+	counts, early_stopping, dtype):
+	"""A run that dies at the start of an epoch and is run again with the
+	same arguments finishes with exactly the weights, EMA, counters, logs and
+	checkpoints of one that did not die. `counts=0` freezes the Kendall
+	weights after the first epoch, so their freeze is restored too."""
+
+	kwargs = dict(counts=counts, early_stopping=early_stopping, dtype=dtype)
+	(tmp_path / "whole").mkdir()
+	(tmp_path / "died").mkdir()
+
+	whole = _resumable_fit(tmp_path / "whole", **kwargs)
+
+	with _dies(monkeypatch, "on_train_epoch_start", epoch=2):
+		_resumable_fit(tmp_path / "died", **kwargs)
+	assert "run.resume.ckpt" in _files(tmp_path / "died")
+
+	resumed = _resumable_fit(tmp_path / "died", **kwargs)
+
+	_assert_same_run(whole, resumed)
+	assert resumed.lightning_module._iteration == 4 * (whole.current_epoch)
+
+
+@pytest.mark.parametrize("kwargs", [dict(),
+	dict(counts=0, early_stopping=1, max_epochs=6)])
+def test_a_fit_that_died_writing_its_final_checkpoint_still_finishes(tmp_path,
+	monkeypatch, kwargs):
+	"""Lightning skips `on_train_end` when it resumes at the last epoch, so
+	no resume file is written after the epoch that ends a run, by
+	`max_epochs` or by early stopping, and the run is resumed one epoch
+	earlier."""
+
+	(tmp_path / "whole").mkdir()
+	(tmp_path / "died").mkdir()
+
+	whole = _resumable_fit(tmp_path / "whole", **kwargs)
+	if "early_stopping" in kwargs:
+		assert whole.current_epoch < kwargs["max_epochs"]
+
+	with _dies(monkeypatch, "on_train_end"):
+		_resumable_fit(tmp_path / "died", **kwargs)
+	assert "run.final.torch" not in _files(tmp_path / "died")
+
+	resumed = _resumable_fit(tmp_path / "died", **kwargs)
+
+	_assert_same_run(whole, resumed)
+
+
+def test_resume_leaves_no_resume_file_when_a_fit_finishes(tmp_path):
+	_resumable_fit(tmp_path)
+
+	assert _files(tmp_path) == ["run.detailed.log", "run.final.torch",
+		"run.log", "run.torch"]
+
+
+def test_fit_writes_no_resume_file_by_default(tmp_path, monkeypatch):
+	"""Without `resume`, a fit writes the files it always has, and not even
+	while it runs."""
+
+	seen = []
+	original = CherimoyaModule.on_train_epoch_start
+
+	def look(self):
+		seen.extend(_files(tmp_path))
+		original(self)
+
+	monkeypatch.setattr(CherimoyaModule, "on_train_epoch_start", look)
+	_resumable_fit(tmp_path, resume=False)
+
+	assert not [name for name in seen if "resume" in name]
+	assert _files(tmp_path) == ["run.detailed.log", "run.final.torch",
+		"run.log", "run.torch"]
+
+
+def test_the_resume_file_is_not_a_model_and_loads_weights_only(tmp_path,
+	monkeypatch):
+	with _dies(monkeypatch, "on_train_epoch_start", epoch=2):
+		_resumable_fit(tmp_path)
+
+	assert _files(tmp_path) == ["run.detailed.log", "run.log",
+		"run.resume.ckpt", "run.torch"]
+
+	resume = torch.load(tmp_path / "run.resume.ckpt", weights_only=True)
+	assert 'config' not in resume and 'cherimoya' not in resume
+	assert {'state_dict', 'optimizer_states', 'lr_schedulers',
+		'cherimoya_resume'} <= resume.keys()
+
+	with pytest.raises(KeyError):
+		Cherimoya.load(str(tmp_path / "run.resume.ckpt"), compile=False)
+
+	best = torch.load(tmp_path / "run.torch", weights_only=True)
+	assert best.keys() == {'config', 'state_dict'}
+
+
+def test_resume_restores_an_unseeded_samplers_seed(tmp_path, monkeypatch):
+	"""Without a `random_state` a sampler draws its seed in each process, so
+	the resumed run takes the dead run's, or its epochs would differ."""
+
+	model = _model([1])
+	training_data, X_valid, y_valid, _ = _data([1], 4)
+	training_data._base_seed = 12345
+	model.name = str(tmp_path / "run")
+	settings = dict(max_epochs=RESUME_EPOCHS, accelerator='cpu',
+		batch_size=BATCH_SIZE, num_workers=0, resume=True)
+
+	with _dies(monkeypatch, "on_train_epoch_start", epoch=2):
+		fit(model, training_data, X_valid, y_valid, **settings)
+
+	fresh, _, _, _ = _data([1], 4)
+	fresh._base_seed = 99
+	model = _model([1])
+	model.name = str(tmp_path / "run")
+	fit(model, fresh, X_valid, y_valid, **settings)
+
+	assert fresh._base_seed == 12345
+
+
+@pytest.mark.parametrize("change,key", [
+	(dict(muon_lr=0.01), "muon_lr"),
+	(dict(max_epochs=RESUME_EPOCHS + 2), "max_epochs"),
+	(dict(batch_size=2 * BATCH_SIZE), "batch_size"),
+	(dict(n_decay_steps=N_DECAY_STEPS + 1), "n_decay_steps"),
+	(dict(loss_weights=(1.0, 1.0)), "loss_weights"),
+	(dict(dtype='bfloat16'), "precision"),
+	(dict(signal_groups=(1,)), "config"),
+])
+def test_resume_refuses_settings_that_changed(tmp_path, monkeypatch, change,
+	key):
+	"""Lightning would load the saved optimizer and schedule state over the
+	new settings without a word, so the mismatch is an error naming it."""
+
+	with _dies(monkeypatch, "on_train_epoch_start", epoch=2):
+		_resumable_fit(tmp_path)
+
+	with pytest.raises(ValueError, match=key):
+		_resumable_fit(tmp_path, **change)
+
+	assert "run.resume.ckpt" in _files(tmp_path)
+
+
+def test_resume_refuses_a_different_training_set(tmp_path, monkeypatch):
+	with _dies(monkeypatch, "on_train_epoch_start", epoch=2):
+		_resumable_fit(tmp_path)
+
+	model = _model([1, 2])
+	training_data, X_valid, y_valid, _ = _data([1, 2], 4)
+	model.name = str(tmp_path / "run")
+
+	with pytest.raises(ValueError, match="n_validation"):
+		fit(model, training_data, X_valid[:-1], y_valid[:-1],
+			max_epochs=RESUME_EPOCHS, accelerator='cpu',
+			batch_size=BATCH_SIZE, num_workers=0, resume=True,
+			n_warmup_steps=N_WARMUP_STEPS, n_decay_steps=N_DECAY_STEPS, **LR)

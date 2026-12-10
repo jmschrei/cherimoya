@@ -459,6 +459,13 @@ Unspecified keys fall back to the fit-level defaults.
        draws it only when stdout is a terminal or a Jupyter kernel, so a
        run redirected to a file logs just the table. Several runs sharing
        one terminal overwrite each other's bars; set ``false`` for them.
+   * - ``resume``
+     - ``false``
+     - Write ``{name}.resume.ckpt`` after every epoch, and continue from it
+       when it exists. A ``fit`` that died is continued by running it
+       again with the same JSON. The settings that shape the training must
+       match the run that wrote the file, or ``fit`` stops and names the
+       ones that differ. See :ref:`resuming a fit <resuming-a-fit>`.
    * - ``random_state``
      - 0
      - Base RNG seed. See :ref:`what a seed fixes <reproducibility>`.
@@ -718,7 +725,8 @@ trains on the peaks alone, and the validation measures that use
 negatives are empty.
 
 Training runs through :func:`cherimoya.training.fit` and writes four
-files next to ``name``:
+files next to ``name`` (a fifth, ``{name}.resume.ckpt``, while it runs
+with ``resume``; see :ref:`resuming a fit <resuming-a-fit>`):
 
 * ``{name}.torch`` — the EMA weights from the epoch with the highest
   mean validation count Pearson.
@@ -742,6 +750,28 @@ the validation set.
 Both checkpoints load with :meth:`cherimoya.Cherimoya.load`.
 :doc:`multi_task` describes the two logs and how the per-group averages
 are formed.
+
+
+.. _resuming-a-fit:
+
+Resuming a fit
+~~~~~~~~~~~~~~
+
+With ``resume`` set to ``true``, ``fit`` rewrites ``{name}.resume.ckpt``
+at the end of every epoch and removes it when the run finishes. The file
+holds the live weights, the EMA weights, the optimizer and
+learning-rate schedule state, the epoch and step counters, the best
+validation score, the early-stopping count, whether the learned loss
+weights have been frozen, the log rows and the sampler's seed. If it
+exists when ``fit`` starts, training continues from the end of that
+epoch, so the recovery from a dead node is to run the same command
+again. An epoch that was in progress is repeated from its start, and so
+is the last one when the run died while writing its final checkpoints,
+because no file is written after the epoch that ends a run. The
+learning rates, schedule lengths, batch size, ``max_epochs``, precision,
+model architecture and data sizes must be those of the run that wrote
+the file. The file is not a model: ``Cherimoya.load`` does not read it,
+and with ``resume`` left ``false`` no such file is written.
 
 
 .. _cli-several-devices:

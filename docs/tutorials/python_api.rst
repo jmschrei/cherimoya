@@ -268,6 +268,11 @@ What ``fit`` does internally:
   the count Pearson and MSE over peaks and negatives together and the
   AUROC and AUPRC of the predicted log counts at telling them apart.
   Without it, those columns are empty.
+* With ``resume=True``, rewrites ``{model.name}.resume.ckpt`` after
+  every epoch and removes it when the run finishes. Calling ``fit``
+  again with the same arguments after a crash continues from the
+  epoch that file was written at; see :ref:`resuming-a-fit`. The default
+  writes no such file.
 * With ``verbose=True``, prints the same table as it is written, one
   row per epoch. ``progress_bar`` controls Lightning's progress bar:
   ``None`` (the default) draws it only when stdout is a terminal or a
