@@ -5,7 +5,8 @@
 DeepLIFT/SHAP attributions of a Cherimoya model, and the DeepLIFT rule for
 the layer of a Cherimoya model that needs one.
 
-`deep_lift_shap` attributes a Cherimoya model's log-counts or profile::
+`deep_lift_shap` attributes a Cherimoya model's log-counts, profile or the
+profile's negative entropy::
 
     from cherimoya import Cherimoya
     from cherimoya.deep_lift_shap import deep_lift_shap
@@ -20,9 +21,11 @@ a Cherimoya model without registering it is not a performance question but
 a correctness one: the attributions come back with no guarantee that they
 sum to the change in the prediction. The non-linear part of the profile
 head, in `ProfileWrapper`, is built from modules tangermeme already has
-rules for. `deep_lift_shap` registers the rule itself; a tangermeme function
-called directly, such as `tangermeme.pisa.pisa`, takes `attribution_ops()`
-as `additional_nonlinear_ops`.
+rules for, and so is `NegativeEntropyWrapper`, whose `torch.nn.LogSoftmax`
+has had a rule in tangermeme since 1.7.0. `deep_lift_shap` registers the
+rule for `FusedDilatedConvNorm` itself; a tangermeme function called
+directly, such as `tangermeme.pisa.pisa`, takes `attribution_ops()` as
+`additional_nonlinear_ops`.
 
 Build the model with `compile=False` when you intend to attribute it. The
 backward hooks DeepLIFT installs replace gradients, which Inductor cannot
@@ -46,12 +49,14 @@ from tangermeme.ersatz import dinucleotide_shuffle
 from tangermeme.utils import validate_input
 
 from ._deep_lift_shap_engine import Engine
+from ._deep_lift_shap_engine import OUTPUTS
 from .cheri import CONV_NORM_EPS
 from .cheri import FusedDilatedConvNorm
 from .cheri import _cheri_conv
 from .cherimoya import Cherimoya
 from .wrappers import ControlWrapper
 from .wrappers import LogCountWrapper
+from .wrappers import NegativeEntropyWrapper
 from .wrappers import ProfileWrapper
 
 
@@ -155,12 +160,14 @@ def attribution_ops() -> dict:
 	adding a rule of your own to it does not affect the next caller.
 
 	One entry: `FusedDilatedConvNorm` gets `conv_norm_op`, described
-	above. The profile head needs none. `ProfileWrapper` multiplies its
+	above. The profile heads need none. `ProfileWrapper` multiplies its
 	logits by their own softmax through a `torch.nn.Softmax` and a
-	tangermeme `BilinearOp`, and tangermeme has a rule for each. Do not add
-	a rule for `_ProfileLogitScaling`, the module holding those two: it
-	would take the place of both, and an elementwise rule cannot represent
-	a softmax, which couples every position to every other.
+	tangermeme `BilinearOp`, and `NegativeEntropyWrapper` takes the product
+	of a `torch.nn.Softmax` and a `torch.nn.LogSoftmax` the same way;
+	tangermeme has a rule for each of the four. Do not add a rule for
+	`_ProfileLogitScaling`, the module holding the first two: it would take
+	the place of both, and an elementwise rule cannot represent a softmax,
+	which couples every position to every other.
 
 
 	Returns
@@ -194,11 +201,12 @@ relative L2 distance at most `_CHECK_REL_L2_MAX`."""
 
 
 def _make_wrapper(model, output, group):
-	"""`LogCountWrapper` or `ProfileWrapper` over `ControlWrapper(model)`,
-	the module `cherimoya attribute` attributes."""
+	"""`LogCountWrapper`, `ProfileWrapper` or `NegativeEntropyWrapper` over
+	`ControlWrapper(model)`, the module `cherimoya attribute` attributes."""
 
-	if output not in ("logcounts", "profile"):
-		raise ValueError("output must be either `logcounts` or `profile`.")
+	if output not in OUTPUTS:
+		raise ValueError("output must be one of {}.".format(", ".join(
+			"`{}`".format(o) for o in OUTPUTS)))
 
 	if output == "logcounts" and group is None and len(model.signal_groups) > 1:
 		raise ValueError("deep_lift_shap attributes one output; set `group` "
@@ -208,6 +216,9 @@ def _make_wrapper(model, output, group):
 	inner = ControlWrapper(model)
 	if output == "logcounts":
 		return LogCountWrapper(inner, group=group)
+
+	if output == "negative_entropy":
+		return NegativeEntropyWrapper(inner, group=group)
 
 	return ProfileWrapper(inner, group=group)
 
@@ -230,18 +241,18 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	references=dinucleotide_shuffle, n_shuffles=20, hypothetical=False,
 	warning_threshold=0.001, dtype=None, device=None, random_state=None,
 	verbose=False, fast=True):
-	"""DeepLIFT/SHAP attributions of a Cherimoya model's log-counts or
-	profile.
+	"""DeepLIFT/SHAP attributions of a Cherimoya model's log-counts,
+	profile, or the profile's negative entropy.
 
 	The model is attributed as `cherimoya attribute` attributes it: wrapped
 	in `ControlWrapper`, which gives it all-zero control tracks, and then in
-	`LogCountWrapper` or `ProfileWrapper` for `group`, with
-	`attribution_ops()` registered for its fused convolution and
-	normalization.
+	`LogCountWrapper`, `ProfileWrapper` or `NegativeEntropyWrapper` for
+	`group`, with `attribution_ops()` registered for its fused convolution
+	and normalization and the negative entropy's log-softmax.
 
 	There are two paths. The default path is tangermeme's `deep_lift_shap`,
 	which attributes through backward hooks on the model's modules. The fast
-	path computes the same attributions of the log-counts from a forward
+	path computes the same attributions from a forward
 	and a backward pass written out for Cherimoya's architecture, with
 	tangermeme's DeepLIFT rules and references: each sequence is forwarded
 	once rather than once per reference, and the backward pass runs over the
@@ -250,7 +261,7 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	rounding, which on a GPU is the rounding of TF32, which ``import
 	cherimoya`` turns on for matrix products.
 
-	The fast path is used when `fast` is True, `output` is "logcounts",
+	The fast path is used when `fast` is True,
 	`model` is a `Cherimoya` that runs in float32, `X` is a tensor of more
 	than four sequences, and `references` is `dinucleotide_shuffle` or a
 	tensor. All of `X` and the references are then checked as tangermeme
@@ -283,13 +294,16 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 		unknown characters.
 
 	output: str, optional
-		"logcounts", to attribute the log-count prediction of `group`, or
-		"profile", to attribute the profile through `ProfileWrapper`.
-		Default is "logcounts".
+		"logcounts", to attribute the log-count prediction of `group`;
+		"profile", to attribute the profile through `ProfileWrapper`; or
+		"negative_entropy", to attribute the negative entropy of the
+		profile, ``sum(p * log(p))`` of its softmax, through
+		`NegativeEntropyWrapper`. Default is "logcounts".
 
 	group: int or None, optional
 		The index into ``model.signal_groups`` of the group to attribute.
-		None attributes every group: for "profile", their profiles together,
+		None attributes every group: for "profile" and "negative_entropy",
+		their profiles together,
 		and for "logcounts", only on a model with one group, since
 		DeepLIFT/SHAP attributes one output. Default is 0.
 
@@ -366,7 +380,7 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	float32 = dtype in (None, "float32", torch.float32) and all(
 		p.dtype == torch.float32 for p in model.parameters())
 	n, half = _CHECK_SEQUENCES, _CHECK_SEQUENCES // 2
-	if not (fast and output == "logcounts" and isinstance(model, Cherimoya)
+	if not (fast and isinstance(model, Cherimoya)
 			and float32 and isinstance(X, torch.Tensor) and len(X) > n
 			and (references is dinucleotide_shuffle or given)):
 		return finish(default(X, references))
@@ -396,7 +410,7 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 			if device is None:
 				device = "cuda" if torch.cuda.is_available() else "cpu"
 
-			engine = Engine(model, group=group, device=device,
+			engine = Engine(model, output=output, group=group, device=device,
 				n_shuffles=n_shuffles, random_state=random_state,
 				warning_threshold=warning_threshold)
 			attributions = engine.run(X, references if given else None,
