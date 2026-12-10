@@ -16,15 +16,11 @@ import numpy
 import pandas
 
 
-# The window `attribute` extracts, and the centred slice it actually
-# attributes. `mid` and `attr_start` mirror the arithmetic in
-# `cherimoya_cli.commands.attribute`.
 IN_WINDOW = 2114
 ATTR_WIDTH = 400
 MID = IN_WINDOW // 2
 ATTR_START = MID - ATTR_WIDTH // 2
 
-# One locus, so the expected genomic coordinates are easy to state.
 LOCUS_CHROM = "chr1"
 LOCUS_START = 10000
 LOCUS_END = 11000
@@ -95,7 +91,6 @@ def _run_seqlets(tmp_path, seqlet_frame, n_loci=1, width=ATTR_WIDTH):
 	return pandas.read_csv(out, sep="\t", header=None)
 
 
-##
 
 
 def test_seqlet_coords_are_offset_by_the_attribution_slice(tmp_path):

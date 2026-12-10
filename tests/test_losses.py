@@ -49,7 +49,6 @@ def test_mixture_loss_multi_track_shapes():
 def test_mixture_loss_count_loss_zero_when_perfect_predictions():
 	y = torch.full((1, 1, 4), 2.0)
 	logits = torch.zeros(1, 1, 4)
-	# log1p(sum(y)) where sum(y) = 8 -> log(9) ≈ 2.197
 	true_logcounts = torch.tensor([[torch.log(torch.tensor(9.0))]])
 	_, count_loss = _mixture_loss(y, logits, true_logcounts)
 	assert torch.allclose(count_loss, torch.tensor(0.0), atol=1e-5)
@@ -62,8 +61,6 @@ def test_mixture_loss_labels_filter_excludes_negatives():
 	y, logits, logcounts = _toy_inputs(n=4)
 	labels = torch.tensor([1, 0, 1, 0])
 
-	# All-positive subset should produce the same profile loss as the
-	# full call when labels=None — we provide that as a baseline.
 	y_pos = y[labels == 1]
 	logits_pos = logits[labels == 1]
 	logcounts_pos = logcounts[labels == 1]
@@ -105,18 +102,15 @@ def test_mixture_loss_signal_groups_pool_counts_per_group():
 	and length) and ONE count target (sum of its two strands' counts).
 	Each group thus contributes one term regardless of channel count."""
 
-	# 3 channels: 1 unstranded + 1 stranded pair = 2 groups.
 	y, logits, _ = _toy_inputs(n_outputs=3)
-	# Per-group log counts: shape (n, 2).
 	logcounts_grouped = torch.randn(y.shape[0], 2,
 		generator=torch.Generator().manual_seed(1))
 
 	profile_loss, count_loss = _mixture_loss(y, logits, logcounts_grouped,
 		signal_groups=[1, 2])
-	assert profile_loss.shape == (2,)  # one per group
-	assert count_loss.shape == (2,)    # one per group
+	assert profile_loss.shape == (2,)
+	assert count_loss.shape == (2,)
 
-	# Sanity: per-group MSE matches hand-pooled y.
 	y_per_track = y.sum(dim=-1)
 	y_per_group = torch.stack([
 		y_per_track[:, 0],
@@ -126,10 +120,6 @@ def test_mixture_loss_signal_groups_pool_counts_per_group():
 		).mean(dim=0)
 	assert torch.allclose(count_loss, expected_count, atol=1e-5)
 
-	# Per-group profile loss is a single joint multinomial over the
-	# group's flattened (channels * length) axis. Group 0 (size 1) is a
-	# plain per-length multinomial of channel 0; group 1 (size 2) is one
-	# multinomial over channels 1 and 2 concatenated.
 	n = y.shape[0]
 	lp0 = torch.nn.functional.log_softmax(logits[:, 0:1].reshape(n, -1), dim=-1)
 	lp1 = torch.nn.functional.log_softmax(logits[:, 1:3].reshape(n, -1), dim=-1)
@@ -173,13 +163,11 @@ def test_mixture_loss_grouped_profile_couples_strands():
 
 	base, _ = _mixture_loss(y, logits, logcounts, signal_groups=[2])
 
-	# Shift only the plus strand: the joint softmax MUST see this.
 	one_strand = logits.clone()
 	one_strand[:, 0] += 3.0
 	shifted, _ = _mixture_loss(y, one_strand, logcounts, signal_groups=[2])
 	assert not torch.allclose(base, shifted, atol=1e-4)
 
-	# Shift the whole group (both strands, all positions): pure gauge.
 	whole_group, _ = _mixture_loss(y, logits + 5.0, logcounts,
 		signal_groups=[2])
 	assert torch.allclose(base, whole_group, atol=1e-4)
@@ -198,11 +186,9 @@ def test_mixture_loss_single_output_bit_identical_across_group_specs():
 	prof_grp, count_grp = _mixture_loss(y, logits, logcounts,
 		signal_groups=[1])
 
-	# Exact equality (not allclose): same ops, same order.
 	assert torch.equal(prof_none, prof_grp)
 	assert torch.equal(count_none, count_grp)
 
-	# And both equal a hand-written per-channel multinomial.
 	log_probs = torch.nn.functional.log_softmax(logits, dim=-1)
 	expected_prof = MNLLLoss(log_probs, y).mean(dim=0)
 	assert torch.equal(prof_none, expected_prof)
@@ -252,6 +238,5 @@ def test_mixture_loss_all_size_one_groups_bit_identical():
 
 def test_mixture_loss_signal_groups_size_mismatch_raises():
 	y, logits, logcounts = _toy_inputs(n_outputs=3, n_count_outputs=2)
-	# sum(signal_groups) must equal y.shape[1] (=3).
 	with pytest.raises(ValueError, match="sum.signal_groups"):
 		_mixture_loss(y, logits, logcounts, signal_groups=[1, 1])

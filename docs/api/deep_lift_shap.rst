@@ -12,16 +12,18 @@ rather than a performance one — the attributions come back with no
 guarantee that they sum to the change in the prediction. The non-linear
 part of the profile head, in :class:`~cherimoya.ProfileWrapper`, is a
 ``torch.nn.Softmax`` and a tangermeme ``BilinearOp``, which tangermeme
-already has rules for.
+already has rules for. :class:`~cherimoya.NegativeEntropyWrapper` adds a
+``torch.nn.LogSoftmax``, which tangermeme has had a rule for since 1.7.0.
 
 This is only needed for DeepLIFT/SHAP. :func:`deep_lift_shap`, and with it
 ``cherimoya attribute`` when ``algorithm`` is ``"deep_lift_shap"``, its
 default, registers the rule itself. Saturation mutagenesis makes forward
 passes only and registers nothing.
 
-Requires ``tangermeme >= 1.6.0``, the first release with the tensor
-functions of the closed-form normalization rule that :func:`conv_norm_op`
-calls.
+Requires ``tangermeme >= 1.7.0``, the first release with the log-softmax
+rule that ``output="negative_entropy"`` needs. The closed-form
+normalization rule that :func:`conv_norm_op` calls has had its tensor
+functions since 1.6.0.
 
 
 deep_lift_shap

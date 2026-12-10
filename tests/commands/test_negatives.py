@@ -41,7 +41,6 @@ def _captured(args, tmp_path):
 	return captured
 
 
-##
 
 
 def test_negatives_forwards_every_flag(tmp_path):

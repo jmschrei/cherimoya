@@ -320,18 +320,6 @@ def run(args):
 				"most one split, or set test_chroms to null to skip the test "
 				"evaluation.".format(a, b, shared))
 
-	# Resolve the seed before anything draws from an RNG. A null
-	# `random_state` means "pick one and tell me" rather than "stay
-	# unseeded": the run still varies between invocations, but the seed
-	# that produced it is printed and written into the evaluate JSONs, so
-	# the run can be repeated afterwards. Drawing it here and storing it
-	# back into `parameters` is what puts it in those JSONs, which are
-	# deepcopies of this dict. The ranks Lightning launches after the first
-	# read rank 0's draw from `PL_GLOBAL_SEED`, which `seed_everything`
-	# sets before they start; rank 0 itself always draws, so a value left
-	# in the environment by an earlier run in the same process is ignored.
-	# Under `srun` every rank starts at once, so there is no draw to
-	# inherit, and each derives the same seed from the job step instead.
 	if parameters["random_state"] is None:
 		seed = None
 		if int(os.environ.get("LOCAL_RANK", 0)) > 0:
@@ -354,13 +342,9 @@ def run(args):
 
 		parameters["random_state"] = int(seed)
 
-	# The sampler and the model each take the seed directly; this covers
-	# everything else that training touches.
 	lightning.seed_everything(parameters["random_state"], verbose=False)
 
-	# The data functions are resolved, and a training loader sized, before
-	# any file is read, so that a mistyped spec or an unusable loader fails
-	# in seconds rather than after the data has loaded.
+	# Resolved and sized before any file is read, so a bad spec fails fast.
 	training_loader = validation_data = None
 	if parameters["training_loader"] is not None:
 		training_loader = load_callable(parameters["training_loader"])
@@ -369,15 +353,7 @@ def run(args):
 	if parameters["validation_data"] is not None:
 		validation_data = load_callable(parameters["validation_data"])
 
-	# Resolve grouped/flat signal specs into a flat list of files plus
-	# the per-group sizes. The flat list is what extract_loci and the
-	# `bam2bw`-style tooling need; the group sizes determine the
-	# channel permutation used under RC and the number of count
-	# predictions. ``parameters`` keeps the structured form (e.g.
-	# ``[[plus.bw, minus.bw]]``) because the evaluate JSONs are copied from
-	# it, and evaluate reads the control grouping from there for
-	# reverse-complement averaging. The signal grouping it takes from the
-	# checkpoint.
+	# `parameters` keeps the structured form: the evaluate JSONs are copied from it.
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
 
@@ -404,9 +380,6 @@ def run(args):
 
 	###
 
-	# A `training_loader` builds the training loader itself, once per
-	# device, in place of the loader the training module would build
-	# around this dataset to split each batch across devices.
 	if training_loader is not None:
 		training_data = training_loader
 	else:
@@ -495,9 +468,6 @@ def run(args):
 	else:
 		steps_per_epoch = -(-len(training_data) // parameters["batch_size"])
 
-	# Both learning rate schedules are built from `max_epochs` just below, so
-	# extending the run here stretches them with it rather than leaving them
-	# to decay inside the original budget.
 	floored_epochs = _max_epochs_for_min_steps(max_epochs, steps_per_epoch,
 		parameters["min_total_steps"])
 
@@ -560,8 +530,6 @@ def run(args):
 
 	model_name = parameters["name"] or model.name
 
-	# The validation chromosomes chose the checkpoint, so only the test
-	# chromosomes give an estimate that took no part in training.
 	for split in ("validation", "test"):
 		if not parameters[split + "_chroms"]:
 			continue

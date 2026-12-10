@@ -482,7 +482,7 @@ requires-dist = [
     { name = "seaborn", specifier = ">=0.11.2" },
     { name = "sphinx", marker = "extra == 'docs'", specifier = ">=7.0" },
     { name = "sphinx-copybutton", marker = "extra == 'docs'", specifier = ">=0.5" },
-    { name = "tangermeme", specifier = ">=1.6.0" },
+    { name = "tangermeme", specifier = ">=1.7.0" },
     { name = "torch", specifier = ">=2.9.0" },
     { name = "tqdm", specifier = ">=4.64.1" },
     { name = "triton", marker = "sys_platform == 'linux'", specifier = ">=3.5.1" },
@@ -839,16 +839,16 @@ wheels = [
 
 [[package]]
 name = "figwig"
-version = "0.1.0"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numba" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9d/28/98cbb17bbd388c0101fc75a3c0e542bb8a4fb44b5caf35dea1726e1b3516/figwig-0.1.0.tar.gz", hash = "sha256:c757ff371b518a815dd81fe2178e36e4eb2c8b9616fb7fd1d4326d484f8b723b", size = 132024, upload-time = "2026-10-04T17:39:57.709Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d5/7c/3502ca28aa1ae46ed897673cf9372f9e6e3be55792aa6ec53c25eb45e773/figwig-0.3.2.tar.gz", hash = "sha256:340ef36e96912e8a45761d163a851c9cc0f4c9518350eebbe765898f7c2ad1d7", size = 528295, upload-time = "2026-11-23T03:30:17.374Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/d0/b1e0ed480da3eaff0bec35863b96d312ee8a5c144b3c8c70b7d616fb298a/figwig-0.1.0-py3-none-any.whl", hash = "sha256:acb84a2e92c4167c8b9973c25b7e09654d49945f6a7afbab2cb0eb2d8d3ed020", size = 89362, upload-time = "2026-10-04T17:39:56.419Z" },
+    { url = "https://files.pythonhosted.org/packages/96/f0/840936444ce5ea38e8fcb21f2c5f54a14fa261ca9342b140617876dda12e/figwig-0.3.2-py3-none-any.whl", hash = "sha256:f16edde3aaae256f4eeed21242f34e8a15eb817977295f1afb789d743dcfd8d1", size = 318164, upload-time = "2026-11-23T03:30:16.249Z" },
 ]
 
 [package.optional-dependencies]
@@ -3615,7 +3615,7 @@ wheels = [
 
 [[package]]
 name = "tangermeme"
-version = "1.6.0"
+version = "1.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "figwig" },
@@ -3637,9 +3637,9 @@ dependencies = [
     { name = "torch" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e2/53/62f56fa19ce13b9c098fa687bd38823ee0f6c4802181027499717ea204f5/tangermeme-1.6.0.tar.gz", hash = "sha256:740f37cdb7d7e5084affadd80209c8ac199b063d0c6920bce77191ebfde7767c", size = 219005, upload-time = "2026-10-20T15:11:45.351Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/81/d2/f0843a3a401999dbc1833b68d9fe0556811eb261c437039773548033eef6/tangermeme-1.7.0.tar.gz", hash = "sha256:a7babc4e7320c72ee9c89efc1c3e52e6a2ec51ef1a0452e83eed25246116c202", size = 222384, upload-time = "2026-12-09T20:44:54.679Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/91/f0/1477766333ca59fac002bf8a87d3774975d5e87081b43ef1e99e10c93f2e/tangermeme-1.6.0-py3-none-any.whl", hash = "sha256:3209febe10f97c991335dc8cd4555a2d5081cadfacc1903edddea8859b43048a", size = 244240, upload-time = "2026-10-20T15:11:43.822Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/50/0f7b7ecc2d719cf1b76ccd4759ca6e7ccece5056d345eb4c3b7b4394bbf6/tangermeme-1.7.0-py3-none-any.whl", hash = "sha256:873b2e5ac4d35a4ed60724b8fdf346a1809ba82b3310ad3d42e290248a349779", size = 247515, upload-time = "2026-12-09T20:44:53.582Z" },
 ]
 
 [[package]]

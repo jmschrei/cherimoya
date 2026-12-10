@@ -14,7 +14,9 @@ def run(args):
 	from cherimoya import Cherimoya
 	from cherimoya import ControlWrapper
 	from cherimoya import LogCountWrapper
+	from cherimoya import NegativeEntropyWrapper
 	from cherimoya import ProfileWrapper
+	from cherimoya._deep_lift_shap_engine import OUTPUTS
 	from cherimoya.deep_lift_shap import deep_lift_shap
 	from ..defaults import default_attribute_parameters
 	from ..utils import merge_parameters
@@ -34,8 +36,9 @@ def run(args):
 			stacklevel=2)
 		parameters["output"] = "logcounts"
 
-	if parameters["output"] not in ("logcounts", "profile"):
-		raise ValueError("output must be either `logcounts` or `profile`.")
+	if parameters["output"] not in OUTPUTS:
+		raise ValueError("output must be one of {}.".format(", ".join(
+			"`{}`".format(o) for o in OUTPUTS)))
 
 	if not isinstance(parameters["fast"], bool):
 		raise ValueError("`fast` must be true or false, got {!r}".format(
@@ -52,8 +55,6 @@ def run(args):
 		compile=compiled,
 		compile_mode=parameters["compile_mode"])
 
-	# DeepLIFT attributes one output, so a count head with several groups
-	# has to be narrowed to one of them first.
 	group = parameters["group"]
 	if (algorithm == "deep_lift_shap" and parameters["output"] == "logcounts"
 			and group is None and len(model.signal_groups) > 1):
@@ -109,11 +110,9 @@ def run(args):
 			fast=parameters["fast"],
 		)[:, :, start:end].float()
 	else:
-		model = ControlWrapper(model)
-		if parameters["output"] == "logcounts":
-			wrapper = LogCountWrapper(model, group=group)
-		else:
-			wrapper = ProfileWrapper(model, group=group)
+		wrapper = {"logcounts": LogCountWrapper, "profile": ProfileWrapper,
+			"negative_entropy": NegativeEntropyWrapper}[parameters["output"]](
+			ControlWrapper(model), group=group)
 
 		X_attr = saturation_mutagenesis(
 			wrapper,

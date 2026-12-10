@@ -7,7 +7,6 @@ the common case and the only one that reaches the annotation step.
 """
 
 
-##
 
 
 def test_dry_run_with_motifs_writes_no_annotation_outputs(tmp_path,
@@ -51,7 +50,6 @@ def test_dry_run_attribute_json_uses_deep_lift_shap_settings(tmp_path,
 	assert step["group"] == 0
 	assert step["n_shuffles"] == 20
 	assert step["random_state"] == 0
-	# The top-level `compile: true` is not inherited.
 	assert step["compile"] is False
 
 

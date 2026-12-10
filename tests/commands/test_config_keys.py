@@ -15,10 +15,6 @@ import pytest
 from cherimoya_cli import defaults as D
 
 
-# `_extract_set` carries a declared key into the step JSON whether or
-# not the command reads it, which is what lets the two drift apart.
-# These are exactly the five `_extract_set` calls in `pipeline.run`,
-# each paired with the defaults dict that call passes.
 FORWARDED_STEPS = {
 	"fit_parameters": D.default_fit_parameters,
 	"attribute_parameters": D.default_attribute_parameters,
@@ -28,7 +24,6 @@ FORWARDED_STEPS = {
 }
 
 
-##
 
 
 @pytest.mark.parametrize("step", sorted(FORWARDED_STEPS))

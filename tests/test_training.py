@@ -30,7 +30,6 @@ torch.manual_seed(0)
 
 BATCH_SIZE = 4
 
-# The training log's column for each measure the reference loop records.
 LOG_NAMES = {'train_profile_mnll': 'Training MNLL',
 	'train_count_mse': 'Training Count MSE',
 	'valid_profile_mnll': 'Validation MNLL',
@@ -253,10 +252,6 @@ def _lightning_fit(tmp_path, model, training_data, X_valid, y_valid,
 	return trainer.lightning_module
 
 
-# These train two tiny models for three epochs, once through Lightning and
-# once through the reference loop, and each takes several seconds. They are
-# the check that the move to Lightning left training unchanged, which no
-# smaller test can show.
 @pytest.mark.parametrize(
 	"signal_groups,counts,loss_weights,freezes,dtype,n_controls", [
 	([1], 4, None, False, 'float32', 0),
@@ -294,8 +289,6 @@ def test_lightning_matches_the_reference_loop_bitwise_on_cpu(tmp_path,
 		assert torch.equal(module.model.lw0, torch.ones(len(signal_groups)))
 		assert torch.equal(module.model.lw1, torch.ones(len(signal_groups)))
 
-	# After training the module holds the EMA weights and keeps the live
-	# ones in the EMA's backup.
 	assert module.ema.shadow.keys() == ema.shadow.keys()
 	for name, value in ema.shadow.items():
 		assert torch.equal(module.ema.shadow[name], value), name
@@ -304,7 +297,6 @@ def test_lightning_matches_the_reference_loop_bitwise_on_cpu(tmp_path,
 			module.model.named_parameters())[name])
 		assert torch.equal(live, p), name
 
-	# The training log, read back with every digit it wrote.
 	log = pandas.read_csv(tmp_path / "lit.log", sep="\t",
 		float_precision='round_trip')
 	assert len(log) == max_epochs
@@ -361,8 +353,6 @@ def test_fit_writes_the_best_and_final_ema_checkpoints(tmp_path, monkeypatch,
 	config, keys, tensors and state-dict metadata -- so that nothing about
 	saving or loading changes for anyone reading them."""
 
-	# The EMA shadow at the end of every epoch, when the best checkpoint is
-	# written.
 	shadows = []
 	epoch_end = CherimoyaModule.on_train_epoch_end
 
@@ -379,9 +369,6 @@ def test_fit_writes_the_best_and_final_ema_checkpoints(tmp_path, monkeypatch,
 		training_data, X_valid, y_valid, max_epochs=3,
 		X_ctl_valid=X_ctl_valid)
 
-	# After training the model holds the EMA weights, which is what the
-	# final checkpoint, and the best one if the last epoch was saved, were
-	# written from.
 	module.model.save(str(tmp_path / "reference.torch"))
 	reference = torch.load(tmp_path / "reference.torch", weights_only=True)
 
@@ -398,8 +385,6 @@ def test_fit_writes_the_best_and_final_ema_checkpoints(tmp_path, monkeypatch,
 		assert best['config'] == reference['config']
 		assert best['state_dict']._metadata == reference['state_dict']._metadata
 
-	# The best checkpoint holds the EMA weights of the last epoch that
-	# improved, whichever epoch that was.
 	saved = numpy.flatnonzero(log['Saved?'].astype(bool))[-1]
 	best_model = Cherimoya.load(str(tmp_path / "lit.torch"), compile=False)
 	parameters = dict(best_model.named_parameters())
@@ -454,7 +439,6 @@ def test_validation_negatives_add_measures_and_leave_the_rest(tmp_path,
 	X_neg = X_valid[torch.randperm(len(X_valid), generator=g)[:5]].flip(-1)
 	y_neg = torch.randint(0, 2, (5, *y_valid.shape[1:]), generator=g).float()
 
-	# Negatives interleaved with the peaks, not only after them.
 	order = torch.randperm(12, generator=g)
 	X_all = torch.cat([X_valid, X_neg])[order]
 	y_all = torch.cat([y_valid, y_neg])[order]
@@ -503,9 +487,6 @@ def test_early_stopping_ends_the_run(tmp_path):
 	model = _model([1])
 	model.name = str(tmp_path / "early")
 
-	# An all-zero validation target has an undefined count Pearson, which
-	# is logged as 0 every epoch, so nothing after the first epoch counts
-	# as an improvement and two epochs of patience end the run at three.
 	trainer = fit(model, training_data, X_valid, torch.zeros_like(y_valid),
 		max_epochs=10, early_stopping=2, accelerator='cpu',
 		batch_size=BATCH_SIZE, num_workers=0)
@@ -997,7 +978,6 @@ def test_checkpoints_record_the_training_device(tmp_path):
 	model to the CPU when fitting ends, so the final checkpoint has to be
 	written before that for the file to be the same."""
 
-	# 16 filters rather than 8: the Triton kernels need at least 16 channels.
 	training_data, X_valid, y_valid, _ = _data([1], 4)
 	model = Cherimoya(n_filters=16, n_layers=2, signal_groups=[1],
 		verbose=False, compile=False, random_state=0)
@@ -1032,8 +1012,6 @@ def test_verbose_prints_the_epoch_table(tmp_path, capsys):
 		if line.count("\t") == len(LOG_COLUMNS) - 1]
 	assert len(rows) == 2
 
-	# The printed row is the log's row, rounded as the log has always
-	# printed it.
 	log = pandas.read_csv(tmp_path / "table.log", sep="\t", dtype=str)
 	for epoch, row in enumerate(rows):
 		assert row[0] == log['Epoch'][epoch] == str(epoch)
@@ -1101,10 +1079,6 @@ def test_decay_spans_the_run_by_default(tmp_path):
 
 
 # --------- optimizer routing ---------------------------------------------
-#
-# These use `_split_parameters` rather than restating the rule, so an edit
-# to the routing logic is caught here instead of silently diverging from a
-# copy.
 
 def _routing(model):
 	"""Return (name -> buckets) plus the raw lists, for readable asserts."""
@@ -1212,11 +1186,9 @@ def test_optimizer_routing_has_no_duplicate_parameter_objects(routed_model):
 		ids = [id(p) for p in params]
 		assert len(ids) == len(set(ids)), f"{bucket} lists a parameter twice"
 
-	# remove_duplicate=False exposes any tensor reachable under two names.
 	all_named = list(model.named_parameters(remove_duplicate=False))
 	assert len(all_named) == len(list(model.named_parameters()))
 
-	# ...and each optimizer must accept its bucket without complaint.
 	for params in (muon, adam, lw):
 		torch.optim.AdamW(params)
 

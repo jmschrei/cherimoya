@@ -1252,7 +1252,6 @@ def epilogue(m, lo, x, r, y_x, y_r, coef, D):
 			(x.flatten(0, 1),), (r.flatten(0, 1),))
 		hyp = hyp.view(m.shape).mean(dim=0)
 
-	# Each output's window back to its place in [0, L).
 	index = torch.arange(L, device=hyp.device) - (lo + torch.arange(B,
 		device=hyp.device)[:, None])
 	keep = ((index >= 0) & (index < W))[:, None]
@@ -1731,8 +1730,6 @@ class Engine:
 				Gz, coef, lo = self.backward(self.taps, lo, B, terms, stem,
 					self.blocks, self.rs, tf32, config=config)
 
-				# iconv's input gradient, the call autograd makes for F.conv1d
-				# when only the input needs a gradient.
 				m = torch.nn.grad.conv1d_input((K * B, 4, Gz.shape[-1]),
 					self.W0, Gz, padding=ICONV_PADDING)
 				del Gz
@@ -1741,8 +1738,6 @@ class Engine:
 				y[0, a:a + B], y[1:, a:a + B], coef, D)
 			coefs[:, a:a + B] = coef
 
-		# The dense parts' attributions, every output position's
-		# coefficients times the basis's, in float64.
 		flat = attr.view(n_chunks * B, -1)
 		flat.copy_(torch.addmm(flat.double(), coefs.transpose(0, 1).reshape(
 			n_chunks * B, K * D.shape[-1]).double(), hyp))

@@ -1,6 +1,6 @@
 """Tests of `cherimoya attribute`'s ``"fast"`` key on the CPU. With
 ``"fast": true``, the default, `cherimoya.deep_lift_shap.deep_lift_shap`
-takes its fast path for the log-counts, and the command writes the files
+takes its fast path, and the command writes the files
 that ``"fast": false`` writes.
 
 The inputs: a FASTA of 3 contigs of 3 kb with a run of 20 Ns, and 12 loci,
@@ -37,10 +37,10 @@ IN_WINDOW, ATTR_WINDOW, N_SHUFFLES = 256, 64, 4
 LOCI = (
 	("chr1", 300), ("chr1", 900), ("chr1", 1600), ("chr1", 2400),
 	("chr2", 400), ("chr2", 1000),
-	("chr2", 1510),  # its window covers the N run: dropped by the N filter
+	("chr2", 1510),
 	("chr2", 2200), ("chr2", 2700),
 	("chr3", 500), ("chr3", 1800),
-	("chr3", 2950),  # its window runs off the contig: dropped by extract_loci
+	("chr3", 2950),
 )
 KEPT = numpy.array([True] * 6 + [False] + [True] * 4 + [False])
 REL_L2_MAX = 1e-5
@@ -119,7 +119,6 @@ def run(path):
 	return out
 
 
-##
 
 
 def test_the_fast_path_writes_the_default_paths_files(inputs, tmp_path, forced,

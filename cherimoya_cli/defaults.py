@@ -1,86 +1,5 @@
 # cherimoya_cli defaults
 # Author: Jacob Schreiber <jmschreiber91@gmail.com>
-#
-# A note on `signals` / `controls`:
-#
-# These accept either a flat list of file paths or a structured list
-# whose entries are each ``str`` (a one-channel unstranded group) or
-# ``list[str]`` (a multi-channel group such as a stranded ``(+, -)``
-# pair). The grouping decides how reverse-complement augmentation
-# permutes channels and how many predictions the count head emits.
-# Examples::
-#
-#     "signals": ["atac.bw"]
-#         # one unstranded group, one count prediction
-#
-#     "signals": [["ctcf.+.bw", "ctcf.-.bw"]]
-#         # one stranded group, one count prediction shared across +/-
-#
-#     "signals": ["atac.bw", ["ctcf.+.bw", "ctcf.-.bw"]]
-#         # one unstranded group + one stranded group; two count predictions
-#
-# A flat list of N files is now interpreted as N independent unstranded
-# groups. BPNet-style callers that previously passed ``["plus.bw",
-# "minus.bw"]`` as a stranded pair must update to the nested form
-# ``[["plus.bw", "minus.bw"]]`` to keep the +/- swap on RC.
-
-# A note on `training_loader` / `validation_data`:
-#
-# Each names a function that `fit` calls in place of its own data loading,
-# as "package.module:attribute", or as {"target": ..., "kwargs": {...}} to
-# bind keyword arguments. `training_loader` is called as
-# `f(rank, world_size)` and returns the training loader for that device;
-# `validation_data` is called with no arguments and returns
-# `(X, y, X_ctl, labels)`, where `X_ctl` and `labels` may be null. Either
-# may be set without the other, and the module must be importable where
-# `fit` runs (on `PYTHONPATH`, or installed). `steps_per_epoch` is the
-# number of batches the loader for one device yields in an epoch, from
-# which the learning-rate schedules and `min_total_steps` are laid out;
-# when it is null, `fit` calls `training_loader` as `f(0, 1)` and takes
-# the length of what it returns, so the loader must then have a `len()`.
-# Either way each device's loader must yield that many batches, which is
-# checked when it has a length. `steps_per_epoch` is ignored without a
-# `training_loader`. `batch_size`, `num_workers`, `max_jitter`,
-# `negative_ratio`, `reverse_complement` and `training_chroms` do not
-# reach a `training_loader`. `random_state` seeds the global random number
-# generators before it is called, which reach its data only if it draws
-# from them; bind what it needs in its kwargs, a seed included, so that
-# every device draws the same examples. `sequences`, `loci` and
-# `negatives` must still be present, as null if nothing else reads them.
-# `signals` and `controls` still declare the tracks and their grouping,
-# which is what the model is built from, and the controls `validation_data`
-# returns must match them. The evaluation after training still reads the
-# files they name; set `validation_chroms` and `test_chroms` to null to
-# skip it.
-
-# A note on `random_state`:
-#
-# Training is seeded by default so that a run can be repeated: the seed
-# fixes the model's initialization and the peak/negative sampler's draw
-# order. Set it to any other integer to get an independent run -- rerunning
-# the same JSON unchanged reproduces the same model rather than giving an
-# independent replicate. Setting it to null does not turn seeding off; it
-# means "draw a seed, print it, and record it in the evaluate JSONs", so an
-# unplanned run can still be repeated afterwards.
-#
-# Seeding does not make CUDA training bitwise reproducible. The fused
-# conv+norm kernel reduces with relaxed atomics, so the summation order
-# varies between launches, and two same-seed GPU runs diverge as training
-# compounds that difference. What the seed fixes is the initialization and
-# the sequence of examples, not the arithmetic. CPU runs with the same seed
-# are bitwise identical.
-
-# A note on `num_threads`:
-#
-# This is the number of threads PyTorch gives CPU operations in each
-# process `fit` runs, one per device; PyTorch gives each DataLoader worker
-# one whatever this is set to.
-# A GPU fit does little CPU work in that process, loading the data and
-# computing the validation measures each epoch. On a machine with many
-# cores, PyTorch's default of one thread per physical core runs that work
-# slower than a few threads do, and takes those cores from other jobs.
-# Training on the CPU needs more: raise it, or set it to null to keep
-# PyTorch's default.
 
 training_chroms = ["chr2", "chr4", "chr5", "chr7", "chr9", "chr10", "chr11",
 	"chr12", "chr13", "chr14", "chr15", "chr16", "chr17", "chr18", "chr19",
@@ -88,8 +7,6 @@ training_chroms = ["chr2", "chr4", "chr5", "chr7", "chr9", "chr10", "chr11",
 
 validation_chroms = ['chr8', 'chr20']
 
-# Held out of both lists above, and scored once after training to give a
-# performance estimate that did not take part in choosing the checkpoint.
 test_chroms = ['chr1', 'chr3', 'chr6']
 
 

@@ -8,6 +8,9 @@ import torch.nn.functional as F
 
 from numpy.testing import assert_array_almost_equal
 
+from tangermeme._deep_lift_utils import _build_nonlinear_ops
+from tangermeme._deep_lift_utils import _nonlinear
+from tangermeme.deep_lift_shap import BilinearOp
 from tangermeme.deep_lift_shap import deep_lift_shap
 from tangermeme.deep_lift_shap import integrated_gradients_op
 from tangermeme.ersatz import dinucleotide_shuffle
@@ -15,6 +18,7 @@ from tangermeme.utils import random_one_hot
 
 from cherimoya import Cherimoya
 from cherimoya import LogCountWrapper
+from cherimoya import NegativeEntropyWrapper
 from cherimoya import ProfileWrapper
 from cherimoya.deep_lift_shap import attribution_ops
 from cherimoya.deep_lift_shap import conv_norm_op
@@ -54,13 +58,6 @@ class _Isolated(torch.nn.Module):
 		self.dense = torch.nn.Linear(LENGTH * CHANNELS, 1)
 
 	def forward(self, X):
-		# `.contiguous()` is not optional. The Triton kernel is handed only
-		# `x.stride(0)` and indexes the rest as `offs * C + offs_c`, so it
-		# assumes an (N, L, C) tensor laid out contiguously; a bare
-		# `transpose(1, 2)` view has strides (L*C, 1, L) and the kernel
-		# reads the wrong elements, silently and only on CUDA. The model
-		# itself calls `.contiguous()` at both of its transposes for the
-		# same reason.
 		h = self.conv(self.proj(X).transpose(1, 2).contiguous())
 		return self.dense(h.reshape(h.shape[0], -1))
 
@@ -130,8 +127,6 @@ def _worst_delta(model, X, references, ops, batch_size=8, device='cpu'):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_conv_norm_op_matches_the_decomposed_model(X, references, dtype):
-	# The rule exists to reach the same answer as rewriting the model into
-	# `F.conv1d` + `nn.LayerNorm`, without giving up the fused kernel.
 	fused, decomposed = _build(_Isolated, dtype), _build(_Decomposed, dtype)
 	X, references = X.to(dtype), references.to(dtype)
 
@@ -157,8 +152,6 @@ def test_conv_norm_op_converges(X, references):
 
 
 def test_conv_norm_op_improves_on_registering_nothing(X, references):
-	# Treating the fused op as linear is what happens with no rule, and it
-	# is wrong by more than the prediction itself on a model this size.
 	model = _build(_Isolated)
 
 	unregistered = _worst_delta(model, X, references, None)
@@ -174,11 +167,6 @@ def test_conv_norm_op_improves_on_registering_nothing(X, references):
 
 @pytest.mark.parametrize("K", [4, 8])
 def test_integrated_gradients_also_converges(X, references, K):
-	# The path integral is the other way to attribute this op without a
-	# rewrite. It converges too, so the delta alone does not choose
-	# between them -- the reasons to prefer the closed form are that it is
-	# exact rather than quadrature, and that it costs one extra
-	# convolution rather than K evaluations of the whole module.
 	delta = _worst_delta(_build(_Isolated), X, references,
 		{FusedDilatedConvNorm: integrated_gradients_op(K=K)})
 
@@ -208,7 +196,6 @@ def test_closed_form_and_integrated_gradients_differ_by_method(X, references):
 
 	scale = float(X_attr.abs().max())
 
-	# Different enough to matter, and unchanged by doubling K.
 	assert gaps[0] > scale / 100
 	assert_array_almost_equal(gaps[0], gaps[1], 6)
 
@@ -258,7 +245,8 @@ def small_model():
 		compile=False).eval()
 
 
-@pytest.mark.parametrize("wrapper", [LogCountWrapper, ProfileWrapper])
+@pytest.mark.parametrize("wrapper", [LogCountWrapper, ProfileWrapper,
+	NegativeEntropyWrapper])
 def test_attribution_ops_converges_on_a_real_model(small_model, wrapper):
 	length = 2 * small_model.trimming + 64
 	X = random_one_hot((2, 4, length), random_state=0).type(torch.float32)
@@ -273,7 +261,8 @@ def test_attribution_ops_converges_on_a_real_model(small_model, wrapper):
 	assert delta < scale / 1e4
 
 
-@pytest.mark.parametrize("wrapper", [LogCountWrapper, ProfileWrapper])
+@pytest.mark.parametrize("wrapper", [LogCountWrapper, ProfileWrapper,
+	NegativeEntropyWrapper])
 def test_attribution_ops_converges_on_one_signal_group(wrapper):
 	"""Selecting one group of a multi-group model with `group=` keeps the
 	attributions summing to the change in that group's prediction."""
@@ -358,9 +347,9 @@ def test_profile_wrapper_converges_where_logits_do_not_move():
 	"""
 
 	X = torch.zeros(1, 4, 8, dtype=torch.float64)
-	X[0, [0, 1, 1, 2, 3, 0, 2, 3], range(8)] = 1    # ACCGTAGT
+	X[0, [0, 1, 1, 2, 3, 0, 2, 3], range(8)] = 1
 	references = torch.zeros(1, 1, 4, 8, dtype=torch.float64)
-	references[0, 0, [1, 2, 3, 2, 3, 0, 2, 3], range(8)] = 1    # CGTGTAGT
+	references[0, 0, [1, 2, 3, 2, 3, 0, 2, 3], range(8)] = 1
 
 	model = ProfileWrapper(_LinearProfile())
 	logits = model.model(torch.cat([X, references[:, 0]]))[0]
@@ -413,9 +402,98 @@ def test_conv_norm_op_matches_the_decomposed_model_on_cuda(X, references):
 	assert_array_almost_equal(X_attr.cpu(), X_attr_decomposed.cpu(), 6)
 
 
+# --------- the negative entropy's log-softmax ------------------------------
+
+
+def test_attribution_ops_leaves_log_softmax_to_tangermeme():
+	"""tangermeme has had a rule for `torch.nn.LogSoftmax` since 1.7.0, so
+	`attribution_ops` carries only the one for the fused convolution."""
+
+	assert set(attribution_ops()) == {FusedDilatedConvNorm}
+	assert torch.nn.LogSoftmax in _build_nonlinear_ops()
+
+
+def test_negative_entropy_needs_a_log_softmax_rule(small_model):
+	"""Without a rule for the log-softmax it is treated as linear and the
+	negative entropy's attributions do not sum to its change."""
+
+	length = 2 * small_model.trimming + 64
+	X = random_one_hot((2, 4, length), random_state=0).type(torch.float32)
+	references = dinucleotide_shuffle(X, n=2, random_state=0)
+	model = NegativeEntropyWrapper(small_model)
+
+	ops = attribution_ops()
+	with_rule = _worst_delta(model, X, references, ops)
+	# tangermeme registers the rule itself, so treating the module as linear
+	# takes mapping it to its plain gradient.
+	ops[torch.nn.LogSoftmax] = _linear
+	without_rule = _worst_delta(model, X, references, ops)
+
+	assert without_rule > 100 * with_rule
+
+
+def _linear(module, grad_input, grad_output):
+	"""A rule that keeps the ordinary gradient, as for a linear module."""
+	return grad_input
+
+
+_linear._reads = ()
+
+
+class _Log(torch.nn.Module):
+	def forward(self, x):
+		return torch.log(x)
+
+
+class _SoftmaxThenLogEntropy(torch.nn.Module):
+	"""`_ProfileNegativeEntropy` with the log-softmax written as a softmax
+	followed by a log, which tangermeme's rescale rule covers."""
+
+	def __init__(self):
+		super().__init__()
+		self.softmax = torch.nn.Softmax(dim=-1)
+		self.log = _Log()
+		self.product = BilinearOp("...,...->...")
+
+	def forward(self, logits):
+		p = self.softmax(logits)
+		return self.product(p, self.log(p))
+
+
+def test_log_softmax_rule_beats_a_softmax_then_a_log(small_model):
+	"""In exact arithmetic tangermeme's log-softmax rule equals its softmax
+	rule followed by the rescale rule at a log: the log's secant cancels
+	the softmax rule's last one. In floating point the composition breaks
+	once some probabilities are tiny. The two secants have their own 1e-6
+	fallbacks, which no longer fire together, and the log's secant divides
+	by changes in probabilities near zero. Scaling the profile head's
+	weights by 400 sharpens the profile until its smallest probabilities
+	are about 1e-16, which is where that happens. At a scale of 200 on this
+	model the two still agree."""
+
+	with torch.no_grad():
+		small_model.fconv.weight.mul_(400)
+
+	length = 2 * small_model.trimming + 64
+	X = random_one_hot((2, 4, length), random_state=0).type(torch.float32)
+	references = dinucleotide_shuffle(X, n=2, random_state=0)
+
+	model = NegativeEntropyWrapper(small_model)
+	with torch.no_grad():
+		scale = float(model(X).abs().mean())
+
+	ops = attribution_ops()
+	with_rule = _worst_delta(model, X, references, ops)
+
+	model.entropy = _SoftmaxThenLogEntropy()
+	ops[_Log] = _nonlinear
+	composed = _worst_delta(model, X, references, ops)
+
+	assert with_rule < scale / 1e4
+	assert composed > 1000 * with_rule
+
+
 def test_conv_norm_op_declares_it_reads_only_the_input():
-	# tangermeme clones only what a rule declares it reads; the rule
-	# recomputes the convolution rather than reading the cached output.
 	assert conv_norm_op._reads == ("input",)
 
 

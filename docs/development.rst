@@ -21,7 +21,7 @@ Repository layout
    │   ├── losses.py               # Profile MNLL + log1pMSE mixture loss
    │   ├── wrappers.py             # Control / profile / count output wrappers
    │   ├── deep_lift_shap.py       # deep_lift_shap and the DeepLIFT rules
-   │   ├── _deep_lift_shap_engine.py  # The fast DeepLIFT/SHAP path for the log-counts
+   │   ├── _deep_lift_shap_engine.py  # The fast DeepLIFT/SHAP path
    │   ├── pisa.py                 # pisa, PISA of the profile logits
    │   ├── _pisa_engine.py         # The fast PISA path
    │   └── performance.py          # Evaluation metrics
@@ -191,8 +191,11 @@ the ``cherimoya`` CLI:
    * - ``tests/test_deep_lift_shap_engine.py``
      - The fast DeepLIFT/SHAP engine against tangermeme's
        ``deep_lift_shap`` on small models, with four kinds of
-       references: hypothetical attributions, outputs, convergence
-       deltas, step-size invariance, and its two convergence warnings.
+       references, for the log-counts, the profile and the negative
+       entropy: hypothetical attributions, outputs, convergence deltas,
+       step-size invariance, and its two convergence warnings. With one
+       reference per sequence, the profile heads' attributions against the
+       fast PISA engine's, weighted by the head's multipliers.
    * - ``tests/test_deep_lift_shap_paths.py``
      - :func:`~cherimoya.deep_lift_shap.deep_lift_shap`'s choice between
        tangermeme's ``deep_lift_shap`` and the fast path: ``fast=False``
@@ -201,7 +204,8 @@ the ``cherimoya`` CLI:
        input, and the fallback when the fast path disagrees or raises.
    * - ``tests/test_deep_lift_shap_engine_cuda.py``
      - The engine on a GPU: its CUDA passes against the CPU path and its
-       compiled passes against eager ones, both against float64; a run
+       compiled passes against eager ones, both against float64, for
+       every output; a run
        at the default model's size, for what compiles, the host
        synchronizations and the memory; recovery from running out of
        memory.

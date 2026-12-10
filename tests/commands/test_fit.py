@@ -1,6 +1,3 @@
-# This file is named for cherimoya_cli/commands/fit.py. It checks that
-# parameters reach the right downstream calls, with data loading and training
-# faked, and the evaluate step that runs after training.
 """Wiring tests for `cherimoya fit` — confirms parameters flow into the
 right downstream calls without actually training."""
 
@@ -29,10 +26,6 @@ def fit_json(tmp_path):
 	"""Write a minimal JSON that satisfies merge_parameters' required keys."""
 	from cherimoya_cli.defaults import default_fit_parameters
 
-	# Include every key from the defaults so merge_parameters' "missing
-	# required" check passes (it errors when a key is absent and its
-	# default is None outside a small whitelist). Then override the
-	# values we care about for the test.
 	cfg = dict(default_fit_parameters)
 	cfg['sequences'] = 'fake.fa'
 	cfg['loci'] = 'fake.bed'
@@ -40,7 +33,7 @@ def fit_json(tmp_path):
 	cfg['signals'] = ['fake.bw']
 	cfg['name'] = 'fit_wiring_test'
 	cfg['device'] = 'cpu'
-	cfg['num_workers'] = 3   # the value we want to verify is forwarded
+	cfg['num_workers'] = 3
 	cfg['batch_size'] = 16
 
 	path = tmp_path / "fit.json"
@@ -88,7 +81,6 @@ def _run_capturing_training_fit(fit_json, n_on_chroms=1):
 		captured['num_threads'] = torch.get_num_threads()
 		return _FakeLoader([None] * 4)
 
-	# One validation peak, and two validation negatives.
 	def fake_extract_loci(**kwargs):
 		captured.setdefault('extract', {})[kwargs['loci']] = kwargs
 		n = 2 if kwargs['loci'] == 'fake_negatives.bed' else 1
@@ -336,8 +328,6 @@ def test_fit_forwards_grouped_signals_to_peak_generator(tmp_path):
 	cfg['sequences'] = 'fake.fa'
 	cfg['loci'] = 'fake.bed'
 	cfg['negatives'] = 'fake_negatives.bed'
-	# One unstranded ATAC group + one stranded TF group; per-group
-	# counts mean signal_groups=[1, 2].
 	cfg['signals'] = ['atac.bw', ['ctcf.+.bw', 'ctcf.-.bw']]
 	cfg['controls'] = [['ctl.+.bw', 'ctl.-.bw']]
 	cfg['name'] = 'fit_wiring_groups_test'
@@ -416,9 +406,6 @@ def test_fit_does_not_flatten_signals_for_downstream_evaluate(tmp_path):
 			if not captured:
 				raise
 
-	# PeakGenerator must see the *structured* signals form. If fit had
-	# pre-flattened it the assertion below would fail with
-	# `signals == ['ctcf.+.bw', 'ctcf.-.bw']` (two unstranded tracks).
 	assert captured.get('signals') == original_signals, (
 		"fit flattened the structured signals form before PeakGenerator: "
 		"got {!r}".format(captured.get('signals')))
@@ -564,7 +551,6 @@ def test_fit_seeds_the_model_initialization(fit_json):
 		pass
 
 	def fake_extract_loci(**kwargs):
-		# (sequences, signals); controls are absent in the fixture JSON.
 		return torch.zeros(1, 4, 16), torch.zeros(1, 1, 8)
 
 	def fake_model(**kwargs):
@@ -590,10 +576,6 @@ def test_fit_seeds_the_model_initialization(fit_json):
 
 
 # --------- the minimum step count ----------------------------------------
-#
-# These import `_max_epochs_for_min_steps` from the fit command rather than
-# restating the rule, so an edit to it is caught here instead of silently
-# diverging from a copy.
 
 def test_default_min_total_steps_is_twenty_thousand():
 	"""An epoch is one pass over the peaks, so `max_epochs` alone buys a
@@ -725,9 +707,6 @@ def test_fit_json_loss_weights_survives_as_a_pair(tmp_path):
 
 
 # --------- the verbose loss-balance line ----------------------------------
-#
-# `_loss_balance_summary` is tested directly, where the rule lives; the
-# banner test below checks that `fit.run` prints its line.
 
 def test_loss_balance_summary_reports_the_sgd_optimizer_by_default():
 	"""With the Kendall weights in use, `lw_optimizer` is training `lw0`

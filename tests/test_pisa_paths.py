@@ -91,7 +91,6 @@ class _NotCherimoya(torch.nn.Module):
 		return self.model(*args)
 
 
-##
 
 
 @pytest.mark.parametrize("hypothetical", [False, True])
