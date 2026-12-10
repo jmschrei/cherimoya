@@ -94,3 +94,74 @@ def test_merge_parameters_does_not_share_the_default_dicts():
 	merged["nested"]["output_filename"] = "first_run.h5"
 
 	assert defaults["nested"]["output_filename"] is None
+
+
+# --------- load_callable --------------------------------------------------
+
+def test_load_callable_imports_the_named_attribute():
+	import os.path
+
+	from cherimoya_cli.utils import load_callable
+
+	assert load_callable("os.path:join") is os.path.join
+
+
+def test_load_callable_follows_a_dotted_attribute():
+	from collections import OrderedDict
+
+	from cherimoya_cli.utils import load_callable
+
+	assert load_callable("collections:OrderedDict.fromkeys") == \
+		OrderedDict.fromkeys
+
+
+def test_load_callable_binds_the_kwargs():
+	from cherimoya_cli.utils import load_callable
+
+	function = load_callable({"target": "builtins:int",
+		"kwargs": {"base": 2}})
+
+	assert function("101") == 5
+
+
+@pytest.mark.parametrize("spec", ["builtins:int", {"target": "builtins:int"},
+	{"target": "builtins:int", "kwargs": None}])
+def test_load_callable_without_kwargs_returns_the_attribute(spec):
+	from cherimoya_cli.utils import load_callable
+
+	assert load_callable(spec) is int
+
+
+@pytest.mark.parametrize("spec", ["os.path.join", "os:path:join", 3,
+	{"kwargs": {}}, {"target": "os.path:join", "args": []}, "os.path:",
+	":join", {"target": "builtins:int", "kwargs": [1]}])
+def test_load_callable_rejects_a_malformed_name(spec):
+	from cherimoya_cli.utils import load_callable
+
+	with pytest.raises(ValueError):
+		load_callable(spec)
+
+
+def test_load_callable_rejects_what_cannot_be_called():
+	from cherimoya_cli.utils import load_callable
+
+	with pytest.raises(TypeError, match="math:pi"):
+		load_callable("math:pi")
+
+
+def test_merge_allows_the_data_functions_to_be_left_out():
+	from cherimoya_cli.utils import merge_parameters
+
+	out = merge_parameters({}, {"training_loader": None,
+		"validation_data": None})
+
+	assert out == {"training_loader": None, "validation_data": None}
+
+
+@pytest.mark.parametrize("spec,error", [("no_such_module_xyz:f", ImportError),
+	("os.path:no_such_attribute", AttributeError)])
+def test_load_callable_names_the_spec_it_could_not_find(spec, error):
+	from cherimoya_cli.utils import load_callable
+
+	with pytest.raises(error, match=spec):
+		load_callable(spec)

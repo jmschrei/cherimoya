@@ -744,6 +744,65 @@ Both checkpoints load with :meth:`cherimoya.Cherimoya.load`.
 are formed.
 
 
+.. _cli-own-data:
+
+Loading the data yourself
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Two more keys of the fit JSON, both ``null`` by default, replace
+``fit``'s own data loading with a function of yours:
+
+* ``training_loader`` is called as ``f(rank, world_size)`` on every
+  device and returns the training loader for that device, which
+  :func:`cherimoya.training.fit` describes. It replaces the loader built
+  from ``loci``, ``negatives``, ``sequences``, ``signals`` and
+  ``controls``. The learning-rate schedules and
+  ``min_total_steps`` are laid out from the steps in an epoch:
+  ``steps_per_epoch`` when it is set, which lets the loader do without a
+  ``len()``, and otherwise the ``len()`` of what ``fit`` gets by calling
+  it as ``f(0, 1)``, refusing a loader without one. Each device's loader
+  must yield that many batches, which is checked when it has a length,
+  and must be one that can be iterated again every epoch, unlike a
+  generator.
+* ``validation_data`` is called with no arguments and returns
+  ``(X, y, X_ctl, labels)``, the validation sequences, signals,
+  controls and peak labels that :func:`cherimoya.training.fit` and
+  :class:`cherimoya.training.CherimoyaModule` take. ``X_ctl`` is
+  ``None`` without controls and ``labels`` is ``None`` when every
+  example is a peak. It replaces the read of the ``validation_chroms``.
+  Before it builds the model, ``fit`` refuses items of different
+  lengths, shapes that do not match ``signals``, ``controls``,
+  ``in_window`` and ``out_window``, and labels other than 0 and 1 or
+  without a single peak.
+
+Either may be set without the other. Each names the function as
+``"package.module:attribute"``, which must be importable where ``fit``
+runs (on ``PYTHONPATH``, or installed), or as
+a dict that also binds keyword arguments to it:
+
+.. code-block:: json
+
+   "training_loader": {
+       "target": "mypackage.loaders:training_loader",
+       "kwargs": {"batch_size": 64, "num_workers": 4}
+   },
+   "validation_data": "mypackage.loaders:validation_data"
+
+``batch_size``, ``num_workers``, ``max_jitter``, ``negative_ratio``,
+``reverse_complement`` and ``training_chroms`` do not reach a
+``training_loader``. ``random_state`` seeds the global random number
+generators before it is called, which reach its data only if it draws
+from them, so bind what it needs in its ``kwargs``, including a seed,
+so that every device draws the same examples for each epoch.
+``batch_size`` is still the batch size validation runs with.
+``sequences``, ``loci`` and ``negatives`` must still be present, as
+``null`` when nothing else reads them. ``signals`` and ``controls``
+still declare the tracks and their grouping, which the model is built
+from, so they must be given even when no file they name is read. The evaluations after training read
+those files as usual; set ``validation_chroms`` and ``test_chroms`` to
+``null`` to skip them.
+
+
 .. _cli-several-devices:
 
 Training on several devices

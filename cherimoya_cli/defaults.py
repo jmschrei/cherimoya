@@ -62,6 +62,9 @@ default_fit_parameters = {
 	'negatives': None,
 	'signals': None,
 	'controls': None,
+	'training_loader': None,
+	'validation_data': None,
+	'steps_per_epoch': None,
 	'random_state': 0,
 	'skip': False,
 }

@@ -20,7 +20,8 @@ def _max_epochs_for_min_steps(max_epochs, steps_per_epoch, min_total_steps):
 
 	steps_per_epoch: int
 		Batches in one pass over the training data, counting a trailing
-		partial batch: `ceil(len(training_data) / batch_size)`.
+		partial batch: `ceil(len(training_data) / batch_size)`, or the
+		length of the loader a `training_loader` builds for one device.
 
 	min_total_steps: int or None
 		The minimum number of optimizer steps the run should take. None
@@ -87,6 +88,190 @@ def _loss_balance_summary(loss_weights, lw_lr, lw_wd, lw_momentum):
 	)
 
 
+def _extract_validation_data(parameters, signal_files, control_files):
+	"""Read the validation set from the files the parameters name.
+
+	The peaks on the validation chromosomes are centered as the training
+	peaks are. Every negative on those chromosomes joins them, labeled 0,
+	for the measures that separate peaks from negatives.
+
+
+	Parameters
+	----------
+	parameters: dict
+		The merged fit parameters.
+
+	signal_files, control_files: list of str or None
+		The flattened `signals` and `controls`.
+
+
+	Returns
+	-------
+	X, y, X_ctl, labels: torch.tensor
+		The validation sequences, signals, controls and peak labels.
+		`X_ctl` is None without controls and `labels` is None without
+		validation negatives.
+	"""
+
+	import torch
+
+	from tangermeme.io import _interleave_loci
+	from tangermeme.io import extract_loci
+
+	# Negatives have no summit column.
+	valid_data = extract_loci(
+		sequences=parameters["sequences"],
+		signals=signal_files,
+		in_signals=control_files,
+		loci=parameters["loci"],
+		chroms=parameters["validation_chroms"],
+		in_window=parameters["in_window"],
+		out_window=parameters["out_window"],
+		max_jitter=0,
+		summits=parameters["summits"],
+		exclusion_lists=parameters["exclusion_lists"],
+		ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
+		verbose=parameters["verbose"],
+	)
+
+	# `extract_loci` raises when no negative falls on the validation
+	# chromosomes, hence the check.
+	valid_labels = None
+	if parameters["negatives"] is not None and len(_interleave_loci(
+		parameters["negatives"], parameters["validation_chroms"])) > 0:
+		negative_data = extract_loci(
+			sequences=parameters["sequences"],
+			signals=signal_files,
+			in_signals=control_files,
+			loci=parameters["negatives"],
+			chroms=parameters["validation_chroms"],
+			in_window=parameters["in_window"],
+			out_window=parameters["out_window"],
+			max_jitter=0,
+			exclusion_lists=parameters["exclusion_lists"],
+			ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
+			verbose=parameters["verbose"],
+		)
+		valid_labels = torch.cat([torch.ones(len(valid_data[0])),
+			torch.zeros(len(negative_data[0]))])
+		valid_data = [torch.cat(pair) for pair in zip(valid_data, negative_data)]
+
+	if control_files is None:
+		return valid_data[0], valid_data[1], None, valid_labels
+	return valid_data[0], valid_data[1], valid_data[2], valid_labels
+
+
+def _call_validation_data(validation_data, control_files, signal_groups,
+	in_window, out_window):
+	"""Call a `validation_data` function and check what it returns.
+
+	The item count, the lengths, the shapes against the declared tracks and
+	windows, and the labels are checked here, before the model is built,
+	because a mismatch would otherwise surface only in the first validation
+	pass, after a whole epoch of training.
+
+
+	Parameters
+	----------
+	validation_data: callable
+		Called with no arguments.
+
+	control_files: list of str or None
+		The flattened `controls`, which the returned controls must match.
+
+	signal_groups: list of int
+		The channels in each signal group; `y` must hold their sum.
+
+	in_window, out_window: int
+		The input and output window lengths `X`, `X_ctl` and `y` must have.
+
+
+	Returns
+	-------
+	X, y, X_ctl, labels: torch.tensor
+		What it returned, each made a tensor: the validation sequences,
+		signals, controls and peak labels, the last two of which may be
+		None.
+	"""
+
+	import torch
+
+	valid = validation_data()
+	if not isinstance(valid, (tuple, list)) or len(valid) != 4:
+		raise ValueError("validation_data must return (X, y, X_ctl, labels), "
+			"with X_ctl and labels None when there are none; got {}."
+			.format("{} items".format(len(valid))
+				if isinstance(valid, (tuple, list)) else type(valid).__name__))
+
+	X, y, X_ctl, labels = valid
+	if X is None or y is None:
+		raise ValueError("validation_data returned None for {}; only X_ctl "
+			"and labels may be None.".format("X" if X is None else "y"))
+
+	X, y = torch.as_tensor(X), torch.as_tensor(y)
+	if X_ctl is not None:
+		X_ctl = torch.as_tensor(X_ctl)
+	if labels is not None:
+		labels = torch.as_tensor(labels)
+
+	lengths = {name: len(value) for name, value in (("X", X), ("y", y),
+		("X_ctl", X_ctl), ("labels", labels)) if value is not None}
+	if len(set(lengths.values())) > 1:
+		raise ValueError("validation_data returned items of different "
+			"lengths: {}.".format(lengths))
+
+	shapes = [("X", X, (4, in_window)),
+		("y", y, (sum(signal_groups), out_window))]
+	if X_ctl is not None and control_files is not None:
+		shapes.append(("X_ctl", X_ctl, (len(control_files), in_window)))
+	for name, value, expected in shapes:
+		if tuple(value.shape[1:]) != expected:
+			raise ValueError("validation_data returned {} of shape {}, but "
+				"the parameters call for (n, {}, {}).".format(name,
+					tuple(value.shape), *expected))
+
+	if (X_ctl is None) != (control_files is None):
+		raise ValueError("validation_data returned {} controls, but the "
+			"parameters declare {}.".format(
+				"no" if X_ctl is None else "some",
+				"none" if control_files is None else len(control_files)))
+
+	if labels is not None:
+		if not bool(((labels == 0) | (labels == 1)).all()):
+			raise ValueError("validation_data returned labels other than 0 "
+				"and 1.")
+		if not bool((labels == 1).any()):
+			raise ValueError("validation_data returned no peaks: every label "
+				"is 0, and the validation measures are computed on peaks.")
+
+	return X, y, X_ctl, labels
+
+
+def _steps_per_epoch(training_loader, steps_per_epoch):
+	"""The steps in one epoch of a `training_loader`.
+
+	`steps_per_epoch` is used when given, so the loader need not be built
+	here or have a length. Otherwise the loader for one device is built and
+	its length taken, which is the number of global batches.
+	"""
+
+	if steps_per_epoch is None:
+		loader = training_loader(0, 1)
+		try:
+			steps_per_epoch = len(loader)
+		except TypeError:
+			raise ValueError("The training_loader returned a loader without "
+				"len(); set steps_per_epoch to lay out the learning-rate "
+				"schedules.") from None
+		del loader
+
+	if steps_per_epoch <= 0:
+		raise ValueError("The training_loader yields {} batches per epoch, so "
+			"no training step could be taken.".format(steps_per_epoch))
+
+	return steps_per_epoch
+
+
 def run(args):
 	import argparse
 	import copy
@@ -106,12 +291,9 @@ def run(args):
 	from cherimoya.io import PeakGenerator, normalize_signal_groups
 	from cherimoya.training import fit
 
-	from tangermeme.io import _interleave_loci
-	from tangermeme.io import extract_loci
-
 	from . import evaluate as evaluate_cmd
 	from ..defaults import default_fit_parameters
-	from ..utils import merge_parameters
+	from ..utils import load_callable, merge_parameters
 
 	# With more than one device, Lightning starts every rank after the
 	# first by re-running this command, so everything up to the fit runs
@@ -162,6 +344,15 @@ def run(args):
 
 	lightning.seed_everything(parameters["random_state"], verbose=False)
 
+	# Resolved and sized before any file is read, so a bad spec fails fast.
+	training_loader = validation_data = None
+	if parameters["training_loader"] is not None:
+		training_loader = load_callable(parameters["training_loader"])
+		loader_steps = _steps_per_epoch(training_loader,
+			parameters["steps_per_epoch"])
+	if parameters["validation_data"] is not None:
+		validation_data = load_callable(parameters["validation_data"])
+
 	# `parameters` keeps the structured form: the evaluate JSONs are copied from it.
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
@@ -171,94 +362,76 @@ def run(args):
 		say("Validation Chroms: ", parameters["validation_chroms"])
 		say("Test Chroms: ", parameters["test_chroms"])
 
-		say("\nLoading peaks from: ", parameters["loci"])
-		say("Loading negatives from: ", parameters["negatives"])
-		say("Loading sequence from: ", parameters["sequences"])
-		say("Loading signal from: ", parameters["signals"])
-		say("Loading controls from: ", parameters["controls"])
-		say("Loading exclusion list from: ", parameters["exclusion_lists"])
+		say()
+		if (parameters["training_loader"] is None
+			or parameters["validation_data"] is None):
+			say("Loading peaks from: ", parameters["loci"])
+			say("Loading negatives from: ", parameters["negatives"])
+			say("Loading sequence from: ", parameters["sequences"])
+			say("Loading signal from: ", parameters["signals"])
+			say("Loading controls from: ", parameters["controls"])
+			say("Loading exclusion list from: ", parameters["exclusion_lists"])
+		for key in ("training_loader", "validation_data"):
+			if parameters[key] is not None:
+				say("Loading {} with: ".format(key.replace("_", " ")),
+					parameters[key])
 		say("Random State: ", parameters["random_state"])
 		say()
 
 	###
 
-	training_data = PeakGenerator(
-		peaks=parameters["loci"],
-		negatives=parameters["negatives"],
-		sequences=parameters["sequences"],
-		signals=parameters["signals"],
-		controls=parameters["controls"],
-		chroms=parameters["training_chroms"],
-		in_window=parameters["in_window"],
-		out_window=parameters["out_window"],
-		max_jitter=parameters["max_jitter"],
-		negative_ratio=parameters["negative_ratio"],
-		reverse_complement=parameters["reverse_complement"],
-		summits=parameters["summits"],
-		exclusion_lists=parameters["exclusion_lists"],
-		random_state=parameters["random_state"],
-		verbose=parameters["verbose"],
-		signal_groups=signal_groups,
-		control_groups=control_groups,
-	).dataset
-
-	valid_data = extract_loci(
-		sequences=parameters["sequences"],
-		signals=signal_files,
-		in_signals=control_files,
-		loci=parameters["loci"],
-		chroms=parameters["validation_chroms"],
-		in_window=parameters["in_window"],
-		out_window=parameters["out_window"],
-		max_jitter=0,
-		summits=parameters["summits"],
-		exclusion_lists=parameters["exclusion_lists"],
-		ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
-		verbose=parameters["verbose"],
-	)
-
-	# Every negative on the validation chromosomes joins the validation
-	# set, labeled 0, for the measures that separate peaks from negatives.
-	# `extract_loci` raises when none falls on them, hence the check.
-	n_valid_peaks, n_valid_negatives = len(valid_data[0]), 0
-	valid_labels = None
-	if parameters["negatives"] is not None and len(_interleave_loci(
-		parameters["negatives"], parameters["validation_chroms"])) > 0:
-		negative_data = extract_loci(
+	if training_loader is not None:
+		training_data = training_loader
+	else:
+		training_data = PeakGenerator(
+			peaks=parameters["loci"],
+			negatives=parameters["negatives"],
 			sequences=parameters["sequences"],
-			signals=signal_files,
-			in_signals=control_files,
-			loci=parameters["negatives"],
-			chroms=parameters["validation_chroms"],
+			signals=parameters["signals"],
+			controls=parameters["controls"],
+			chroms=parameters["training_chroms"],
 			in_window=parameters["in_window"],
 			out_window=parameters["out_window"],
-			max_jitter=0,
+			max_jitter=parameters["max_jitter"],
+			negative_ratio=parameters["negative_ratio"],
+			reverse_complement=parameters["reverse_complement"],
+			summits=parameters["summits"],
 			exclusion_lists=parameters["exclusion_lists"],
-			ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
+			random_state=parameters["random_state"],
 			verbose=parameters["verbose"],
-		)
-		n_valid_negatives = len(negative_data[0])
-		valid_data = [torch.cat(pair) for pair in zip(valid_data, negative_data)]
-		valid_labels = torch.cat([torch.ones(n_valid_peaks),
-			torch.zeros(n_valid_negatives)])
+			signal_groups=signal_groups,
+			control_groups=control_groups,
+		).dataset
+
+	if validation_data is not None:
+		valid_sequences, valid_signals, valid_controls, valid_labels = \
+			_call_validation_data(validation_data, control_files,
+				signal_groups, parameters["in_window"],
+				parameters["out_window"])
+	else:
+		valid_sequences, valid_signals, valid_controls, valid_labels = \
+			_extract_validation_data(parameters, signal_files, control_files)
+
+	n_valid_negatives = 0
+	if valid_labels is not None:
+		n_valid_negatives = int((valid_labels == 0).sum())
+	n_valid_peaks = len(valid_sequences) - n_valid_negatives
 
 	if parameters["verbose"]:
-		say("\nTraining Set Peaks: ", training_data.peak_sequences.shape[0])
-		say("Training Set Negatives: ", training_data.negative_sequences.shape[0])
+		say()
+		if parameters["training_loader"] is None:
+			say("Training Set Peaks: ", training_data.peak_sequences.shape[0])
+			say("Training Set Negatives: ",
+				training_data.negative_sequences.shape[0])
 		say("Validation Set Size: ", n_valid_peaks)
 		say("Validation Set Negatives: ", n_valid_negatives, "\n")
-		say("Negative Ratio: 1:{:4.4} pos:neg\n".format(
-			parameters["negative_ratio"]))
+		if parameters["training_loader"] is None:
+			say("Negative Ratio: 1:{:4.4} pos:neg\n".format(
+				parameters["negative_ratio"]))
 
 	###
 
-	if control_files is not None:
-		valid_sequences, valid_signals, valid_controls = valid_data
-		n_control_tracks = len(control_files)
-	else:
-		valid_sequences, valid_signals = valid_data
-		valid_controls = None
-		n_control_tracks = 0
+	n_control_tracks = len(control_files) if control_files is not None else 0
 
 	trimming = (parameters["in_window"] - parameters["out_window"]) // 2
 
@@ -288,8 +461,12 @@ def run(args):
 
 	# The learning rate schedules count a trailing partial batch as a
 	# step, as the length of a plain DataLoader does, although training
-	# drops it.
-	steps_per_epoch = -(-len(training_data) // parameters["batch_size"])
+	# drops it. A `training_loader`'s were counted above, and each rank's
+	# loader is checked against that count.
+	if training_loader is not None:
+		steps_per_epoch = loader_steps
+	else:
+		steps_per_epoch = -(-len(training_data) // parameters["batch_size"])
 
 	floored_epochs = _max_epochs_for_min_steps(max_epochs, steps_per_epoch,
 		parameters["min_total_steps"])
@@ -343,6 +520,7 @@ def run(args):
 		lw_wd=parameters["lw_wd"],
 		lw_momentum=parameters["lw_momentum"],
 		loss_weights=parameters["loss_weights"],
+		steps_per_epoch=loader_steps if training_loader is not None else None,
 	)
 
 	if not trainer.is_global_zero:

@@ -1,6 +1,7 @@
 # test_training.py
 # Contact: Jacob Schreiber <jmschreiber91@gmail.com>
 
+import functools
 import warnings
 
 import numpy
@@ -16,7 +17,8 @@ from tangermeme.predict import predict
 
 from cherimoya import Cherimoya, EMA
 from cherimoya.cherimoya import _group_depths
-from cherimoya.io import PeakNegativeSampler, channel_permutation_from_groups
+from cherimoya.io import PeakNegativeSampler, ShardedEpochSampler
+from cherimoya.io import channel_permutation_from_groups
 from cherimoya.losses import _mixture_loss
 from cherimoya.performance import calculate_performance_measures
 from cherimoya.training import fit, _split_parameters, _shard_bounds
@@ -521,6 +523,267 @@ def test_fit_refuses_a_training_set_smaller_than_one_batch(tmp_path):
 			batch_size=64, num_workers=0)
 
 
+def _sampler_loader(sampler, rank, world_size, batch_size=BATCH_SIZE):
+	"""The loader `CherimoyaModule` builds around a dataset, built outside
+	it, as a `training_data` function would."""
+
+	shard = ShardedEpochSampler(len(sampler), batch_size, rank=rank,
+		world_size=world_size)
+	return torch.utils.data.DataLoader(sampler, sampler=shard,
+		batch_size=shard.local_batch_size)
+
+
+class _Stream(torch.utils.data.IterableDataset):
+	"""Examples from a sampler with no length, as a reader streaming from
+	disk would give them."""
+
+	def __init__(self, sampler):
+		self.sampler = sampler
+
+	def __iter__(self):
+		for idx in range(len(self.sampler) // BATCH_SIZE * BATCH_SIZE):
+			yield self.sampler[(0, idx)]
+
+
+def _iterations(name):
+	"""The `Iteration` column of the training log `fit` wrote for `name`."""
+
+	return pandas.read_csv("{}.log".format(name), sep="\t")[
+		"Iteration"].tolist()
+
+
+@pytest.mark.parametrize("n_controls", [0, 2])
+def test_fit_trains_from_a_loader_function_as_from_the_dataset(tmp_path,
+	n_controls):
+	"""A function building the same loader the module would build around
+	the dataset trains to the same weights, so the module adds nothing to
+	the batches a function hands it."""
+
+	dataset_model = _model([1, 2], n_controls)
+	loader_model = _model([1, 2], n_controls)
+	dataset, X_valid, y_valid, X_ctl_valid = _data([1, 2], 4, n_controls)
+	loader_dataset, _, _, _ = _data([1, 2], 4, n_controls)
+
+	calls = []
+	def training_loader(rank, world_size):
+		calls.append((rank, world_size))
+		return _sampler_loader(loader_dataset, rank, world_size)
+
+	(tmp_path / "dataset").mkdir()
+	(tmp_path / "loader").mkdir()
+	_lightning_fit(tmp_path / "dataset", dataset_model, dataset, X_valid,
+		y_valid, 2, X_ctl_valid=X_ctl_valid)
+	_lightning_fit(tmp_path / "loader", loader_model, training_loader,
+		X_valid, y_valid, 2, X_ctl_valid=X_ctl_valid)
+
+	expected = torch.load(tmp_path / "dataset" / "lit.final.torch")
+	trained = torch.load(tmp_path / "loader" / "lit.final.torch")
+	assert calls == [(0, 1)]
+	assert _iterations(tmp_path / "loader" / "lit") == _iterations(
+		tmp_path / "dataset" / "lit") == [4, 8]
+	for key, value in expected['state_dict'].items():
+		assert torch.equal(trained['state_dict'][key], value), key
+
+
+def test_fit_binds_a_loader_function_s_other_arguments_with_partial(
+	tmp_path):
+	"""Everything but the rank and the world size is bound beforehand, and
+	the module's `batch_size` does not reach the function."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	model = _model([1])
+	model.name = str(tmp_path / "partial")
+
+	calls = []
+	def training_loader(rank, world_size, batch_size):
+		calls.append((rank, world_size, batch_size))
+		return _sampler_loader(dataset, rank, world_size, batch_size)
+
+	fit(model, functools.partial(training_loader, batch_size=6), X_valid,
+		y_valid, max_epochs=1, accelerator='cpu', batch_size=64,
+		num_workers=0)
+
+	assert calls == [(0, 1, 6)]
+	assert _iterations(model.name) == [len(dataset) // 6]
+
+
+def test_fit_does_not_size_a_loader_function_against_the_batch(tmp_path):
+	"""The one-batch check reads the dataset's length, which a function
+	does not have; a function is trusted to yield whole batches."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	model = _model([1])
+	model.name = str(tmp_path / "unchecked")
+
+	fit(model, lambda rank, world_size: _sampler_loader(dataset, rank,
+		world_size), X_valid, y_valid, max_epochs=1, accelerator='cpu',
+		batch_size=64, num_workers=0)
+
+	assert _iterations(model.name) == [len(dataset) // BATCH_SIZE]
+
+
+def test_fit_refuses_a_loader_without_a_length_and_no_decay_steps(tmp_path):
+	"""Lightning cannot count the steps of a loader without a length, so the
+	decay has nothing to be laid out over and the run is refused rather
+	than trained with a schedule one step long."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	model = _model([1])
+	model.name = str(tmp_path / "unsized")
+
+	with pytest.raises(ValueError, match="n_decay_steps"):
+		fit(model, lambda rank, world_size: torch.utils.data.DataLoader(
+			_Stream(dataset), batch_size=BATCH_SIZE), X_valid, y_valid,
+			max_epochs=1, accelerator='cpu', num_workers=0)
+
+
+def test_fit_trains_from_a_loader_without_a_length_given_decay_steps(
+	tmp_path):
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	model = _model([1])
+	model.name = str(tmp_path / "unsized")
+
+	fit(model, lambda rank, world_size: torch.utils.data.DataLoader(
+		_Stream(dataset), batch_size=BATCH_SIZE), X_valid, y_valid,
+		max_epochs=2, accelerator='cpu', num_workers=0, n_decay_steps=8)
+
+	assert _iterations(model.name) == [4, 8]
+
+
+def test_fit_refuses_a_dataloader_in_place_of_a_function(tmp_path):
+	"""A DataLoader is neither a dataset nor a function, and would otherwise
+	be indexed as if it were a dataset."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	model = _model([1])
+	model.name = str(tmp_path / "loader")
+
+	with pytest.raises(TypeError, match="only on one device"):
+		fit(model, _sampler_loader(dataset, 0, 1), X_valid, y_valid,
+			accelerator='cpu', num_workers=0)
+
+
+@pytest.mark.parametrize("kind", ["DataLoader", "_Stream", "generator"])
+def test_module_refuses_training_data_that_is_neither_function_nor_dataset(
+	kind):
+	"""A loader, an iterable dataset or a generator of batches would
+	otherwise be indexed with (epoch, index) pairs or fail on len()."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	training_data = {"DataLoader": lambda: _sampler_loader(dataset, 0, 1),
+		"_Stream": lambda: _Stream(dataset),
+		"generator": lambda: (b for b in _sampler_loader(dataset, 0, 1))}[kind]()
+
+	with pytest.raises(TypeError, match=kind):
+		CherimoyaModule(_model([1]), training_data, X_valid, y_valid)
+
+
+_DDP_SCRIPT = """
+import sys
+
+import torch
+
+from cherimoya import Cherimoya
+from cherimoya.training import fit
+from tests.commands.plugins import random_loader, random_validation
+
+
+class Stream(torch.utils.data.IterableDataset):
+	def __init__(self, loader):
+		self.loader = loader
+
+	def __iter__(self):
+		return iter(self.loader)
+
+
+def streaming_loader(rank, world_size):
+	return torch.utils.data.DataLoader(Stream(random_loader(rank,
+		world_size)), batch_size=None)
+
+
+if __name__ == "__main__":
+	model = Cherimoya(n_filters=8, n_layers=2, signal_groups=[1],
+		trimming=44, compile=False, name="ddp")
+	X_valid, y_valid, _, _ = random_validation()
+	training_data = (random_loader if sys.argv[1] == "sized"
+		else streaming_loader)
+	fit(model, training_data, X_valid, y_valid, max_epochs=2,
+		accelerator="cpu", devices=2, n_decay_steps=8, batch_size=4,
+		num_workers=0)
+"""
+
+
+@pytest.mark.parametrize("kind", ["sized", "streaming"])
+def test_fit_trains_from_a_loader_function_on_two_cpu_devices(tmp_path,
+	kind):
+	"""A real DDP run on two CPU processes, with a loader that has a length
+	and with a streaming one that does not. Lightning starts the second
+	process by re-running the command, so the run is a script of its own
+	rather than this test process."""
+
+	import os
+	import pathlib
+	import subprocess
+	import sys
+
+	if not torch.distributed.is_available() or \
+		not torch.distributed.is_gloo_available():
+		pytest.skip("DDP on the CPU needs the gloo backend")
+
+	repository = str(pathlib.Path(__file__).resolve().parents[1])
+	script = tmp_path / "ddp.py"
+	script.write_text(_DDP_SCRIPT)
+	env = dict(os.environ, PYTHONPATH=repository, TORCH_COMPILE_DISABLE="1")
+	out = subprocess.run([sys.executable, str(script), kind], cwd=tmp_path,
+		env=env, capture_output=True, text=True, timeout=600)
+
+	assert out.returncode == 0, out.stderr[-3000:]
+	assert (tmp_path / "ddp.final.torch").exists()
+	assert _iterations(tmp_path / "ddp") == [4, 8]
+
+
+def test_fit_refuses_a_loader_that_can_be_iterated_only_once(tmp_path):
+	"""A generator yields nothing after the first epoch, which would
+	otherwise log the first epoch's row again for every later one."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	model = _model([1])
+	model.name = str(tmp_path / "once")
+
+	def training_loader(rank, world_size):
+		return (batch for batch in _sampler_loader(dataset, rank, world_size))
+
+	with pytest.raises(ValueError, match="epoch 1"):
+		fit(model, training_loader, X_valid, y_valid, max_epochs=2,
+			accelerator='cpu', num_workers=0, n_decay_steps=8)
+
+
+def test_fit_refuses_batches_in_the_wrong_layout(tmp_path):
+	"""A batch without its label would otherwise have its sequences read
+	as the signal."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	model = _model([1])
+	model.name = str(tmp_path / "layout")
+
+	class Unlabeled:
+		def __init__(self, loader):
+			self.loader = loader
+
+		def __len__(self):
+			return len(self.loader)
+
+		def __iter__(self):
+			return (batch[:2] for batch in self.loader)
+
+	def training_loader(rank, world_size):
+		return Unlabeled(_sampler_loader(dataset, rank, world_size))
+
+	with pytest.raises(ValueError, match="2 items"):
+		fit(model, training_loader, X_valid, y_valid, max_epochs=1,
+			accelerator='cpu', num_workers=0)
+
+
 def test_fit_rejects_an_unknown_dtype(tmp_path):
 	training_data, X_valid, y_valid, _ = _data([1], 4)
 	with pytest.raises(ValueError, match="dtype"):
@@ -562,17 +825,116 @@ def test_setup_turns_off_dynamo_ddp_graph_splitting_under_ddp(world_size,
 		assert torch._dynamo.config.optimize_ddp is expected
 
 
-def _fake_trainer(world_size, rank_zero_value=None):
-	"""A stand-in for the trainer `setup` reads. Its `broadcast` returns
-	`rank_zero_value`, as if rank 0 held it, or the value passed."""
+def _fake_trainer(world_size, rank_zero_value=None, global_rank=0,
+	gathered=None):
+	"""A stand-in for the trainer `setup` and `train_dataloader` read. Its
+	`broadcast` returns `rank_zero_value`, as if rank 0 held it, or the
+	value passed, and its `all_gather` returns `gathered`, as if each rank
+	had sent its entry, or the value passed once per rank."""
 
 	import types
 
 	def broadcast(obj, src=0):
 		return obj if rank_zero_value is None else rank_zero_value
 
+	def all_gather(tensor):
+		if gathered is not None:
+			return torch.tensor(gathered)
+		return tensor.repeat(world_size)
+
 	return types.SimpleNamespace(world_size=world_size,
-		strategy=types.SimpleNamespace(broadcast=broadcast))
+		global_rank=global_rank,
+		strategy=types.SimpleNamespace(broadcast=broadcast,
+			all_gather=all_gather))
+
+
+def test_train_dataloader_calls_a_loader_function_with_the_rank():
+	"""Each device's loader is built for its own rank and the world size."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	calls = []
+	def training_loader(rank, world_size):
+		calls.append((rank, world_size))
+		return _sampler_loader(dataset, rank, world_size)
+
+	module = CherimoyaModule(_model([1]), training_loader, X_valid, y_valid,
+		batch_size=BATCH_SIZE)
+	module.trainer = _fake_trainer(2, global_rank=1)
+	loader = module.train_dataloader()
+
+	assert calls == [(1, 2)]
+	assert len(loader) == len(dataset) // BATCH_SIZE
+
+
+def test_train_dataloader_refuses_loaders_of_different_lengths():
+	"""A rank that runs out of batches first would leave the others waiting
+	in DDP until it times out."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	module = CherimoyaModule(_model([1]), lambda rank, world_size:
+		_sampler_loader(dataset, rank, world_size), X_valid, y_valid,
+		batch_size=BATCH_SIZE)
+	module.trainer = _fake_trainer(2, gathered=[4, 3])
+
+	with pytest.raises(ValueError, match="same number"):
+		module.train_dataloader()
+
+
+def test_train_dataloader_accepts_loaders_without_a_length_on_every_rank():
+	"""A DataLoader over an iterable dataset defines `__len__` but cannot
+	answer it; on several devices such loaders are left unchecked rather
+	than failing on `len()`."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	loader = torch.utils.data.DataLoader(_Stream(dataset),
+		batch_size=BATCH_SIZE)
+	module = CherimoyaModule(_model([1]), lambda rank, world_size: loader,
+		X_valid, y_valid, batch_size=BATCH_SIZE)
+	module.trainer = _fake_trainer(2)
+
+	assert module.train_dataloader() is loader
+
+
+def test_train_dataloader_refuses_loaders_with_a_length_on_some_ranks():
+	"""If only some ranks could compare their batch counts, the others would
+	be left behind in the gather; every rank sees -1 for the loader without
+	a length and refuses together."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	module = CherimoyaModule(_model([1]), lambda rank, world_size:
+		_sampler_loader(dataset, rank, world_size), X_valid, y_valid,
+		batch_size=BATCH_SIZE)
+	module.trainer = _fake_trainer(2, gathered=[-1, 4])
+
+	with pytest.raises(ValueError, match="or none does"):
+		module.train_dataloader()
+
+
+def test_train_dataloader_refuses_a_loader_without_batches():
+	"""An empty loader would otherwise let `fit` return without taking a
+	step or writing a checkpoint."""
+
+	_, X_valid, y_valid, _ = _data([1], 4)
+	module = CherimoyaModule(_model([1]), lambda rank, world_size: [],
+		X_valid, y_valid, batch_size=BATCH_SIZE)
+	module.trainer = _fake_trainer(1)
+
+	with pytest.raises(ValueError, match="yields no batches"):
+		module.train_dataloader()
+
+
+def test_train_dataloader_refuses_a_loader_of_another_length_than_the_steps():
+	"""A loader that splits the examples rather than each batch yields
+	fewer batches per rank than the schedules were laid out for."""
+
+	dataset, X_valid, y_valid, _ = _data([1], 4)
+	module = CherimoyaModule(_model([1]), lambda rank, world_size:
+		_sampler_loader(dataset, rank, world_size), X_valid, y_valid,
+		batch_size=BATCH_SIZE, steps_per_epoch=len(dataset) // BATCH_SIZE + 1)
+	module.trainer = _fake_trainer(1)
+
+	with pytest.raises(ValueError, match="laid out for"):
+		module.train_dataloader()
 
 
 def test_setup_gives_every_rank_the_first_rank_s_sampler_seed():
