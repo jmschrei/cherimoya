@@ -558,8 +558,6 @@ class Engine:
 		Gz = self.backward(G0, saved, z0, self.blocks, self.rs, S, K)
 		del saved, z0
 
-		# iconv's input gradient, the call autograd makes for F.conv1d when
-		# only the input needs a gradient: the multipliers (S*K, 4, L).
 		m = torch.nn.grad.conv1d_input((S * K, 4, X1h.shape[-1]), self.W0, Gz,
 			padding=ICONV_PADDING)
 		del Gz

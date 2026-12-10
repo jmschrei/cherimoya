@@ -24,8 +24,6 @@ import torch
 from cherimoya.cheri import CheriBlock
 
 
-# Shapes no other test uses, so the first call in this process is the
-# one that triggers autotune.
 FRESH_SHAPES = [(48, 176), (80, 208)]
 
 
@@ -42,7 +40,6 @@ def _grads(block, x):
 	}
 
 
-##
 
 
 @pytest.mark.cuda

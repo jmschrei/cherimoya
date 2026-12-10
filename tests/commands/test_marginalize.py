@@ -1,6 +1,3 @@
-# This file is named for cherimoya_cli/commands/marginalize.py. It checks the
-# locus shuffle's seeding, the `n_loci` cap, and what reaches `extract_loci`,
-# with the model and the report stubbed out; the report itself is untested.
 """Wiring tests for `cherimoya marginalize`, without building a real model
 or report."""
 
@@ -33,8 +30,6 @@ def _marginalize_json(tmp_path, **overrides):
 
 
 class _StubModel:
-	# marginalize.run only asks the model whether it needs a control
-	# wrapper before handing it to the report, which is mocked out.
 	n_control_tracks = 0
 
 
@@ -118,10 +113,6 @@ def _extracted_n_loci(path, n=16):
 	captured = {}
 
 	def fake_extract(**kwargs):
-		# `extract_loci` stops once it has `n_loci` usable sequences, so
-		# it returns the *first* n_loci rows. Modelling that is what
-		# makes these tests able to tell the two behaviours apart -- a
-		# mock that returns everything regardless hides the bug.
 		captured['n_loci'] = kwargs['n_loci']
 		if kwargs['n_loci'] is None:
 			return X

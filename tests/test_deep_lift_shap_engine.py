@@ -45,8 +45,6 @@ Y_FP64 = 1e-12
 STEP_TOL = 1e-12
 RULES_MIN = 0.1
 
-# Every kind of reference on the small configs A and B; shuffled ones, the
-# default path's, on C, whose float64 oracle takes seconds per call.
 PARITY_CASES = [(config, dtype, kind) for config in ("A", "B")
 	for dtype, kind in ((torch.float32, "shuffled"), (torch.float32, "random"),
 	(F64, "shuffled"), (F64, "random"), (F64, "identical"), (F64, "mutated"))
@@ -98,7 +96,6 @@ def _dy(result):
 	return (result.y_x[:, None] - result.y_r).double().abs()
 
 
-##
 
 
 @pytest.mark.parametrize("config, dtype, kind", PARITY_CASES)

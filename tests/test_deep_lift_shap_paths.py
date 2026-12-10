@@ -69,7 +69,6 @@ class _NotCherimoya(torch.nn.Module):
 		return self.model(*args)
 
 
-##
 
 
 @pytest.mark.parametrize("hypothetical", [False, True])
@@ -107,7 +106,6 @@ def test_a_quick_job_takes_the_default_path(model, X, engines):
 	assert torch.equal(ours, _stock(model, X))
 
 
-# bfloat16 rounding is above tangermeme's 1% check on these tiny models.
 @pytest.mark.filterwarnings("ignore:Convergence deltas are")
 @pytest.mark.parametrize("case", ["four sequences", "profile", "fast=False",
 	"bfloat16", "reference function", "not a Cherimoya"])
@@ -228,8 +226,6 @@ def test_the_agreement_bounds():
 		:, None, None]
 	assert _agreement(stock + 2e-2 * noise, stock)[1] == pytest.approx(2e-2)
 
-	# A large constant offset: the centred values decorrelate (Pearson below
-	# 0.9999) while the relative L2 stays under 1e-2.
 	offset = stock.clone()
 	offset[2] = 100.0 + 0.1 * torch.randn(offset[2].shape, generator=gen,
 		dtype=torch.float64)

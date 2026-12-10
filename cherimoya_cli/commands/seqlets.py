@@ -40,9 +40,6 @@ def run(args):
 		additional_flanks=parameters["additional_flanks"],
 	).sort_values("attribution", ascending=False)
 
-	# The attributed slice is centred inside the extraction window and
-	# narrower than it, so the window to convert against is the slice's
-	# own width, read off the array rather than from a parameter.
 	attr_window = X.shape[-1]
 
 	# An empty result has `object` dtype columns, which

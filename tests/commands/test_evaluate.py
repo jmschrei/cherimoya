@@ -99,10 +99,6 @@ def _run_evaluate(tmp_path, ckpt, signals, n_signal_ch, controls=None,
 	fake = _make_fake_extract_loci(
 		n_loci=n_loci, n_signal_ch=n_signal_ch,
 		in_window=in_window, out_window=out_window)
-	# evaluate.py imports extract_loci locally inside run(), so we
-	# have to patch the source module rather than a re-export.
-	# One row per locus the fake would extract, for evaluate's count of the
-	# loci on its chromosomes.
 	def fake_interleave(loci, chroms):
 		return [None] * (n_negatives_on_chroms if loci == "negatives.bed"
 			else n_loci)
@@ -129,10 +125,8 @@ def test_evaluate_single_unstranded_writes_one_row(tmp_path):
 	assert len(rows) == 1, (
 		"single-group model must emit exactly one data row; got {}"
 		.format(len(rows)))
-	# Every peak value parses as a finite float; without negatives the
-	# rest are NaN.
 	for v in rows[0][:len(PEAK_COLUMNS)]:
-		assert float(v) == float(v), v   # NaN check via self-comparison
+		assert float(v) == float(v), v
 	assert rows[0][len(PEAK_COLUMNS):] == ["nan"] * len(NEGATIVE_COLUMNS)
 
 
@@ -156,8 +150,6 @@ def test_evaluate_mixed_groups_writes_one_row_per_group(tmp_path):
 	header, rows = _run_evaluate(tmp_path, ckpt,
 		signals=["atac.bw", ["tf.+.bw", "tf.-.bw"]], n_signal_ch=3)
 
-	# Same columns as the single-group case — no `group` identifier
-	# was added.
 	assert header == PEAK_COLUMNS + NEGATIVE_COLUMNS
 	assert len(rows) == 2
 
@@ -187,8 +179,6 @@ def test_evaluate_single_group_value_equals_legacy_full_mean(tmp_path):
 	header, rows = _run_evaluate(tmp_path, ckpt,
 		signals=["atac.bw"], n_signal_ch=1, n_loci=8)
 
-	# Re-run the same prediction path manually to derive the expected
-	# .mean() values, then compare.
 	model = Cherimoya.load(str(ckpt), compile=False).eval()
 	fake = _make_fake_extract_loci(
 		n_loci=8, n_signal_ch=1,
@@ -198,13 +188,6 @@ def test_evaluate_single_group_value_equals_legacy_full_mean(tmp_path):
 		in_window=2 * model.trimming + 64, out_window=64,
 		exclusion_lists=None, max_jitter=0, ignore=None, verbose=False)
 
-	# Predict through `predict` at the same batch size `evaluate` uses,
-	# rather than with one unbatched forward. The two disagree in the
-	# last float32 ULPs, and `profile_spearman` turns that into a
-	# discrete jump -- it ranks with `argsort().argsort()`, so a single
-	# swapped pair moves the metric far more than the float difference
-	# that caused it. That is what made this test fail intermittently on
-	# one leg of the CI matrix while passing everywhere else.
 	y_hat_logits, y_hat_logcounts = predict(model, X, args=None,
 		batch_size=4, device="cpu", dtype="float32", verbose=False)
 
@@ -215,13 +198,6 @@ def test_evaluate_single_group_value_equals_legacy_full_mean(tmp_path):
 		'profile_spearman', 'count_pearson', 'count_spearman', 'count_mse']
 	expected = [measures[name].mean().item() for name in measure_names]
 
-	# Both sides now see bit-identical predictions, so the only thing
-	# left between them is the aggregation: `evaluate` takes
-	# `value[:, offset:offset+g].mean()` over a slice while this takes
-	# `value.mean()` over the whole tensor. For one group those cover
-	# the same elements in a different reduction order. That difference
-	# is smooth -- unlike a rank metric it cannot jump -- and measures
-	# 0 here, so the bound is a guard rather than a fitted tolerance.
 	assert [float(v) for v in rows[0][:len(PEAK_COLUMNS)]] == pytest.approx(
 		expected, rel=1e-6, abs=1e-6)
 
@@ -288,7 +264,6 @@ def test_evaluate_without_loci_writes_nothing(tmp_path, capsys):
 	a message rather than a crash or an empty TSV."""
 	ckpt, _ = _build_and_save(tmp_path, [1])
 
-	# `_run_evaluate` reads the TSV back, which fails because none was written.
 	with pytest.raises(FileNotFoundError):
 		_run_evaluate(tmp_path, ckpt, signals=["atac.bw"], n_signal_ch=1,
 			n_loci=0)

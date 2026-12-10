@@ -281,10 +281,6 @@ class PeakNegativeSampler(torch.utils.data.Dataset):
 		self.reverse_complement = reverse_complement
 		self.shuffle = shuffle
 
-		# Stored as torch.long tensors so they can index the per-sample
-		# torch tensors built in `__getitem__`. The perm tensors are
-		# tiny (one element per signal channel) so the construction-
-		# time copy is negligible.
 		self.signal_perm = (None if signal_perm is None
 			else torch.as_tensor(signal_perm, dtype=torch.long))
 		self.control_perm = (None if control_perm is None
@@ -332,13 +328,9 @@ class PeakNegativeSampler(torch.utils.data.Dataset):
 		rng = numpy.random.RandomState(seed)
 		n = len(self)
 
-		# Peak ordering — each peak appears exactly once. Kept as an
-		# attribute for introspection.
 		self.peak_ordering = (rng.permutation(self.n_peaks) if self.shuffle
 			else numpy.arange(self.n_peaks))
 
-		# Per-position label: True at exactly n_peaks slots, False at the
-		# remaining negative slots.
 		labels = rng.permutation(numpy.arange(n) < self.n_peaks)
 		self._labels = labels
 
@@ -397,15 +389,6 @@ class PeakNegativeSampler(torch.utils.data.Dataset):
 		Xi_ctl = (torch.from_numpy(X_ctl[src][:, j:j+self.in_window])
 			if self.peak_controls is not None else None)
 
-		# Reverse-complement: channel permutation + length flip. For the
-		# DNA sequence the channel perm is the simple ACGT -> TGCA flip
-		# (which `torch.flip` on dim 0 of a length-4 axis does
-		# correctly). For signals/controls the channel permutation
-		# depends on the group structure — see
-		# `channel_permutation_from_groups`. The permutation is
-		# precomputed once at construction so the per-call cost is just
-		# an indexed slice plus a length flip — same big-O as the legacy
-		# single-track behavior, even when many groups are stacked.
 		if self._rc_flags[idx]:
 			Xi = torch.flip(Xi, [0, 1])
 			if self.signal_perm is not None:
@@ -638,21 +621,9 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 		is its ``dataset``.
 	"""
 
-	# Normalize structured (list-of-lists / mixed) signal specs into a
-	# flat file list plus per-group sizes. When signals are already
-	# provided as a list of dictionaries we leave them alone and require
-	# the caller to pass signal_groups explicitly — there's no way to
-	# infer grouping from raw dicts.
 	def _resolve(spec, explicit_groups, label):
 		if spec is None:
 			return None, []
-		# A list of per-chromosome dicts (the in-memory shortcut some
-		# callers use to avoid bigWig IO) can't be parsed by
-		# `normalize_signal_groups`, so handle it explicitly. The
-		# isinstance check is tight on purpose — anything that isn't a
-		# dict, str, or sub-list is a user mistake (e.g. an int passed
-		# by accident) and is better surfaced here than 200 lines later
-		# inside `extract_loci`.
 		if isinstance(spec, (list, tuple)) and len(spec) > 0 \
 				and isinstance(spec[0], dict):
 			if explicit_groups is None:
@@ -691,16 +662,6 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 		max_counts=max_counts, summits=summits, exclusion_lists=exclusion_lists,
 		ignore=list('QWERYUIOPSDFHJKLZXVBNM'), return_mask=True, verbose=verbose)
 
-	# Per-modality outlier filtering. The legacy code summed across
-	# every channel and the full length to get a single per-locus
-	# total, then dropped loci above 1.2x the 99th-percentile total.
-	# That collapses biologically distinct modalities into one number
-	# — a stranded TF with peaks two orders of magnitude higher than a
-	# co-trained ATAC track would dominate the threshold and skew the
-	# filter for both. Compute one threshold per signal group and OR
-	# the per-group outlier masks: a locus that's an outlier in *any*
-	# group is dropped. For the common single-group case this reduces
-	# exactly to the legacy behavior.
 	peak_signals = X_peaks[1]
 	outlier_idxs = torch.zeros(peak_signals.shape[0], dtype=torch.bool)
 	offset = 0

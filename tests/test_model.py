@@ -8,14 +8,12 @@ from cherimoya import Cherimoya
 
 @pytest.fixture
 def small_model_kwargs():
-	# A tiny but valid configuration that runs quickly on CPU.
 	return dict(n_filters=8, n_layers=3, signal_groups=[1], n_control_tracks=0,
 		verbose=False)
 
 
 def _input_window_for(model):
 	"""Compute a valid input window length for `model`."""
-	# Output window must be > 0; trimming bytes are removed from each side.
 	return 2 * model.trimming + 64
 
 
@@ -29,7 +27,6 @@ def test_default_construction():
 	assert model.n_control_tracks == 0
 	assert model.expansion == 2
 	assert model.residual_scale == 0.15
-	# Default trimming is 46 + sum_{i<n_layers} 2**i = 46 + 511 = 557.
 	assert model.trimming == 46 + sum(2**i for i in range(9))
 
 
@@ -81,7 +78,7 @@ def test_profile_head_and_control_tracks_shape():
 	model = Cherimoya(n_filters=8, n_layers=2, signal_groups=[1, 1],
 		n_control_tracks=2, verbose=False)
 	assert model.fconv.out_channels == 2
-	assert model.fconv.in_channels == 8 + 2  # n_filters + n_control_tracks
+	assert model.fconv.in_channels == 8 + 2
 
 
 # --------- signal_groups construction --------------------------------------
@@ -99,11 +96,9 @@ def test_signal_groups_grouped_pair():
 	model = Cherimoya(n_filters=8, n_layers=2, signal_groups=[1, 2],
 		verbose=False)
 	assert model.signal_groups == [1, 2]
-	assert model.n_outputs == 3   # 1 + 2 channels total
-	assert model.n_groups == 2    # 2 groups
+	assert model.n_outputs == 3
+	assert model.n_groups == 2
 	assert model.fconv.out_channels == 3
-	# Count head is per-group; lw0 and lw1 are *both* per-group so each
-	# modality contributes equally to the Kendall-Gal loss.
 	assert model.linear.out_features == 2
 	assert model.lw0.shape == (2,)
 	assert model.lw1.shape == (2,)
@@ -115,8 +110,8 @@ def test_signal_groups_stranded_pair_shares_one_count_prediction():
 
 	model = Cherimoya(n_filters=8, n_layers=2, signal_groups=[2],
 		verbose=False)
-	assert model.n_outputs == 2   # two profile channels
-	assert model.n_groups == 1    # one group
+	assert model.n_outputs == 2
+	assert model.n_groups == 1
 	assert model.linear.out_features == 1
 	assert model.lw1.shape == (1,)
 
@@ -161,14 +156,11 @@ def test_grouped_model_forward_loss_measures_integrate():
 	with torch.no_grad():
 		y_hat_logits, y_hat_logcounts = model(X)
 
-	# Profile head emits sum(signal_groups) channels; count head emits
-	# len(signal_groups) predictions.
 	assert y_hat_logits.shape == (4, 3, out_L)
 	assert y_hat_logcounts.shape == (4, 2)
 
 	profile_loss, count_loss = _mixture_loss(
 		y, y_hat_logits, y_hat_logcounts, signal_groups=[1, 2])
-	# Per-group on both sides now: one loss term per modality.
 	assert profile_loss.shape == (2,)
 	assert count_loss.shape == (2,)
 	assert torch.isfinite(profile_loss).all()
@@ -178,7 +170,6 @@ def test_grouped_model_forward_loss_measures_integrate():
 		y_hat_logits, y, y_hat_logcounts,
 		measures=['count_pearson', 'count_mse'],
 		signal_groups=[1, 2])
-	# One Pearson correlation per group.
 	assert measures['count_pearson'].shape == (2,)
 	assert torch.isfinite(measures['count_pearson']).all()
 
@@ -195,10 +186,10 @@ def test_signal_groups_round_trips_through_save_load(tmp_path):
 
 
 @pytest.mark.parametrize("signal_groups,expected_lw0,expected_lw1", [
-	([1],       (1,), (1,)),  # single unstranded (the default)
-	([1, 1, 1], (3,), (3,)),  # three unstranded groups — one weight per group
-	([1, 2],    (2,), (2,)),  # mixed: one profile loss term per *group*
-	([2],       (1,), (1,)),  # one stranded pair: 2 profile channels share one loss
+	([1],       (1,), (1,)),
+	([1, 1, 1], (3,), (3,)),
+	([1, 2],    (2,), (2,)),
+	([2],       (1,), (1,)),
 ])
 def test_lw0_lw1_shapes(signal_groups, expected_lw0, expected_lw1):
 	"""Both `lw0` and `lw1` size with `len(signal_groups)` — every signal
@@ -210,15 +201,14 @@ def test_lw0_lw1_shapes(signal_groups, expected_lw0, expected_lw1):
 		signal_groups=signal_groups, verbose=False)
 	assert model.lw0.shape == expected_lw0
 	assert model.lw1.shape == expected_lw1
-	# Both initialize to ones; the fit loop relies on this.
 	assert torch.allclose(model.lw0, torch.ones(*expected_lw0))
 	assert torch.allclose(model.lw1, torch.ones(*expected_lw1))
 
 
 @pytest.mark.parametrize("signal_groups", [
-	[1],          # single unstranded (the default)
-	[1, 1, 1],    # all unstranded
-	[1, 2],       # mixed
+	[1],
+	[1, 1, 1],
+	[1, 2],
 ])
 def test_lw0_lw1_save_load_round_trip(tmp_path, signal_groups):
 	"""Save/load preserves lw0/lw1 shapes and values across all
@@ -226,7 +216,6 @@ def test_lw0_lw1_save_load_round_trip(tmp_path, signal_groups):
 
 	model = Cherimoya(n_filters=8, n_layers=2,
 		signal_groups=signal_groups, verbose=False)
-	# Perturb the weights so the round-trip comparison is non-trivial.
 	with torch.no_grad():
 		model.lw0.add_(torch.randn_like(model.lw0) * 0.1)
 		model.lw1.add_(torch.randn_like(model.lw1) * 0.1)
@@ -310,7 +299,6 @@ def test_save_payload_format(tmp_path, small_model_kwargs):
 	model = Cherimoya(**small_model_kwargs)
 	path = tmp_path / "model.torch"
 	model.save(str(path))
-	# Must be loadable in weights_only mode — the security-safe path.
 	payload = torch.load(str(path), weights_only=True, map_location='cpu')
 	assert isinstance(payload, dict)
 	assert set(payload.keys()) == {'config', 'state_dict'}
@@ -336,8 +324,6 @@ def test_saved_checkpoint_uses_legacy_conv_weight_keys(tmp_path,
 	assert conv_keys == ['blocks.{}.conv_weight'.format(i)
 		for i in range(model.n_layers)]
 
-	# The live parameter is the one that moved; the two spellings must
-	# not both appear, or an older install would see an unexpected key.
 	assert [n for n, _ in model.named_parameters() if 'conv_weight' in n] == [
 		'blocks.{}.conv.conv_weight'.format(i) for i in range(model.n_layers)]
 
@@ -360,7 +346,6 @@ def test_saved_checkpoint_reloads_without_mutating_the_payload(tmp_path,
 	fresh.load_state_dict(payload['state_dict'])
 	assert list(payload['state_dict'].keys()) == keys_before
 
-	# The second load is the point: it must see the same legacy keys.
 	again = Cherimoya(**small_model_kwargs)
 	again.load_state_dict(payload['state_dict'])
 	assert torch.equal(again.blocks[0].conv.conv_weight,
@@ -372,17 +357,11 @@ def test_load_to_specified_device(tmp_path, small_model_kwargs, device):
 	path = tmp_path / "model.torch"
 	model.save(str(path))
 	loaded = Cherimoya.load(str(path), device=device, compile=False)
-	# Check at least one parameter ended up on the requested device.
 	param = next(loaded.parameters())
 	assert param.device.type == device
 
 
 # --------- Inference fast-path invariants ---------------------------------
-#
-# These tests guard against silent regressions when a separate inference
-# kernel is dispatched under `torch.no_grad()`. Existing trained-model
-# checkpoints must continue to produce the same predictions, so the
-# tolerance budget here is tight on fp32.
 
 def test_model_no_grad_matches_grad_cpu(small_model_kwargs):
 	"""On CPU the model takes the same code path regardless of grad
@@ -439,8 +418,6 @@ def test_model_no_grad_matches_grad_with_controls():
 		n_control_tracks=2, verbose=False).eval()
 	L = _input_window_for(model)
 	X = torch.randn(1, 4, L)
-	# Counts head takes log(sum(X_ctl)+1); use non-negative controls so
-	# that the comparison values are finite.
 	X_ctl = torch.rand(1, 2, L)
 
 	y_profile_grad, y_counts_grad = model(X, X_ctl)
@@ -555,9 +532,6 @@ def test_cherimoya_backward_matches_cpu_autograd():
 
 	L = _input_window_for(cpu_model)
 
-	# Warmup pass on GPU: triggers autotune for every block's fwd+bwd
-	# kernels at the shapes this model uses. Each block has a different
-	# dilation so each has its own autotune entry.
 	with torch.enable_grad():
 		xw = torch.randn(1, 4, L, device='cuda', requires_grad=True)
 		yp, yc = gpu_model(xw)
@@ -573,15 +547,11 @@ def test_cherimoya_backward_matches_cpu_autograd():
 	(y_prof_cpu.sum() + y_count_cpu.sum()).backward()
 	(y_prof_gpu.sum() + y_count_gpu.sum()).backward()
 
-	# Forward outputs must agree first — otherwise grad comparison
-	# isn't meaningful.
 	assert torch.allclose(y_prof_cpu, y_prof_gpu.cpu(),
 		atol=5e-3, rtol=5e-3), "forward profile diverged"
 	assert torch.allclose(y_count_cpu, y_count_gpu.cpu(),
 		atol=5e-3, rtol=5e-3), "forward counts diverged"
 
-	# Per-parameter grad parity. Some params (lw0/lw1) aren't used in
-	# forward — grad is None on both sides; skip them.
 	cpu_params = dict(cpu_model.named_parameters())
 	for name, gpu_p in gpu_model.named_parameters():
 		cpu_p = cpu_params[name]
@@ -595,7 +565,6 @@ def test_cherimoya_backward_matches_cpu_autograd():
 		assert diff < 5e-3 or rel < 5e-3, \
 			f"{name}: max-abs-diff={diff:.3e}  max-rel={rel:.3e}"
 
-	# Input grad parity.
 	in_diff = (x_cpu.grad - x_gpu.grad.cpu()).abs().max().item()
 	assert in_diff < 5e-3, f"input grad max-abs-diff={in_diff:.3e}"
 
@@ -673,14 +642,12 @@ def test_counts_head_control_term_is_log_of_summed_controls():
 	X = torch.randn(1, 4, L)
 
 	ctl_a = torch.rand(1, 2, L)
-	ctl_b = torch.rand(1, 2, L) * 7.0     # a different total, same shape
+	ctl_b = torch.rand(1, 2, L) * 7.0
 
 	with torch.no_grad():
 		_, counts_a = model(X, ctl_a)
 		_, counts_b = model(X, ctl_b)
 
-	# Controls are summed over the trimmed window only, so the untrimmed
-	# flanks must not contribute.
 	start, end = model.trimming, L - model.trimming
 	sums = [c[:, :, start:end].float().sum() for c in (ctl_a, ctl_b)]
 	delta_term = torch.log(sums[1] + 1) - torch.log(sums[0] + 1)
@@ -707,7 +674,7 @@ def test_counts_head_ignores_controls_outside_the_trimmed_window():
 	ctl[:, :, model.trimming:L - model.trimming] = 0.5
 
 	flanked = ctl.clone()
-	flanked[:, :, :model.trimming] = 99.0      # only outside the window
+	flanked[:, :, :model.trimming] = 99.0
 
 	with torch.no_grad():
 		_, counts = model(X, ctl)
@@ -804,12 +771,6 @@ def test_random_state_survives_a_save_load_round_trip(tmp_path):
 
 
 # --------- fixed loss weights ----------------------------------------------
-#
-# `lw0` and `lw1` are Parameters of shape (n_groups,), so the Kendall
-# mechanism learns one weight per signal group. `loss_weights` replaces them
-# with constants, and the per-group depth division is what stands in for the
-# per-group adaptation they provided. These import `_group_depths` from the
-# module rather than restating the rule.
 
 def test_group_depths_sums_within_each_group():
 	"""Each group's depth is a sum over its own channels only. With
@@ -819,8 +780,8 @@ def test_group_depths_sums_within_each_group():
 	from cherimoya.cherimoya import _group_depths
 
 	y = torch.zeros(2, 3, 10)
-	y[:, 0, :] = 1.0      # group 0: 10 counts per example
-	y[:, 1, :] = 2.0      # group 1: (2 + 3) * 10 = 50 per example
+	y[:, 0, :] = 1.0
+	y[:, 1, :] = 2.0
 	y[:, 2, :] = 3.0
 
 	depths = _group_depths(y, [1, 2])
@@ -835,8 +796,8 @@ def test_group_depths_averages_over_the_batch():
 	from cherimoya.cherimoya import _group_depths
 
 	y = torch.zeros(2, 1, 4)
-	y[0] = 1.0            # 4 counts
-	y[1] = 3.0            # 12 counts
+	y[0] = 1.0
+	y[1] = 3.0
 
 	assert torch.allclose(_group_depths(y, [1]), torch.tensor([8.0]))
 
@@ -881,7 +842,7 @@ def test_group_depths_averaged_over_equal_shards_match_the_full_batch():
 
 	g = torch.Generator().manual_seed(0)
 	y = torch.randint(0, 6, (16, 3, 20), generator=g).float()
-	y[:4, 0] = 0  # one shard with no reads in the first group
+	y[:4, 0] = 0
 	groups = [1, 2]
 
 	per_shard = []
@@ -892,7 +853,6 @@ def test_group_depths_averaged_over_equal_shards_match_the_full_batch():
 	sharded = _group_depths(y.chunk(4)[0], groups, reduce=lambda d: mean)
 	assert torch.allclose(sharded, _group_depths(y, groups))
 
-	# Flooring each shard before averaging would lift the empty shard to 1.
 	floored_first = torch.stack([d.clamp(min=1.0) for d in per_shard]).mean(0)
 	assert not torch.allclose(floored_first, _group_depths(y, groups))
 
