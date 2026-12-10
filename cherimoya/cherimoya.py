@@ -454,7 +454,6 @@ class Cherimoya(torch.nn.Module):
 
 		y_profile = self.fconv(X_w_ctl)[:, :, start:end]
 
-		# counts prediction
 		X = torch.mean(X[:, :, start:end].float(), dim=2)
 		if X_ctl is not None:
 			X_ctl = torch.sum(X_ctl[:, :, start:end].float(), dim=(1, 2))

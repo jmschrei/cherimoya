@@ -164,13 +164,8 @@ Global batch size
    ``devices`` GPUs each holds ``batch_size / devices`` examples.
 
 Tn5 transposase / +4 / −4 shift
-   ATAC-seq uses the Tn5 transposase, which cuts and inserts adapters
-   at preferred positions. The cut site lies 4 bp into each end of
-   the resulting fragment. Pipelines correct for this by shifting +
-   strand alignments by +4 bp and − strand alignments by −5 bp (or
-   −4, used by Cherimoya for symmetry). The correction reflects where
-   Tn5 *cut*, which is the biologically meaningful event, rather than
-   where the read aligns.
+   The ATAC-seq read shift: +4 bp on + strand reads and −4 bp on −
+   strand reads (``-ps 4 -ns -4``).
 
 figwig (``figwig bam2bw``)
    The streaming BAM/SAM/fragment-file → bigWig converter used by the

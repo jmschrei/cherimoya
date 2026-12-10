@@ -55,8 +55,6 @@ def run(args):
 		compile=compiled,
 		compile_mode=parameters["compile_mode"])
 
-	# DeepLIFT attributes one output, so a count head with several groups
-	# has to be narrowed to one of them first.
 	group = parameters["group"]
 	if (algorithm == "deep_lift_shap" and parameters["output"] == "logcounts"
 			and group is None and len(model.signal_groups) > 1):

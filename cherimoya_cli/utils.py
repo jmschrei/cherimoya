@@ -50,7 +50,6 @@ def merge_parameters(parameters, default_parameters):
 		with open(parameters, "r") as infile:
 			parameters = json.load(infile)
 
-	# Keys whose default is None and which may simply be left out.
 	unset_parameters = ("controls", "warning_threshold", "early_stopping",
 		"exclusion_lists", "loss_weights", "model", "motifs", "progress_bar")
 	for parameter, value in default_parameters.items():

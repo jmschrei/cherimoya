@@ -32,8 +32,6 @@ LOCUS_START = 10000
 LOCUS_END = 11000
 LOCUS_MID = (LOCUS_START + LOCUS_END) // 2
 
-# Extraction window and attributed slice width. The pair is varied so a
-# hard-coded offset in either command cannot satisfy all of them.
 WINDOWS = [(2114, 400), (2114, 600), (4096, 400), (1000, 1000)]
 
 
@@ -52,17 +50,12 @@ def _run_attribute(tmp_path, in_window, attr_window):
 	captured = {}
 
 	def fake_extract(**kwargs):
-		# A random one-hot, so no two sub-slices of it are equal and the
-		# offset `attribute` sliced at can be recovered from what it
-		# saved rather than recomputed the way the command computes it.
 		w = kwargs["in_window"]
 		rng = numpy.random.RandomState(0)
 		X = torch.zeros(1, 4, w)
 		X[0, rng.randint(0, 4, w), numpy.arange(w)] = 1.0
 
 		captured["X"] = X
-		# `extract_loci` centres the window on the locus midpoint, which
-		# makes this the genomic coordinate of column 0.
 		captured["window_start"] = LOCUS_MID - w // 2
 		return X, torch.ones(1, dtype=bool)
 
@@ -71,7 +64,6 @@ def _run_attribute(tmp_path, in_window, attr_window):
 		return torch.ones(X.shape[0], 4, width)
 
 	def fake_dls(model, X, **kwargs):
-		# DeepLIFT attributes the whole window; `attribute` slices it.
 		return torch.ones(X.shape)
 
 	cfg = dict(default_attribute_parameters)
@@ -160,7 +152,6 @@ def loci_bed(tmp_path):
 	return tmp_path / "loci.bed"
 
 
-##
 
 
 @pytest.mark.parametrize("in_window,attr_window", WINDOWS)

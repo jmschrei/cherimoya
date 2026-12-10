@@ -4,6 +4,13 @@ Changelog
 Unreleased
 ----------
 
+Documentation
+~~~~~~~~~~~~~
+
+* The DNase-seq recipe and the bundled skill now recommend
+  ``-ps 0 -ns 1``, replacing ``+1 / 0``, which had the strands swapped.
+  The CLI tutorial's ATAC command no longer passes ``-f`` with ``-pe``.
+
 Attribution
 ~~~~~~~~~~~
 
@@ -34,6 +41,17 @@ Attribution
   :class:`cherimoya.NegativeEntropyWrapper`, on either path. Its
   log-softmax takes the DeepLIFT rule tangermeme 1.7.0 added for
   ``torch.nn.LogSoftmax``, so the ``tangermeme`` requirement is now 1.7.0. Thanks @adamyhe!
+
+Command line
+~~~~~~~~~~~~
+
+* ``cherimoya detect-shift`` measures the read shift a BAM or fragment
+  file already carries and prints it as JSON: the symmetry axes of the
+  base profile around plus-strand starts and minus-strand ends, and the
+  strand offset, whose negative is ``pos_shift + neg_shift``. ``--assay
+  atac`` names the shift ``none``, ``+4/-4`` or ``+4/-5``; ``--assay
+  dnase`` names it ``none`` or ``0/+1``. ``pysam`` is now a direct
+  dependency.
 
 
 v0.3.1

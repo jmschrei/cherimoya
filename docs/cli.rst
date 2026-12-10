@@ -13,7 +13,8 @@ For a walkthrough of how the pieces fit together see
 Common conventions
 ------------------
 
-* Every subcommand except ``pipeline-json`` and ``negatives`` is
+* Every subcommand except ``pipeline-json``, ``negatives`` and
+  ``detect-shift`` is
   driven by a JSON file passed with ``-p``. Keys missing from the JSON
   fall back to the corresponding default in
   ``cherimoya_cli.defaults``, **except** for keys whose default is
@@ -195,8 +196,15 @@ JSON schema (top-level keys, with defaults from
        ``list[str]`` (multi-channel group, e.g. a stranded
        ``(+, -)`` pair). Example: ``["atac.bw",
        ["ctcf.+.bw", "ctcf.-.bw"]]`` declares one unstranded ATAC group
-       and one stranded CTCF group. See the note in
-       ``cherimoya_cli/defaults.py`` for full semantics.
+       and one stranded CTCF group. The grouping decides how
+       reverse-complement augmentation permutes channels (an unstranded
+       group stays in place, a stranded pair swaps ``+`` and ``-``) and
+       how many predictions the count head emits (one per group).
+       ``["atac.bw"]`` is one group with one count prediction;
+       ``[["ctcf.+.bw", "ctcf.-.bw"]]`` is one group with one count
+       prediction shared across both strands. A stranded pair has to be
+       nested: ``["plus.bw", "minus.bw"]`` is two independent unstranded
+       groups. See :doc:`multi_task`.
    * - ``controls``
      - ``null``
      - Optional list of control files. Same grouping rule as ``signals``.
@@ -996,6 +1004,69 @@ direct CLI arguments (no JSON):
    * - ``-v, --verbose``
      - flag
      - Print per-step progress.
+
+
+cherimoya detect-shift
+----------------------
+
+Measure the read shift a BAM or fragment file already carries, from the
+base composition around plus-strand read starts and minus-strand read ends
+on one chromosome, and print the result as JSON on standard output. All
+flags are direct CLI arguments (no JSON):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 14 64
+
+   * - Flag
+     - Type
+     - Description
+   * - ``-i, --input``
+     - path (required)
+     - A coordinate-sorted BAM, or a fragment file (TSV or BED,
+       optionally gzipped). SAM and CRAM are not read.
+   * - ``-s, --sequences``
+     - path (required)
+     - Indexed reference FASTA.
+   * - ``-a, --assay``
+     - ``atac`` or ``dnase``
+     - Which measurement gives the verdict. Default ``atac``.
+   * - ``-c, --chrom``
+     - str
+     - Chromosome to measure. Default is the first with at least 1,000
+       reads.
+   * - ``-r, --max_reads``
+     - int
+     - Most reads (BAM) or fragments to read from the chromosome.
+       Default 2000000.
+   * - ``-w, --window``
+     - int
+     - Bases on each side of an anchor to profile. Default 20.
+
+Two measurements are always in the output.
+
+* ``start_axis`` and ``end_axis`` are the offsets of the
+  reverse-complement symmetry axis of the base profile, from a plus-strand
+  read's start and from a minus-strand read's last covered base, with a
+  margin for each (the next best score over the best). Unshifted ATAC-seq
+  reads give (+4, -4), reads shifted +4/-5 give (0, +1) and reads shifted
+  +4/-4 give (0, 0). They need a bias that is symmetric about its centre.
+* ``strand_offset`` is the offset at which the profile around plus-strand
+  starts matches the reverse complement of the profile around minus-strand
+  ends, with a margin. ``net_shift`` is its negative, which is
+  ``pos_shift + neg_shift`` of ``figwig bam2bw`` for a file whose raw reads
+  have offset 0. It does not say which strand moved.
+
+``verdict`` is ``none``, ``+4/-4`` or ``+4/-5`` for ``--assay atac``
+(from the axes, each margin at least 1.5), and ``none`` (offset 0) or
+``0/+1`` (offset -1) for ``--assay dnase`` (from the strand offset, margin
+at least 5). Anything else is ``inconclusive``. The JSON also carries the
+scores, the minimum start on the chromosome, the mode of the fragment
+length (null for single-end reads) and an ``evidence`` string.
+
+The exit code is 0 on a verdict, 1 on ``inconclusive`` and 2 when no
+measurement can be made (fewer than 1,000 starts or ends, a chromosome
+missing from the FASTA, or SAM or CRAM input).
 
 
 cherimoya install-skill

@@ -8,8 +8,8 @@ from importlib.metadata import version, PackageNotFoundError
 desc = """A command-line tool for the training and usage of Cherimoya models."""
 
 _help = """Must be one of 'pipeline-json', 'pipeline', 'negatives',
-    'fit', 'evaluate', 'attribute', 'seqlets', 'marginalize', or
-    'install-skill'."""
+    'detect-shift', 'fit', 'evaluate', 'attribute', 'seqlets', 'marginalize',
+    or 'install-skill'."""
 
 try:
 	__version__ = version("cherimoya")
@@ -69,6 +69,39 @@ def _setup_parsers() -> argparse.ArgumentParser:
 		help="Non-overlapping stride to use for loci.",
 	)
 	negatives_parser.add_argument("-v", "--verbose", default=False, action="store_true")
+
+	# Detect shift
+	from .defaults import default_detect_shift_parameters as _shift
+
+	detect_shift_parser = subparsers.add_parser(
+		"detect-shift",
+		help="Measure the read shift a BAM or fragment file carries.",
+	)
+	detect_shift_parser.add_argument(
+		"-i", "--input", required=True,
+		help="A coordinate-sorted BAM, or a fragment file (TSV or BED, "
+		"optionally gzipped).",
+	)
+	detect_shift_parser.add_argument(
+		"-s", "--sequences", required=True,
+		help="The FASTA file of sequences. Must be indexed.",
+	)
+	detect_shift_parser.add_argument(
+		"-a", "--assay", choices=["atac", "dnase"], default=_shift["assay"],
+		help="Which measurement gives the verdict.",
+	)
+	detect_shift_parser.add_argument(
+		"-c", "--chrom", default=_shift["chrom"],
+		help="Chromosome to measure. Default is the first with enough reads.",
+	)
+	detect_shift_parser.add_argument(
+		"-r", "--max_reads", type=int, default=_shift["max_reads"],
+		help="Most reads (BAM) or fragments to read from the chromosome.",
+	)
+	detect_shift_parser.add_argument(
+		"-w", "--window", type=int, default=_shift["window"],
+		help="Bases on each side of an anchor to profile.",
+	)
 
 	# Pipeline JSON
 	pipeline_json_parser = subparsers.add_parser(
@@ -273,6 +306,7 @@ def main():
 
 	COMMANDS = {
 		"negatives": "negatives",
+		"detect-shift": "detect_shift",
 		"pipeline-json": "pipeline_json",
 		"fit": "fit",
 		"evaluate": "evaluate",

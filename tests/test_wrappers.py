@@ -16,17 +16,11 @@ from cherimoya.wrappers import ExpectedCountsWrapper
 
 def _input_window_for(model):
 	"""Compute a valid input window length for `model`."""
-	# Output window must be > 0; trimming bytes are removed from each side.
 	return 2 * model.trimming + 64
 
 
 @pytest.fixture
 def grouped_model():
-	# One unstranded track plus one stranded (+, -) pair: the profile head
-	# emits sum([1, 2]) = 3 channels while the count head emits len([1, 2]) = 2
-	# predictions. This is the config that exercises the channel-vs-group
-	# bookkeeping in ExpectedCountsWrapper. Seed first so the random weight
-	# init is fixed and the regression values below are reproducible.
 	torch.manual_seed(0)
 	return Cherimoya(n_filters=8, n_layers=2, signal_groups=[1, 2],
 		verbose=False, compile=False).eval()
@@ -257,8 +251,6 @@ def test_logcount_wrapper_passes_control(control_model):
 	L = _input_window_for(control_model)
 	torch.manual_seed(0)
 	X = torch.randn(3, 4, L)
-	# Control tracks are read counts; the count head takes log(sum + 1), so
-	# they must be non-negative.
 	X_ctl = torch.rand(3, 1, L)
 
 	with torch.no_grad():
@@ -308,7 +300,6 @@ def test_expected_counts_group_sum_equals_counts(grouped_model):
 		y_hat = ExpectedCountsWrapper(grouped_model)(X)
 
 	expected_total = torch.expm1(y_logcounts)
-	# Group 0 is the unstranded channel; group 1 is the stranded pair.
 	group0 = y_hat[:, 0:1].sum(dim=(1, 2))
 	group1 = y_hat[:, 1:3].sum(dim=(1, 2))
 
@@ -330,7 +321,6 @@ def test_expected_counts_softmax_is_joint_over_group(grouped_model):
 
 	counts = torch.expm1(y_logcounts)
 	probs1 = y_hat[:, 1:3] / counts[:, 1, None, None]
-	# Joint over the pair: total mass is one. Per-channel it would be two.
 	assert_array_almost_equal(probs1.sum(dim=(1, 2)).numpy(),
 		torch.ones(3).numpy(), 4)
 
@@ -363,9 +353,6 @@ def test_expected_counts_regression(grouped_model):
 	with torch.no_grad():
 		y_hat = ExpectedCountsWrapper(grouped_model)(X)
 
-	# First three positions of each channel for the first example. The
-	# values are ~1e-5, so the tolerance is relative, to the precision of
-	# the literals.
 	numpy.testing.assert_allclose(y_hat[0, :, :3].numpy(), [
 		[-0.00000807, -0.00000754, -0.00000711],
 		[0.00001016, 0.00001177, 0.00001103],
@@ -410,8 +397,6 @@ def test_expected_counts_requires_signal_groups_attribute(grouped_model):
 	L = _input_window_for(grouped_model)
 	X = torch.randn(2, 4, L)
 
-	# Wrapping the LogCountWrapper (which has no signal_groups and returns
-	# only counts) is a misuse and should surface clearly.
 	wrapped = ExpectedCountsWrapper(LogCountWrapper(grouped_model))
 
 	with pytest.raises(AttributeError):
@@ -428,15 +413,6 @@ def test_expected_counts_missing_control_raises(control_model):
 		ExpectedCountsWrapper(control_model)(X)
 
 
-##
-# Composition with ControlWrapper.
-#
-# `ControlWrapper`'s docstring calls it "the inner wrapper that
-# ProfileWrapper, LogCountWrapper, or ExpectedCountsWrapper are layered
-# on top of", and the attribute CLI builds exactly that stack. A wrapper
-# that reads configuration off the model therefore has to look through
-# it.
-##
 
 
 @pytest.fixture
@@ -495,13 +471,6 @@ def test_expected_counts_group_structure_through_control_wrapper(
 		offset += g
 
 
-##
-# Selecting one signal group.
-#
-# For a multi-group model `ProfileWrapper` otherwise softmaxes every group
-# together and `LogCountWrapper` returns every group, so `group=` is the
-# only way to attribute one modality.
-##
 
 
 def _reference_group_profile(logits):

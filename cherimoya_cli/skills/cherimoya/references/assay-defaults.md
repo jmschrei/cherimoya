@@ -51,24 +51,24 @@ confirm (see the flag/filetype check in `references/input-files.md`).
 
 ## Starting points by assay (confirm before applying)
 
-### ATAC-seq (unstranded, +4 / −4 Tn5 shift)
-Unstranded, Tn5 insertion conventionally corrected with a **+4 / −4** shift. The
-rest depends on reads vs. fragments:
+### ATAC-seq (unstranded, +4 / −4 shift)
 
 - **Paired-end read BAM** (`atac.bam`): `-u -ps 4 -ns -4 -pe`
 - **Fragment file** (`atac.fragments.tsv.gz`): `-u -ps 4 -ns -4 -f`
   (`-f`, not `-pe` — see the table.)
-- **Ask whether the data is already shifted.** Many pipelines (10x/CellRanger/
-  ArchR-derived fragments) pre-apply the Tn5 shift; applying it twice is wrong.
-  If already shifted, drop `-ps`/`-ns` (keep `-u` and the reads/fragments flag) —
-  or, if the upstream shift used the older +4/−5 convention, set the shifts to
-  the relative offset rather than zero.
+- **Ask whether the data is already shifted, or measure it.** Many pipelines
+  (10x/CellRanger/ArchR-derived fragments) pre-apply the Tn5 shift; applying it
+  twice is wrong. `cherimoya detect-shift -i FILE -s GENOME.fa` reports the
+  verdict: `none` → `-ps 4 -ns -4`; `+4/-4` → drop `-ps`/`-ns` (keep `-u` and
+  the reads/fragments flag); `+4/-5` → `-ps 0 -ns 1`; `inconclusive` → ask.
 
-### DNase-seq (unstranded, usually single-end, no shift)
-Typically a single-end read BAM modeled as one unstranded track: `-u`
+### DNase-seq (unstranded, single-end, 0 / +1 shift)
+Typically a single-end read BAM modeled as one unstranded track:
+`-u -ps 0 -ns 1`: 0 bp on + strand reads and +1 bp on − strand reads.
 - No `-pe` (single-end), no `-f` (aligned reads, not fragments).
-- No shift by default; some protocols apply a small `+1 / 0` cut-site shift
-  (`-ps 1 -ns 0`) for footprint work — confirm.
+- Already-shifted input: drop `-ps`/`-ns`. `cherimoya detect-shift -i FILE -s
+  GENOME.fa -a dnase` reports `none` → `-ps 0 -ns 1`; `0/+1` → drop
+  `-ps`/`-ns`; `inconclusive` → ask.
 - For a paired-end DNase read BAM, add `-pe`; for a stranded variant, omit `-u`.
 
 ### ChIP-seq (TF or histone)
@@ -98,7 +98,7 @@ Typically a single-end read BAM modeled as one unstranded track: `-u`
 
 If the user can't say whether the data is shifted, stranded, or paired-end,
 **ask one question** rather than pick a default — an unnecessary read shift or
-wrong strandedness degrades the model with no error message. A safe fallback for
+wrong strandedness raises no error. A safe fallback for
 a totally-unknown coverage track is unstranded, unshifted (`-u`), which at least
 won't double-apply a correction.
 
