@@ -42,6 +42,23 @@ Attribution
   log-softmax takes the DeepLIFT rule tangermeme 1.7.0 added for
   ``torch.nn.LogSoftmax``, so the ``tangermeme`` requirement is now 1.7.0. Thanks @adamyhe!
 
+Training
+~~~~~~~~
+
+* :func:`cherimoya.training.fit` and ``cherimoya fit`` take ``resume``
+  (``fit_parameters.resume`` in a ``pipeline`` JSON; default false),
+  which rewrites ``{name}.resume.ckpt`` after every epoch and removes it
+  when the run finishes. The file holds the live weights, the EMA
+  weights, the optimizer and learning-rate schedule state, the counters,
+  the best validation score and the logs, and when it exists ``fit``
+  continues from it, so a run on a node that died is continued by running
+  the same command again. A crash used to restart the run from epoch 0,
+  because the files on disk hold only the EMA weights, and a run cannot
+  continue from those: the optimizer's momentum, the learning-rate
+  schedules and the progress of the EMA average are not in them (#53). The
+  default writes the same files as before, and ``Cherimoya.load`` does not
+  read the resume file.
+
 Command line
 ~~~~~~~~~~~~
 

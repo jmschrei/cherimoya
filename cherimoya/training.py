@@ -56,6 +56,8 @@ _LOG_COLUMNS = ["Epoch", "Iteration", "Training Time", "Validation Time",
 	"Validation Count MSE (Peaks+Negatives)", "Validation AUROC",
 	"Validation AUPRC", "Saved?"]
 
+_RESUME_SUFFIX = ".resume.ckpt"
+
 _INPUT_DTYPE = {
 	'bf16-mixed': torch.bfloat16,
 	'16-mixed': torch.float16,
@@ -170,11 +172,36 @@ class _CherimoyaCheckpointIO(TorchCheckpointIO):
 	`CherimoyaModule.on_save_checkpoint` puts the config and the EMA state
 	dict under the `cherimoya` key; only that is written, so the file
 	loads with `Cherimoya.load` and nothing else in Lightning's checkpoint
-	reaches disk.
+	reaches disk. The one exception is the resume file, which is Lightning's
+	whole checkpoint without that key, written to a temporary file and
+	renamed so that a crash while writing leaves the previous one intact.
 	"""
 
 	def save_checkpoint(self, checkpoint, path, storage_options=None):
-		torch.save(checkpoint['cherimoya'], path)
+		if os.fspath(path).endswith(_RESUME_SUFFIX):
+			checkpoint = {key: value for key, value in checkpoint.items()
+				if key != 'cherimoya'}
+			torch.save(checkpoint, "{}.tmp".format(path))
+			os.replace("{}.tmp".format(path), path)
+		else:
+			torch.save(checkpoint['cherimoya'], path)
+
+
+class _ResumeCheckpoint(ModelCheckpoint):
+	"""Write the resume file at the end of every epoch but the last.
+
+	Lightning does not enter the fit loop, and so never calls `on_train_end`,
+	when it is resumed at an epoch that was the last one, so a run that died
+	while writing its final checkpoint would be resumed into a run that
+	finishes without one. A file written after an epoch that ends the run, by
+	`max_epochs` or by early stopping, is left unwritten: the run resumes
+	from the epoch before and repeats this one.
+	"""
+
+	def on_train_epoch_end(self, trainer, pl_module):
+		if (not trainer.should_stop
+				and trainer.current_epoch + 1 < trainer.max_epochs):
+			super().on_train_epoch_end(trainer, pl_module)
 
 
 class CherimoyaModule(lightning.LightningModule):
@@ -192,7 +219,8 @@ class CherimoyaModule(lightning.LightningModule):
 	computed over the whole set, exactly as on one device.
 
 	Saved checkpoints hold the EMA shadow in the :meth:`Cherimoya.save`
-	format.
+	format. A run can also write a resume file, which holds what it takes
+	to continue training from the end of an epoch (see :func:`fit`).
 
 	Parameters
 	----------
@@ -309,10 +337,16 @@ class CherimoyaModule(lightning.LightningModule):
 		self._best_valid = float("-inf")
 		self._valid_outputs = []
 		self._valid_row = None
+		self._resumed = None
 
 	def train_dataloader(self):
 		sampler = ShardedEpochSampler(len(self.training_data), self.batch_size,
 			rank=self.global_rank, world_size=self.trainer.world_size)
+
+		# Lightning builds the loader's iterator, and so starts a worker
+		# prefetching, before it sets the epoch, so a resumed run would
+		# draw its first epoch as epoch 0 unless it starts at the right one.
+		sampler.set_epoch(self.trainer.fit_loop.epoch_progress.current.processed)
 
 		return torch.utils.data.DataLoader(self.training_data, sampler=sampler,
 			batch_size=sampler.local_batch_size, num_workers=self.num_workers,
@@ -399,6 +433,18 @@ class CherimoyaModule(lightning.LightningModule):
 			+ ["AUPRC_g{}".format(i) for i in groups], verbose=False)
 		self._log.start()
 		self._detailed_log.start()
+
+		if self._resumed is not None:
+			self.ema.shadow = {name: value.to(self.device) for name, value
+				in self._resumed['ema'].items()}
+			self._iteration = self._resumed['iteration']
+			self._best_valid = self._resumed['best_valid']
+			self._lw_frozen = self._resumed['lw_frozen']
+			self._lw0_grad = self._resumed['lw0_grad']
+			self._log.data = self._resumed['log']
+			self._detailed_log.data = self._resumed['detailed_log']
+			if self._resumed['base_seed'] is not None:
+				self.training_data._base_seed = self._resumed['base_seed']
 
 		if self.verbose:
 			self.print("\t".join(_LOG_COLUMNS))
@@ -655,6 +701,53 @@ class CherimoyaModule(lightning.LightningModule):
 		if swap:
 			self.ema.restore(self.model)
 
+		checkpoint['cherimoya_resume'] = dict(settings=self._resume_settings(),
+			ema=self.ema.shadow, iteration=self._iteration,
+			best_valid=float(self._best_valid), lw_frozen=self._lw_frozen,
+			lw0_grad=self._lw0_grad, log=_plain(self._log.data),
+			detailed_log=_plain(self._detailed_log.data),
+			base_seed=getattr(self.training_data, "_base_seed", None))
+
+	def on_load_checkpoint(self, checkpoint):
+		state = checkpoint['cherimoya_resume']
+		current = self._resume_settings()
+		changed = ["{}: {!r} in the resume file, {!r} now".format(key,
+			state['settings'][key], value) for key, value in current.items()
+			if state['settings'][key] != value]
+
+		if changed:
+			raise ValueError("The resume file was written by a run with "
+				"different settings, which Lightning would silently "
+				"overwrite with the saved optimizer and schedule state:\n"
+				"{}".format("\n".join(changed)))
+
+		self._resumed = state
+
+	def _resume_settings(self):
+		"""What a resumed run must share with the run that wrote the file."""
+
+		config = self.model._init_kwargs()
+		del config['name']
+
+		return dict(config=config, n_training=len(self.training_data),
+			n_validation=len(self.X_valid), batch_size=self.batch_size,
+			n_warmup_steps=self.n_warmup_steps,
+			n_decay_steps=self.n_decay_steps, muon_lr=self.muon_lr,
+			muon_wd=self.muon_wd, adam_lr=self.adam_lr, adam_wd=self.adam_wd,
+			lw_lr=self.lw_lr, lw_wd=self.lw_wd, lw_momentum=self.lw_momentum,
+			loss_weights=None if self.loss_weights is None
+				else list(self.loss_weights),
+			ema_decay=self.ema_decay, precision=str(self.trainer.precision),
+			max_epochs=self.trainer.max_epochs)
+
+
+def _plain(log):
+	"""A log's columns with numpy scalars as Python numbers, which
+	`torch.load` accepts under its default of loading weights only."""
+
+	return {name: [value.item() if hasattr(value, "item") else value
+		for value in column] for name, column in log.items()}
+
 
 def _show_progress_bar(progress_bar):
 	"""Whether to draw the progress bar: as asked, or, when `progress_bar` is
@@ -669,7 +762,7 @@ def _show_progress_bar(progress_bar):
 
 def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 	max_epochs=50, early_stopping=None, dtype='float32', accelerator='auto',
-	devices=1, verbose=False, progress_bar=None, **kwargs):
+	devices=1, verbose=False, progress_bar=None, resume=False, **kwargs):
 	"""Train a Cherimoya model and write its checkpoints and metrics.
 
 	Four files are written next to ``model.name``: ``{name}.torch``, the
@@ -681,6 +774,11 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 	group. The validation measures that use negatives are NaN unless
 	``labels_valid`` (see :class:`CherimoyaModule`) marks some examples as
 	negatives.
+
+	With ``resume=True`` a fifth file, ``{name}.resume.ckpt``, is rewritten
+	at the end of every epoch and removed when the run finishes. It is not
+	a model file and ``Cherimoya.load`` does not read it. If it exists when
+	``fit`` is called, training continues from the epoch it was written at.
 
 	Parameters
 	----------
@@ -732,6 +830,18 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		share one terminal overwrite each other's bars; pass False for them.
 		Default is None.
 
+	resume: bool, optional
+		Whether to write ``{name}.resume.ckpt`` after every epoch and to
+		continue from it when it exists. It holds the live weights, the EMA
+		shadow, the optimizer and schedule state, the epoch and step
+		counters, the best validation score, the early-stopping count, the
+		Kendall weights' freeze, the logs and the sampler's seed. A run
+		that dies is continued by calling `fit` again with the same
+		arguments. Settings that shape the training must match the run
+		that wrote the file, or a ``ValueError`` names the ones that
+		differ. An epoch in progress when the run died is repeated from its
+		start. Default is False, which writes only the files above.
+
 	**kwargs
 		Passed to :class:`CherimoyaModule`.
 
@@ -770,6 +880,14 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 	checkpoint.FILE_EXTENSION = ".torch"
 
 	callbacks = [checkpoint]
+
+	resume_file = "{}{}".format(name, _RESUME_SUFFIX)
+	if resume:
+		callbacks.append(_ResumeCheckpoint(dirpath=directory,
+			filename="{}.resume".format(os.path.basename(name)),
+			save_top_k=1, every_n_epochs=1, save_on_train_epoch_end=True,
+			enable_version_counter=False))
+
 	if early_stopping is not None:
 		callbacks.append(EarlyStopping(monitor='valid_count_pearson',
 			mode='max', patience=early_stopping,
@@ -797,9 +915,13 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 				use_distributed_sampler=False,
 				enable_progress_bar=verbose and _show_progress_bar(progress_bar),
 				enable_model_summary=False, default_root_dir=directory)
-			trainer.fit(module)
+			trainer.fit(module, ckpt_path=resume_file if resume
+				and os.path.exists(resume_file) else None)
 	finally:
 		for logger, level in zip(loggers, levels):
 			logger.setLevel(level)
+
+	if resume and trainer.is_global_zero:
+		os.remove(resume_file)
 
 	return trainer

@@ -166,6 +166,36 @@ def test_fit_json_without_progress_bar_merges_to_none(tmp_path):
 		'progress_bar'] is None
 
 
+@pytest.mark.parametrize("value", [False, True])
+def test_fit_forwards_resume(fit_json, value):
+	cfg = json.loads(open(fit_json).read())
+	cfg['resume'] = value
+	open(fit_json, 'w').write(json.dumps(cfg))
+
+	assert _run_capturing_training_fit(fit_json)['resume'] is value
+
+
+def test_resume_is_off_by_default(tmp_path):
+	"""A fit JSON that leaves `resume` out, and a pipeline's fit block, run
+	as they always have, writing no resume file."""
+
+	from cherimoya_cli.defaults import default_fit_parameters
+	from cherimoya_cli.defaults import default_pipeline_parameters
+	from cherimoya_cli.utils import merge_parameters
+
+	assert default_fit_parameters['resume'] is False
+	assert default_pipeline_parameters['fit_parameters']['resume'] is False
+
+	cfg = dict(default_fit_parameters)
+	cfg.update(sequences='fake.fa', loci='fake.bed', negatives='fake.bed',
+		signals=['fake.bw'])
+	del cfg['resume']
+	path = tmp_path / "fit.json"
+	path.write_text(json.dumps(cfg))
+
+	assert merge_parameters(str(path), default_fit_parameters)['resume'] is False
+
+
 def test_fit_schedules_count_the_partial_batch(fit_json):
 	"""8 examples in batches of 16 is one step per epoch for the schedule,
 	as a DataLoader counts it, with the default 2 warmup epochs and the

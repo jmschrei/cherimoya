@@ -83,6 +83,12 @@ Common novice edits — always explain the change you make:
   with the latest validation Pearsons to the bar's right. Several runs sharing
   one terminal overwrite each other's bars: set `fit_parameters.progress_bar`
   to `false` for them. Redirected to a file, the bar is off by default.
+- **A node that might die mid-training?** Set `fit_parameters.resume` to
+  `true` before the run starts; a run started without it cannot be continued.
+  `fit` then rewrites `{name}.resume.ckpt` after every epoch, and rerunning the
+  same JSON continues from it. Learning rates, schedule lengths, `batch_size`,
+  `max_epochs` and the model must not change in between, or `fit` stops and
+  names what differs. The file is removed when the run finishes.
 - **Small dataset?** See dataset-size guidance in
   `references/troubleshooting.md`.
 - **Want replicates?** `random_state` defaults to `0`, so rerunning the same
