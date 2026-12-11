@@ -958,6 +958,24 @@ def test_a_resumed_fit_is_the_uninterrupted_fit(tmp_path, monkeypatch,
 	assert resumed.lightning_module._iteration == 4 * (whole.current_epoch)
 
 
+def test_a_resumed_fit_with_a_loader_worker_is_the_uninterrupted_fit(tmp_path,
+	monkeypatch):
+	"""Lightning starts a worker prefetching before it sets the sampler's
+	epoch, so a resumed run with `num_workers=1`, the default, must start
+	its sampler at the epoch it resumes at rather than at epoch 0."""
+
+	(tmp_path / "whole").mkdir()
+	(tmp_path / "died").mkdir()
+
+	whole = _resumable_fit(tmp_path / "whole", num_workers=1)
+
+	with _dies(monkeypatch, "on_train_epoch_start", epoch=2):
+		_resumable_fit(tmp_path / "died", num_workers=1)
+
+	resumed = _resumable_fit(tmp_path / "died", num_workers=1)
+	_assert_same_run(whole, resumed)
+
+
 @pytest.mark.parametrize("kwargs", [dict(),
 	dict(counts=0, early_stopping=1, max_epochs=6)])
 def test_a_fit_that_died_writing_its_final_checkpoint_still_finishes(tmp_path,

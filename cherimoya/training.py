@@ -343,6 +343,11 @@ class CherimoyaModule(lightning.LightningModule):
 		sampler = ShardedEpochSampler(len(self.training_data), self.batch_size,
 			rank=self.global_rank, world_size=self.trainer.world_size)
 
+		# Lightning builds the loader's iterator, and so starts a worker
+		# prefetching, before it sets the epoch, so a resumed run would
+		# draw its first epoch as epoch 0 unless it starts at the right one.
+		sampler.set_epoch(self.trainer.fit_loop.epoch_progress.current.processed)
+
 		return torch.utils.data.DataLoader(self.training_data, sampler=sampler,
 			batch_size=sampler.local_batch_size, num_workers=self.num_workers,
 			pin_memory=self.device.type != "cpu",
