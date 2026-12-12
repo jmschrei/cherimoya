@@ -757,6 +757,15 @@ are formed.
 Resuming a fit
 ~~~~~~~~~~~~~~
 
+To make a run restartable, set ``"resume": true`` in the ``fit`` JSON
+before it starts (``fit_parameters.resume`` for ``pipeline``). After a
+crash, run the same command again:
+
+.. code-block:: bash
+
+	cherimoya fit -p fit.json     # the node dies partway through training
+	cherimoya fit -p fit.json     # continues from the last finished epoch
+
 With ``resume`` set to ``true``, ``fit`` rewrites ``{name}.resume.ckpt``
 at the end of every epoch and removes it when the run finishes. The file
 holds the live weights, the EMA weights, the optimizer and
@@ -771,7 +780,9 @@ because no file is written after the epoch that ends a run. The
 learning rates, schedule lengths, batch size, ``max_epochs``, precision,
 model architecture and data sizes must be those of the run that wrote
 the file. The file is not a model: ``Cherimoya.load`` does not read it,
-and with ``resume`` left ``false`` no such file is written.
+and with ``resume`` left ``false`` no such file is written. A run
+started without ``resume`` cannot be continued. To start over instead of
+continuing, delete ``{name}.resume.ckpt``.
 
 A resumed run finishes with the weights of one that did not die when
 both run on a CPU with one or two devices. On a GPU, which does not
