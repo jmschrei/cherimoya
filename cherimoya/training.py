@@ -26,6 +26,7 @@ import lightning
 from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.plugins.io import TorchCheckpointIO
+from lightning.pytorch.strategies import DDPStrategy
 from sklearn.metrics import average_precision_score
 from sklearn.metrics import roc_auc_score
 
@@ -760,6 +761,26 @@ def _show_progress_bar(progress_bar):
 	return sys.stdout.isatty() or 'ipykernel' in sys.modules
 
 
+def _strategy(devices, resume):
+	"""The Lightning strategy for `devices` devices.
+
+	DDP regroups its gradient buckets once, after the first synchronised
+	step. With more than two devices the averaged gradients depend on the
+	grouping, so a resumed run, whose fresh DDP has not regrouped yet,
+	would take its first step on different gradients than the run it
+	continues. `find_unused_parameters` stops the regrouping, so every
+	step uses the first grouping, at the cost of a pass over the autograd
+	graph each step. Two devices sum the same pair either way, so they
+	keep the default.
+	"""
+
+	if devices == 1:
+		return 'auto'
+	if resume and devices > 2:
+		return DDPStrategy(find_unused_parameters=True)
+	return 'ddp'
+
+
 def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 	max_epochs=50, early_stopping=None, dtype='float32', accelerator='auto',
 	devices=1, verbose=False, progress_bar=None, resume=False, **kwargs):
@@ -914,7 +935,7 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 				warnings.filterwarnings("ignore", message=message)
 
 			trainer = lightning.Trainer(accelerator=accelerator,
-				devices=devices, strategy='ddp' if devices != 1 else 'auto',
+				devices=devices, strategy=_strategy(devices, resume),
 				precision=_PRECISION[dtype], max_epochs=max_epochs,
 				logger=False, callbacks=callbacks,
 				plugins=[_CherimoyaCheckpointIO()], benchmark=True,

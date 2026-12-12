@@ -21,7 +21,7 @@ from cherimoya.cherimoya import _group_depths
 from cherimoya.io import PeakNegativeSampler, channel_permutation_from_groups
 from cherimoya.losses import _mixture_loss
 from cherimoya.performance import calculate_performance_measures
-from cherimoya.training import fit, _split_parameters, _shard_bounds
+from cherimoya.training import fit, _split_parameters, _shard_bounds, _strategy
 from cherimoya.training import CherimoyaModule
 
 
@@ -974,6 +974,27 @@ def test_a_resumed_fit_with_a_loader_worker_is_the_uninterrupted_fit(tmp_path,
 
 	resumed = _resumable_fit(tmp_path / "died", num_workers=1)
 	_assert_same_run(whole, resumed)
+
+
+@pytest.mark.parametrize("devices,resume,expected", [
+	(1, False, 'auto'), (1, True, 'auto'),
+	(2, False, 'ddp'), (2, True, 'ddp'),
+	(4, False, 'ddp'), (4, True, 'find_unused_parameters'),
+	(8, True, 'find_unused_parameters'),
+])
+def test_resume_on_more_than_two_devices_keeps_ddp_from_regrouping(devices,
+	resume, expected):
+	"""DDP regroups its gradient buckets after its first step, and with
+	more than two devices the averaged gradients depend on the grouping, so
+	a resumed run must not regroup. That is `find_unused_parameters`, used
+	only when resuming on more than two devices, so that nothing else
+	changes."""
+
+	strategy = _strategy(devices, resume)
+	if expected == 'find_unused_parameters':
+		assert strategy._ddp_kwargs['find_unused_parameters'] is True
+	else:
+		assert strategy == expected
 
 
 @pytest.mark.parametrize("kwargs", [dict(),
