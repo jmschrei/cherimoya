@@ -21,7 +21,10 @@ from cherimoya.cherimoya import _group_depths
 from cherimoya.io import PeakNegativeSampler, channel_permutation_from_groups
 from cherimoya.losses import _mixture_loss
 from cherimoya.performance import calculate_performance_measures
-from cherimoya.training import fit, _split_parameters, _shard_bounds, _strategy
+from cherimoya.training import fit
+from cherimoya.training import _split_parameters
+from cherimoya.training import _shard_bounds
+from cherimoya.training import _strategy
 from cherimoya.training import CherimoyaModule
 
 
