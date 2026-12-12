@@ -861,10 +861,14 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		arguments. Settings that shape the training must match the run
 		that wrote the file, or a ``ValueError`` names the ones that
 		differ. An epoch in progress when the run died is repeated from its
-		start. On a CPU with one or two devices the resumed run ends with
-		the weights of one that did not die; on a GPU it differs by about as
-		much as two uninterrupted runs do, and with four CPU devices it
-		differed by about 7e-7 in some weights. The number of devices is not
+		start. On a CPU with one, two or four devices the resumed run ends
+		with the weights of one that did not die; on a GPU it differs by
+		about as much as two uninterrupted runs do. On more than two devices
+		DDP is kept from regrouping its gradient buckets
+		(``find_unused_parameters``), because the averaged gradients depend
+		on the grouping there and a restarted run has not regrouped; the
+		step time changed by 0 to 2% on four GPUs for a 128-filter model.
+		The number of devices is not
 		recorded, so a run may be resumed on a different number than wrote
 		the file, and then ends nearer to the run on the original number than to
 		one on the new number, but identical to neither.

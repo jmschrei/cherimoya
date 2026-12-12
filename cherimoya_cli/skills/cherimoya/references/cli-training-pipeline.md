@@ -90,8 +90,8 @@ Common novice edits — always explain the change you make:
   `max_epochs` and the model must not change in between, or `fit` stops and
   names what differs. The file is removed when the run finishes; delete it to
   start over rather than continue. The result matches an uninterrupted run
-  exactly on CPU with 1 or 2 devices and to GPU noise on a GPU, but not
-  exactly with 4 CPU devices (the most tried) or a changed device count.
+  exactly on CPU with 1, 2 or 4 devices and to GPU noise on a GPU; a changed
+  device count gives a close but not identical result.
 - **Small dataset?** See dataset-size guidance in
   `references/troubleshooting.md`.
 - **Want replicates?** `random_state` defaults to `0`, so rerunning the same

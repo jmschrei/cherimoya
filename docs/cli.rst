@@ -785,12 +785,18 @@ started without ``resume`` cannot be continued. To start over instead of
 continuing, delete ``{name}.resume.ckpt``.
 
 A resumed run finishes with the weights of one that did not die when
-both run on a CPU with one or two devices. On a GPU, which does not
-repeat a run exactly even without a restart, it differs from an
+both run on a CPU with one, two or four devices. On a GPU, which does
+not repeat a run exactly even without a restart, it differs from an
 uninterrupted run by about as much as two uninterrupted runs differ
-from each other. With four CPU devices, the most tried, a resumed run
-differed from an uninterrupted one by about 7e-7 in some weights. The
-file does not record the number of devices, so a run can be resumed on a
+from each other. On more than two devices, ``resume`` also makes DDP
+keep the gradient grouping it starts with. DDP regroups once after its
+first step, and the averaged gradients depend on the grouping when there
+are more than two devices, so a restarted run, which has not regrouped,
+would take its first step on slightly different gradients than the run
+it continues. Keeping the grouping costs a pass over the autograd graph
+each step; on four GPUs it changed the step time by 0 to 2% for a
+CATv1-size model (128 filters), and by less than the run-to-run noise for
+a BATv1-size one (32 filters). The file does not record the number of devices, so a run can be resumed on a
 different number than wrote it. It then runs to the end and ends
 nearer to the run on the original number than to one on the new
 number, but is identical to neither.

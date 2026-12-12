@@ -85,9 +85,11 @@ Quote these; don't guess others — read `defaults.py` or the docs.
   learning rates, schedule lengths, `batch_size`, `max_epochs` and model must
   not change in between, or `fit` stops with a `ValueError` naming them.
   Delete the file to start over. A resumed run matches an uninterrupted one
-  exactly on CPU with 1 or 2 devices and to GPU run-to-run noise on a GPU;
-  with 4 CPU devices (the most tried), or a different device count than the
-  run that wrote the file, it is close but not identical.
+  exactly on CPU with 1, 2 or 4 devices and to GPU run-to-run noise on a GPU;
+  with more than 2 devices `fit` sets DDP's `find_unused_parameters` to keep
+  the first gradient grouping, at 0 to 2% of the step time on 4 GPUs. A
+  different device count than the run that wrote the file is allowed and
+  gives a close but not identical result.
 - Inference stages: `batch_size` 512.
 - Device/dtype: `cuda` / `float32`. For a `fit` with `device` `cpu`, raise
   `num_threads` or set it to `null`; 4 threads is sized for GPU training.
