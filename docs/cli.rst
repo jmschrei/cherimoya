@@ -780,8 +780,9 @@ uninterrupted run by about as much as two uninterrupted runs differ
 from each other. With four CPU devices, the most tried, a resumed run
 differed from an uninterrupted one by about 7e-7 in some weights. The
 file does not record the number of devices, so a run can be resumed on a
-different number than wrote it; it then continues as a run on the new
-number would, which is not the same as the run on the old number.
+different number than wrote it. It then runs to the end and ends
+nearer to the run on the original number than to one on the new
+number, but is identical to neither.
 
 
 .. _cli-several-devices:

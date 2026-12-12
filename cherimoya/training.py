@@ -845,7 +845,8 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		much as two uninterrupted runs do, and with four CPU devices it
 		differed by about 7e-7 in some weights. The number of devices is not
 		recorded, so a run may be resumed on a different number than wrote
-		the file, and then continues as a run on the new number would.
+		the file, and then ends nearer to the run on the original number than to
+		one on the new number, but identical to neither.
 		Default is False, which writes only the files above.
 
 	**kwargs
