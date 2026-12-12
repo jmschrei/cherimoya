@@ -773,6 +773,16 @@ model architecture and data sizes must be those of the run that wrote
 the file. The file is not a model: ``Cherimoya.load`` does not read it,
 and with ``resume`` left ``false`` no such file is written.
 
+A resumed run finishes with the weights of one that did not die when
+both run on a CPU with one or two devices. On a GPU, which does not
+repeat a run exactly even without a restart, it differs from an
+uninterrupted run by about as much as two uninterrupted runs differ
+from each other. With four CPU devices, the most tried, a resumed run
+differed from an uninterrupted one by about 7e-7 in some weights. The
+file does not record the number of devices, so a run can be resumed on a
+different number than wrote it; it then continues as a run on the new
+number would, which is not the same as the run on the old number.
+
 
 .. _cli-several-devices:
 

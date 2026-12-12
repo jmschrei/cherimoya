@@ -840,7 +840,13 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		arguments. Settings that shape the training must match the run
 		that wrote the file, or a ``ValueError`` names the ones that
 		differ. An epoch in progress when the run died is repeated from its
-		start. Default is False, which writes only the files above.
+		start. On a CPU with one or two devices the resumed run ends with
+		the weights of one that did not die; on a GPU it differs by about as
+		much as two uninterrupted runs do, and with four CPU devices it
+		differed by about 7e-7 in some weights. The number of devices is not
+		recorded, so a run may be resumed on a different number than wrote
+		the file, and then continues as a run on the new number would.
+		Default is False, which writes only the files above.
 
 	**kwargs
 		Passed to :class:`CherimoyaModule`.
