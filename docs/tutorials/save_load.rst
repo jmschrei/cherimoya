@@ -109,6 +109,10 @@ Best-of and final checkpoints
 Both are written in the ``model.save(...)`` format and are loadable
 with ``Cherimoya.load(...)``.
 
+With ``resume=True``, ``fit`` also keeps ``{model.name}.resume.ckpt``
+while it runs. That file is not a model and ``Cherimoya.load`` does not
+read it; see :ref:`resuming-a-fit`.
+
 The ``.log`` file emitted alongside the checkpoints is a plain TSV
 with one row per epoch. It is not used by the loader; it is for your
 own inspection.

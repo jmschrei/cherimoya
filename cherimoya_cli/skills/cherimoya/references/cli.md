@@ -79,6 +79,17 @@ Quote these; don't guess others — read `defaults.py` or the docs.
   per-epoch table of `{name}.log`), `progress_bar` `null` (with `verbose`, draw
   Lightning's progress bar only when stdout is a terminal or a Jupyter kernel;
   `true`/`false` force it).
+- Resuming: `resume` false. With `true`, `fit` rewrites `{name}.resume.ckpt`
+  after every epoch, removes it when the run finishes, and continues from it
+  when it exists, so a `fit` that died is rerun with the same JSON; the
+  learning rates, schedule lengths, `batch_size`, `max_epochs` and model must
+  not change in between, or `fit` stops with a `ValueError` naming them.
+  Delete the file to start over. A resumed run matches an uninterrupted one
+  exactly on CPU with 1, 2 or 4 devices and to GPU run-to-run noise on a GPU;
+  with more than 2 devices `fit` sets DDP's `find_unused_parameters` to keep
+  the first gradient grouping, at 0 to 2% of the step time on 4 GPUs. A
+  different device count than the run that wrote the file is allowed and
+  gives a close but not identical result.
 - Inference stages: `batch_size` 512.
 - Device/dtype: `cuda` / `float32`. For a `fit` with `device` `cpu`, raise
   `num_threads` or set it to `null`; 4 threads is sized for GPU training.
