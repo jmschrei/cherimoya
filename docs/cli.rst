@@ -773,33 +773,30 @@ learning-rate schedule state, the epoch and step counters, the best
 validation score, the early-stopping count, whether the learned loss
 weights have been frozen, the log rows and the sampler's seed. If it
 exists when ``fit`` starts, training continues from the end of that
-epoch, so the recovery from a dead node is to run the same command
-again. An epoch that was in progress is repeated from its start, and so
+epoch. An epoch that was in progress is repeated from its start, and so
 is the last one when the run died while writing its final checkpoints,
 because no file is written after the epoch that ends a run. The
 learning rates, schedule lengths, batch size, ``max_epochs``, precision,
 model architecture and data sizes must be those of the run that wrote
-the file. The file is not a model: ``Cherimoya.load`` does not read it,
-and with ``resume`` left ``false`` no such file is written. A run
-started without ``resume`` cannot be continued. To start over instead of
-continuing, delete ``{name}.resume.ckpt``.
+the file. The file is not a model: ``Cherimoya.load`` does not read it.
+A run started without ``resume`` cannot be continued. To start over
+instead of continuing, delete ``{name}.resume.ckpt``.
 
 A resumed run finishes with the weights of one that did not die when
 both run on a CPU with one, two or four devices. On a GPU, which does
 not repeat a run exactly even without a restart, it differs from an
 uninterrupted run by about as much as two uninterrupted runs differ
-from each other. On more than two devices, ``resume`` also makes DDP
-keep the gradient grouping it starts with. DDP regroups once after its
-first step, and the averaged gradients depend on the grouping when there
-are more than two devices, so a restarted run, which has not regrouped,
-would take its first step on slightly different gradients than the run
-it continues. Keeping the grouping costs a pass over the autograd graph
-each step; on four GPUs it changed the step time by 0 to 2% for a
-CATv1-size model (128 filters), and by less than the run-to-run noise for
-a BATv1-size one (32 filters). The file does not record the number of devices, so a run can be resumed on a
-different number than wrote it. It then runs to the end and ends
-nearer to the run on the original number than to one on the new
-number, but is identical to neither.
+from each other; this was checked on one and on four GPUs. On more than
+two devices, ``resume`` also keeps DDP from regrouping its gradient
+buckets after the first step, because with more than two devices the
+averaged gradients depend on the grouping and a restarted run would take
+its first step on a different one. This costs a pass over the autograd
+graph each step: 0 to 2% of the step time on four GPUs for a
+CATv1-size model (128 filters), and less than the run-to-run noise for a
+BATv1-size one (32 filters). The file does not record the number of
+devices, so a run can be resumed on a different number than wrote it. It
+then ends nearer to the run on the original number than to one on the
+new number, but is identical to neither.
 
 
 .. _cli-several-devices:
