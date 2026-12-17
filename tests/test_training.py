@@ -1130,3 +1130,41 @@ def test_resume_refuses_a_different_training_set(tmp_path, monkeypatch):
 			max_epochs=RESUME_EPOCHS, accelerator='cpu',
 			batch_size=BATCH_SIZE, num_workers=0, resume=True,
 			n_warmup_steps=N_WARMUP_STEPS, n_decay_steps=N_DECAY_STEPS, **LR)
+
+
+@pytest.mark.parametrize("signal_groups", [[1], [2, 1]])
+def test_validation_keeps_no_logits(tmp_path, signal_groups, monkeypatch):
+	"""Each validation batch leaves behind only what its rows contribute to
+	the measures, a few values per row and channel, rather than its logits,
+	which are as large as its signal and, kept for the whole validation
+	set, set the peak memory of a run with many tracks."""
+
+	from cherimoya.training import CherimoyaModule
+
+	training_data, X_valid, y_valid, _ = _data(signal_groups, 4)
+	labels = torch.tensor([1., 0., 1., 1., 0., 1., 1.])
+
+	def tensors(value):
+		if isinstance(value, torch.Tensor):
+			return [value]
+		if isinstance(value, (list, tuple)):
+			return [t for item in value for t in tensors(item)]
+		return []
+
+	kept = []
+	original = CherimoyaModule.on_validation_epoch_end
+
+	def capture(self):
+		kept.extend(tensors(self._valid_outputs))
+		original(self)
+
+	monkeypatch.setattr(CherimoyaModule, "on_validation_epoch_end", capture)
+
+	model = _model(signal_groups)
+	model.name = str(tmp_path / "m")
+	fit(model, training_data, X_valid, y_valid, labels_valid=labels,
+		max_epochs=1, accelerator='cpu', batch_size=BATCH_SIZE,
+		num_workers=0)
+
+	assert len(kept) > 0
+	assert max(t.numel() for t in kept) <= BATCH_SIZE * sum(signal_groups)

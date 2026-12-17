@@ -73,6 +73,14 @@ Training
   while rank 0 evaluates, so each held its full copy through rank 0's
   evaluation: 21.1 GB for rank 1 with 1,024 bigWigs and 2 devices, now
   2.6 GB.
+* Validation takes its measures one batch at a time and keeps only what
+  each row contributes, rather than the logits of the whole validation
+  set, and ``cherimoya evaluate`` predicts and scores the loci in chunks
+  of at most 256 MB of logits. Neither holds a copy of the predicted
+  profiles as large as the observed signal any longer. The values they
+  report are unchanged, bit for bit. With 1,024 bigWigs the peak host
+  memory of a ``cherimoya fit`` run went from 31.2 to 23.7 GB, and with
+  256 bigWigs and 3,600 test peaks from 17.0 to 7.4 GB.
 
 Command line
 ~~~~~~~~~~~~
