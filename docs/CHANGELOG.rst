@@ -56,6 +56,17 @@ Training
   the checkpoints hold only the EMA weights (#53). The default writes the
   same files as before, and ``Cherimoya.load`` does not read the resume
   file.
+* ``cherimoya fit`` holds less host memory, which grows with the number
+  of signal tracks: with 1,024 bigWigs, 1,000 training peaks, 2,000
+  negatives and 600 validation and 600 test loci its peak fell from
+  40.1 GB to 31.1 GB. ``PeakGenerator`` dropped the count outliers by
+  boolean indexing, which held a second copy of the peak signals while
+  the first was alive; it now moves the kept rows forward in place. The
+  evaluation after training ran while the training dataset and the
+  validation tensors were still alive, so its own arrays stacked on
+  them; ``fit`` now releases them first, along with the validation
+  negatives it kept after joining them to the peaks. The training
+  examples and their order are unchanged.
 
 Command line
 ~~~~~~~~~~~~
