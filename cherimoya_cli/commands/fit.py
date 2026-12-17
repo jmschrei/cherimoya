@@ -348,16 +348,19 @@ def run(args):
 		loss_weights=parameters["loss_weights"],
 	)
 
-	if not trainer.is_global_zero:
-		return
-
-	# The evaluation reads the saved model and its own loci, so the training
-	# and validation tensors, which the trainer holds through the module,
-	# are let go first rather than held alongside the evaluation's.
+	# The trainer holds the training and validation tensors through the
+	# module, in reference cycles only a collection frees. Every rank lets
+	# them go here: rank 0 before its evaluation, which reads the saved model
+	# and its own loci, and the other ranks before they return, since their
+	# processes stay alive while rank 0 evaluates.
+	is_global_zero = trainer.is_global_zero
 	model_name = parameters["name"] or model.name
 	del trainer, model, training_data, valid_data, valid_sequences, \
 		valid_signals, valid_controls, valid_labels
 	gc.collect()
+
+	if not is_global_zero:
+		return
 
 	### Evaluate Model
 

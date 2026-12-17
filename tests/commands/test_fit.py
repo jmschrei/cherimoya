@@ -987,3 +987,73 @@ def test_fit_releases_the_training_data_before_evaluating(fit_json, tmp_path,
 		fit_cmd.run(argparse.Namespace(parameters=fit_json))
 
 	assert alive == [[], []]
+
+
+def test_fit_releases_the_training_data_on_other_ranks(fit_json, tmp_path,
+	monkeypatch):
+	"""A rank other than 0 does not evaluate, and lets the training and
+	validation tensors go before it returns. Lightning's trainer holds them
+	in reference cycles, which returning alone does not free, and the
+	rank's process stays alive while rank 0 evaluates. The fake trainer
+	holds them in a cycle too, and automatic collection is off while the
+	command runs, so only the command's own collection can free them."""
+
+	import gc
+	import weakref
+
+	import torch
+
+	from cherimoya_cli.commands import fit as fit_cmd
+
+	monkeypatch.chdir(tmp_path)
+	refs, evaluated = {}, []
+
+	class _Dataset(_FakeDataset):
+		pass
+
+	class _Trainer:
+		is_global_zero = False
+
+		def __init__(self, held):
+			self.held = held
+			self.cycle = self
+
+	def fake_peak_generator(**kwargs):
+		loader = _FakeLoader([None] * 4)
+		loader.dataset = _Dataset()
+		refs['training_data'] = [weakref.ref(loader.dataset)]
+		return loader
+
+	def fake_extract_loci(**kwargs):
+		n = 2 if kwargs['loci'] == 'fake_negatives.bed' else 1
+		values = torch.zeros(n, 4, 16), torch.zeros(n, 1, 8)
+		refs[kwargs['loci']] = [weakref.ref(value) for value in values]
+		return values
+
+	def fake_fit(model, training_data, *args, **kwargs):
+		refs['valid'] = [weakref.ref(value) for value in args]
+		return _Trainer([model, training_data, args])
+
+	gc.collect()
+	gc.disable()
+	try:
+		# Plain functions rather than mocks, which would hold every argument
+		# they were called with.
+		with mock.patch("cherimoya.io.PeakGenerator",
+					new=fake_peak_generator), \
+				mock.patch("tangermeme.io._interleave_loci",
+					new=lambda *args, **kwargs: [None]), \
+				mock.patch("tangermeme.io.extract_loci",
+					new=fake_extract_loci), \
+				mock.patch("cherimoya.training.fit", new=fake_fit), \
+				mock.patch("cherimoya_cli.commands.evaluate.run",
+					new=lambda args: evaluated.append(args)):
+			fit_cmd.run(argparse.Namespace(parameters=fit_json))
+
+		alive = sorted(name for name, weak in refs.items()
+			if any(ref() is not None for ref in weak))
+	finally:
+		gc.enable()
+
+	assert evaluated == []
+	assert alive == []

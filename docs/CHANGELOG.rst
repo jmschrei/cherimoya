@@ -67,6 +67,12 @@ Training
   them; ``fit`` now releases them first, along with the validation
   negatives it kept after joining them to the peaks. The training
   examples and their order are unchanged.
+* With ``devices`` above 1, the ranks other than 0 release their copy
+  of the training and validation tensors when training ends. They
+  returned before the release above, and their processes stay alive
+  while rank 0 evaluates, so each held its full copy through rank 0's
+  evaluation: 21.1 GB for rank 1 with 1,024 bigWigs and 2 devices, now
+  2.6 GB.
 
 Command line
 ~~~~~~~~~~~~
