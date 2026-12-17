@@ -463,6 +463,49 @@ class ShardedEpochSampler(torch.utils.data.Sampler):
 				yield epoch, idx
 
 
+def _take_rows_inplace(x, keep, chunk_bytes=2**26):
+	"""The rows `keep` of `x`, moved to the front of `x` in place.
+
+	Indexing with `keep` would copy every kept row into a new tensor, so
+	both tensors would be held at once; with a thousand tracks the peak
+	signals alone can be most of the memory a run uses. The rows are
+	instead moved forward a chunk of at most `chunk_bytes` at a time, so
+	the copy held at once stays small however wide a row is. Because `keep`
+	is ascending, row `keep[i]` is at or after position `i`, so a chunk
+	never overwrites a row that a later chunk still has to read.
+
+
+	Parameters
+	----------
+	x: torch.Tensor, shape=(n, ...)
+		The tensor whose rows are kept. It is changed in place.
+
+	keep: torch.LongTensor, shape=(k,)
+		The ascending indexes of the rows to keep.
+
+	chunk_bytes: int, optional
+		The most bytes moved at a time, rounded up to one row. Default is
+		2**26 (64 MiB).
+
+
+	Returns
+	-------
+	x: torch.Tensor, shape=(k, ...)
+		A view of the first `k` rows of `x`, which are now the kept rows.
+	"""
+
+	if len(keep) == len(x):
+		return x
+
+	row_bytes = x[0].numel() * x.element_size() if len(x) > 0 else 1
+	chunk = max(1, chunk_bytes // max(1, row_bytes))
+	for start in range(0, len(keep), chunk):
+		rows = keep[start:start+chunk]
+		x[start:start+len(rows)] = x[rows]
+
+	return x[:len(keep)]
+
+
 def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 	chroms=None, in_window=2114, out_window=1000, max_jitter=500,
 	negative_ratio=0.25, reverse_complement=True, shuffle=True, min_counts=None,
@@ -699,10 +742,13 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 
 	###
 
+	keep = torch.nonzero(~outlier_idxs).flatten()
+
 	X_gen = PeakNegativeSampler(
-		peak_sequences=X_peaks[0][~outlier_idxs],
-		peak_signals=X_peaks[1][~outlier_idxs],
-		peak_controls=None if controls is None else X_peaks[2][~outlier_idxs],
+		peak_sequences=_take_rows_inplace(X_peaks[0], keep),
+		peak_signals=_take_rows_inplace(X_peaks[1], keep),
+		peak_controls=None if controls is None else _take_rows_inplace(
+			X_peaks[2], keep),
 		negative_sequences=X_bg[0],
 		negative_signals=X_bg[1],
 		negative_controls=None if controls is None else X_bg[2],
