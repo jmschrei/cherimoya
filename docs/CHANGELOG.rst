@@ -75,12 +75,19 @@ Training
   2.6 GB.
 * Validation takes its measures one batch at a time and keeps only what
   each row contributes, rather than the logits of the whole validation
-  set, and ``cherimoya evaluate`` predicts and scores the loci in chunks
+  set, and ``cherimoya evaluate`` predicts and scores the loci a whole
+  number of batches at a time, taking the profile measures over slices
   of at most 256 MB of logits. Neither holds a copy of the predicted
   profiles as large as the observed signal any longer. The values they
   report are unchanged, bit for bit. With 1,024 bigWigs the peak host
   memory of a ``cherimoya fit`` run went from 31.2 to 23.7 GB, and with
   256 bigWigs and 3,600 test peaks from 17.0 to 7.4 GB.
+* Validation takes each batch's measures over slices of at most 64 MB
+  of logits, rather than over the whole batch. With 1,024 bigWigs and
+  batches of 64, the rise in host memory while a batch is scored went
+  from about 2.1 to 0.7 GB. The values it reports are unchanged, bit for
+  bit, and a batch whose logits fit in 64 MB, 256 tracks or fewer with
+  batches of 64, is scored as before.
 
 Command line
 ~~~~~~~~~~~~
