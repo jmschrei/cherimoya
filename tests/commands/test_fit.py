@@ -924,3 +924,66 @@ def test_fit_validates_without_negatives_on_the_validation_chromosomes(
 	assert len(X_valid) == 1
 	assert captured['labels_valid'] is None
 	assert 'fake_negatives.bed' not in captured['extract']
+
+
+def test_fit_releases_the_training_data_before_evaluating(fit_json, tmp_path,
+	monkeypatch):
+	"""The evaluation after training reads the saved model and extracts its
+	own loci, so the training dataset and the validation tensors, which
+	the trainer holds through its module, are no longer alive when it
+	starts. Held, they stack under the evaluation's own arrays and set the
+	run's peak memory."""
+
+	import gc
+	import weakref
+
+	import torch
+
+	from cherimoya_cli.commands import fit as fit_cmd
+
+	monkeypatch.chdir(tmp_path)
+	refs, alive = {}, []
+
+	class _Dataset(_FakeDataset):
+		pass
+
+	class _Trainer:
+		is_global_zero = True
+
+		def __init__(self, held):
+			self.held = held
+
+	def fake_peak_generator(**kwargs):
+		loader = _FakeLoader([None] * 4)
+		loader.dataset = _Dataset()
+		refs['training_data'] = weakref.ref(loader.dataset)
+		return loader
+
+	def fake_extract_loci(**kwargs):
+		n = 2 if kwargs['loci'] == 'fake_negatives.bed' else 1
+		values = torch.zeros(n, 4, 16), torch.zeros(n, 1, 8)
+		refs[kwargs['loci']] = [weakref.ref(value) for value in values]
+		return values
+
+	def fake_fit(model, training_data, *args, **kwargs):
+		refs['valid'] = [weakref.ref(value) for value in args]
+		return _Trainer([model, training_data, args])
+
+	def fake_evaluate(args):
+		gc.collect()
+		alive.append(sorted(name for name, ref in refs.items()
+			if (ref() is not None if not isinstance(ref, list) else
+				any(r() is not None for r in ref))))
+
+	# Plain functions rather than mocks, which would hold every argument
+	# they were called with.
+	with mock.patch("cherimoya.io.PeakGenerator", new=fake_peak_generator), \
+			mock.patch("tangermeme.io._interleave_loci",
+				new=lambda *args, **kwargs: [None]), \
+			mock.patch("tangermeme.io.extract_loci", new=fake_extract_loci), \
+			mock.patch("cherimoya.training.fit", new=fake_fit), \
+			mock.patch("cherimoya_cli.commands.evaluate.run",
+				new=fake_evaluate):
+		fit_cmd.run(argparse.Namespace(parameters=fit_json))
+
+	assert alive == [[], []]

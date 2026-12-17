@@ -90,6 +90,7 @@ def _loss_balance_summary(loss_weights, lw_lr, lw_wd, lw_momentum):
 def run(args):
 	import argparse
 	import copy
+	import gc
 	import hashlib
 	import itertools
 	import os
@@ -239,6 +240,7 @@ def run(args):
 		)
 		n_valid_negatives = len(negative_data[0])
 		valid_data = [torch.cat(pair) for pair in zip(valid_data, negative_data)]
+		del negative_data
 		valid_labels = torch.cat([torch.ones(n_valid_peaks),
 			torch.zeros(n_valid_negatives)])
 
@@ -349,9 +351,15 @@ def run(args):
 	if not trainer.is_global_zero:
 		return
 
-	### Evaluate Model
-
+	# The evaluation reads the saved model and its own loci, so the training
+	# and validation tensors, which the trainer holds through the module,
+	# are let go first rather than held alongside the evaluation's.
 	model_name = parameters["name"] or model.name
+	del trainer, model, training_data, valid_data, valid_sequences, \
+		valid_signals, valid_controls, valid_labels
+	gc.collect()
+
+	### Evaluate Model
 
 	for split in ("validation", "test"):
 		if not parameters[split + "_chroms"]:

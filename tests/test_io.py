@@ -9,6 +9,7 @@ import torch
 from cherimoya.io import (PeakGenerator, PeakNegativeSampler,
 	ShardedEpochSampler, normalize_signal_groups, channel_permutation_from_groups,
 	_validate_signal_groups)
+from cherimoya.io import _take_rows_inplace
 
 
 def _make_sampler(n_peaks=8, n_negs=8, in_window=20, out_window=10,
@@ -794,6 +795,61 @@ def test_peak_generator_per_group_outlier_or_logic():
 			signals=["a.bw", "b.bw"]))
 
 	assert loader.dataset.peak_signals.shape[0] == N - 2
+
+
+@pytest.mark.parametrize("chunk_bytes", [1, 40, 41, 200, 2**26])
+def test_take_rows_inplace_matches_boolean_indexing(chunk_bytes):
+	"""Moving the kept rows forward a chunk at a time gives the same rows
+	as boolean indexing, for chunks of one row, of several rows that do
+	and do not divide the row size, and of every row at once, and leaves
+	them in the input's own storage."""
+
+	generator = torch.Generator().manual_seed(0)
+	for _ in range(50):
+		n = int(torch.randint(1, 40, (1,), generator=generator))
+		x = torch.randn(n, 2, 5, generator=generator)
+		drop = torch.rand(n, generator=generator) < 0.3
+		expected = x[~drop].clone()
+
+		keep = torch.nonzero(~drop).flatten()
+		out = _take_rows_inplace(x, keep, chunk_bytes=chunk_bytes)
+
+		assert torch.equal(out, expected)
+		assert out.untyped_storage().data_ptr() == \
+			x.untyped_storage().data_ptr()
+
+
+@pytest.mark.parametrize("controls", [None, ["ctl.bw"]])
+def test_peak_generator_drops_outliers_without_copying_peaks(controls):
+	"""The sampler keeps the extracted peak tensors themselves, with the
+	outlier rows removed, rather than a filtered copy, which with many
+	tracks would hold the peak signals twice at once."""
+
+	N, extracted = 32, []
+	fake = _fake_extract_loci_factory(n=N, outlier_idx=3)
+
+	def recording(**kwargs):
+		values = fake(**kwargs)
+		for tensor in values[:-1]:
+			tensor += torch.arange(N).reshape(-1, 1, 1)
+		extracted.append([tensor.clone() for tensor in values[:-1]] +
+			[values])
+		return values
+
+	with _patch_extract_loci(recording):
+		loader = PeakGenerator(**_minimal_peakgen_kwargs(
+			signals=["atac.bw"], controls=controls))
+
+	dataset = loader.dataset
+	*originals, returned = extracted[0]
+	kept = torch.arange(N) != 3
+	arrays = [dataset.peak_sequences, dataset.peak_signals]
+	if controls is not None:
+		arrays.append(dataset.peak_controls)
+
+	for array, original, tensor in zip(arrays, originals, returned):
+		numpy.testing.assert_array_equal(array, original[kept].numpy())
+		assert numpy.shares_memory(array, tensor.numpy())
 
 
 @pytest.mark.parametrize("groups,expected_perm", [
