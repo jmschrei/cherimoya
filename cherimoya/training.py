@@ -52,6 +52,10 @@ _PRECISION = {
 	'float16': '16-mixed',
 }
 
+# The most bytes of logits a validation batch's measures are taken over at
+# a time. The measures' temporaries come to a few times this.
+_VALID_SLICE_BYTES = 2**26
+
 _LOG_COLUMNS = ["Epoch", "Iteration", "Training Time", "Validation Time",
 	"Training MNLL", "Training Count MSE", "Validation MNLL",
 	"Validation Profile Pearson", "Validation Count Pearson",
@@ -549,37 +553,46 @@ class CherimoyaModule(lightning.LightningModule):
 		y_hat_logits = y_hat_logits.cpu()
 		y_hat_logcounts = y_hat_logcounts.cpu()
 
-		# The measures are taken batch by batch and only what each row
-		# contributes is kept, rather than the logits of the whole validation
-		# set, which with many tracks are as large as its signal. Every
-		# measure is computed row by row and the losses are means of
-		# per-example terms, so the epoch's values are those of the whole
-		# set at once, bit for bit.
+		# The measures are taken over slices of at most `_VALID_SLICE_BYTES`
+		# of logits and only what each row contributes is kept, rather than
+		# the logits of the whole validation set, which with many tracks are
+		# as large as its signal, or the measures' temporaries over a whole
+		# batch. Every measure is computed row by row and the losses are
+		# means of per-example terms, so the epoch's values are those of the
+		# whole set at once, bit for bit.
 		signal_groups = self.model.signal_groups
 		start, stop = int(idxs[0]), int(idxs[-1]) + 1
 		if stop - start == len(idxs):
 			y = self.y_valid[start:stop]
-			peaks = self.labels_valid[start:stop] == 1
+			labels = self.labels_valid[start:stop]
 		else:
 			y = self.y_valid[idxs]
-			peaks = self.labels_valid[idxs] == 1
+			labels = self.labels_valid[idxs]
 
-		# Selecting the peaks copies the rows, which a batch of peaks alone
-		# does not need.
-		terms = None
-		if peaks.all():
-			terms = _mixture_loss_terms(y, y_hat_logits, y_hat_logcounts,
-				signal_groups=signal_groups)
-		elif peaks.any():
-			terms = _mixture_loss_terms(y[peaks], y_hat_logits[peaks],
-				y_hat_logcounts[peaks], signal_groups=signal_groups)
+		row_bytes = y_hat_logits[0].numel() * y_hat_logits.element_size()
+		step = max(1, _VALID_SLICE_BYTES // row_bytes)
+		for lo in range(0, len(y), step):
+			y_ = y[lo:lo+step]
+			logits_ = y_hat_logits[lo:lo+step]
+			logcounts_ = y_hat_logcounts[lo:lo+step]
+			peaks = labels[lo:lo+step] == 1
 
-		profile_pearson = calculate_performance_measures(y_hat_logits, y,
-			y_hat_logcounts, measures=['profile_pearson'],
-			signal_groups=signal_groups)['profile_pearson']
+			# Selecting the peaks copies the rows, which a slice of peaks
+			# alone does not need.
+			terms = None
+			if peaks.all():
+				terms = _mixture_loss_terms(y_, logits_, logcounts_,
+					signal_groups=signal_groups)
+			elif peaks.any():
+				terms = _mixture_loss_terms(y_[peaks], logits_[peaks],
+					logcounts_[peaks], signal_groups=signal_groups)
 
-		self._valid_outputs.append((profile_pearson, y_hat_logcounts,
-			y.sum(dim=-1), terms))
+			profile_pearson = calculate_performance_measures(logits_, y_,
+				logcounts_, measures=['profile_pearson'],
+				signal_groups=signal_groups)['profile_pearson']
+
+			self._valid_outputs.append((profile_pearson, logcounts_,
+				y_.sum(dim=-1), terms))
 
 	def _gather_rows(self, x):
 		"""Every rank's rows of `x`, concatenated in rank order.

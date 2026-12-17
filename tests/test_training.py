@@ -1168,3 +1168,50 @@ def test_validation_keeps_no_logits(tmp_path, signal_groups, monkeypatch):
 
 	assert len(kept) > 0
 	assert max(t.numel() for t in kept) <= BATCH_SIZE * sum(signal_groups)
+
+
+@pytest.mark.parametrize("signal_groups", [[1], [2, 1]])
+@pytest.mark.parametrize("rows_per_slice", [1, 3])
+def test_validation_in_slices_matches_whole_batches(tmp_path, signal_groups,
+	rows_per_slice, monkeypatch):
+	"""Taking the validation measures over slices of one row, or of three,
+	which split batches of 4 unevenly and mix peaks and negatives, logs the
+	same values, bit for bit, as taking them over whole batches, and no
+	measure sees more rows than a slice."""
+
+	import cherimoya.training
+
+	training_data, X_valid, y_valid, _ = _data(signal_groups, 4)
+	labels = torch.tensor([1., 0., 1., 1., 0., 1., 1.])
+
+	logs = {}
+	for name in ("whole", "sliced"):
+		rows = []
+		if name == "sliced":
+			row_bytes = sum(signal_groups) * y_valid.shape[-1] * 4
+			monkeypatch.setattr(cherimoya.training, "_VALID_SLICE_BYTES",
+				row_bytes * rows_per_slice)
+			original = cherimoya.training.calculate_performance_measures
+
+			# The count measures at the end of the epoch take every row,
+			# with profiles of length one.
+			def recording(logits, *args, **kwargs):
+				if logits.shape[-1] > 1:
+					rows.append(len(logits))
+				return original(logits, *args, **kwargs)
+
+			monkeypatch.setattr(cherimoya.training,
+				"calculate_performance_measures", recording)
+
+		model = _model(signal_groups)
+		model.name = str(tmp_path / name)
+		fit(model, training_data, X_valid, y_valid, labels_valid=labels,
+			max_epochs=2, accelerator='cpu', batch_size=BATCH_SIZE,
+			num_workers=0)
+		logs[name] = pandas.read_csv(tmp_path / "{}.log".format(name),
+			sep="\t")
+
+	columns = [c for c in logs["whole"].columns if not c.endswith("Time")]
+	pandas.testing.assert_frame_equal(logs["whole"][columns],
+		logs["sliced"][columns], check_exact=True)
+	assert 0 < max(rows) <= rows_per_slice
