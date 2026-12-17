@@ -89,6 +89,33 @@ def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
 		averaged across examples.
 	"""
 
+	profile_terms, count_terms = _mixture_loss_terms(y, y_hat_logits,
+		y_hat_logcounts, labels=labels, signal_groups=signal_groups)
+	return _reduce_mixture_terms(profile_terms, count_terms)
+
+
+def _mixture_loss_terms(y, y_hat_logits, y_hat_logcounts, labels=None,
+		signal_groups=None):
+	"""The per-example terms that `_mixture_loss` averages.
+
+	Validation keeps these for each batch and averages them over the whole
+	set with `_reduce_mixture_terms`, which gives the same values, bit for
+	bit, as `_mixture_loss` over the whole set, without holding its logits.
+	The arguments are those of `_mixture_loss`.
+
+
+	Returns
+	-------
+	profile_terms: torch.Tensor or list of torch.Tensor
+		The multinomial log likelihood of each example: a tensor of shape
+		``(n, n_outputs)`` when every group has one channel, and otherwise
+		one tensor of shape ``(n,)`` per group. Only the examples ``labels``
+		marks as peaks are included when ``labels`` is given.
+
+	count_terms: torch.Tensor, shape=(n, n_count_outputs)
+		The squared error on log(count+1) of each example.
+	"""
+
 	y_per_track = y.sum(dim=-1)
 
 	if signal_groups is not None:
@@ -110,18 +137,17 @@ def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
 
 	if all(g == 1 for g in groups):
 		log_probs = torch.nn.functional.log_softmax(logits_prof, dim=-1)
-		profile_loss = MNLLLoss(log_probs, y_prof).mean(dim=0)
+		profile_terms = MNLLLoss(log_probs, y_prof)
 	else:
 		n = logits_prof.shape[0]
-		per_group = []
+		profile_terms = []
 		offset = 0
 		for g in groups:
 			logits_g = logits_prof[:, offset:offset+g].reshape(n, -1)
 			y_g = y_prof[:, offset:offset+g].reshape(n, -1)
 			log_probs_g = torch.nn.functional.log_softmax(logits_g, dim=-1)
-			per_group.append(MNLLLoss(log_probs_g, y_g).mean(dim=0))
+			profile_terms.append(MNLLLoss(log_probs_g, y_g))
 			offset += g
-		profile_loss = torch.stack(per_group)
 
 	if signal_groups is not None and len(signal_groups) != y_per_track.shape[-1]:
 		groups_t = torch.tensor(signal_groups, device=y_per_track.device)
@@ -135,7 +161,18 @@ def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
 		y_per_group.index_add_(1, group_idx, y_per_track)
 		y_per_track = y_per_group
 
-	count_sq_err = (torch.log(y_per_track + 1) - y_hat_logcounts) ** 2
-	count_loss = count_sq_err.mean(dim=0)
+	count_terms = (torch.log(y_per_track + 1) - y_hat_logcounts) ** 2
+	return profile_terms, count_terms
 
-	return profile_loss, count_loss
+
+def _reduce_mixture_terms(profile_terms, count_terms):
+	"""The means over examples of `_mixture_loss_terms`' terms, which are
+	`_mixture_loss`' two losses."""
+
+	if isinstance(profile_terms, list):
+		profile_loss = torch.stack([terms.mean(dim=0)
+			for terms in profile_terms])
+	else:
+		profile_loss = profile_terms.mean(dim=0)
+
+	return profile_loss, count_terms.mean(dim=0)

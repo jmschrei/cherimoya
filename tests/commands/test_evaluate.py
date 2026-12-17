@@ -322,3 +322,53 @@ def test_evaluate_without_negatives_on_its_chromosomes(tmp_path):
 
 	assert header == PEAK_COLUMNS + NEGATIVE_COLUMNS
 	assert rows[0][len(PEAK_COLUMNS):] == ["nan"] * len(NEGATIVE_COLUMNS)
+
+
+@pytest.mark.parametrize("reverse_complement_average", [False, True])
+@pytest.mark.parametrize("rows_per_slice,rows_per_chunk", [(1, 4), (3, 4),
+	(12, 12)])
+def test_evaluate_in_chunks_matches_one_chunk(tmp_path, monkeypatch,
+	reverse_complement_average, rows_per_slice, rows_per_chunk):
+	"""Predicting and scoring the loci a chunk at a time writes the same
+	values, bit for bit, as doing it in one chunk: with budgets that give
+	profile slices of one locus, of three, and chunks of three batches.
+	With 10 peaks and 3 negatives in batches of 4, a chunk straddles the
+	peaks and the negatives. No call predicts more than a chunk or scores
+	more than a slice."""
+
+	import cherimoya.performance
+	from cherimoya_cli.commands import evaluate as evaluate_cmd
+
+	signal_groups, signals, n_channels = [1, 2], ["a.bw", ["b+.bw",
+		"b-.bw"]], 3
+	ckpt, _ = _build_and_save(tmp_path, signal_groups)
+	kwargs = dict(signals=signals, n_signal_ch=n_channels, n_loci=10,
+		negatives="negatives.bed",
+		reverse_complement_average=reverse_complement_average)
+
+	_, whole = _run_evaluate(tmp_path, ckpt, **kwargs)
+
+	monkeypatch.setattr(evaluate_cmd, "_CHUNK_BYTES",
+		n_channels * 64 * 4 * rows_per_slice, raising=False)
+
+	predicted, scored = [], []
+	original_measures = cherimoya.performance.calculate_performance_measures
+
+	def recording_predict(model, X, *args, **kw):
+		predicted.append(len(X))
+		return predict(model, X, *args, **kw)
+
+	def recording_measures(logps, *args, **kw):
+		if logps.shape[-1] > 1:
+			scored.append(len(logps))
+		return original_measures(logps, *args, **kw)
+
+	monkeypatch.setattr("tangermeme.predict.predict", recording_predict)
+	monkeypatch.setattr(cherimoya.performance,
+		"calculate_performance_measures", recording_measures)
+
+	_, chunked = _run_evaluate(tmp_path, ckpt, **kwargs)
+
+	assert chunked == whole
+	assert max(predicted) == rows_per_chunk
+	assert 0 < max(scored) <= rows_per_slice

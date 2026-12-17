@@ -41,6 +41,8 @@ from .cherimoya import EMA
 from .cherimoya import _group_depths
 from .io import ShardedEpochSampler
 from .losses import _mixture_loss
+from .losses import _mixture_loss_terms
+from .losses import _reduce_mixture_terms
 from .performance import calculate_performance_measures
 
 
@@ -353,9 +355,13 @@ class CherimoyaModule(lightning.LightningModule):
 			persistent_workers=self.num_workers > 0)
 
 	def val_dataloader(self):
+		# Each batch carries the indexes of its rows, with which
+		# `validation_step` takes their observed signal and labels: a slice
+		# when, as the sampler gives them, the rows are consecutive.
 		tensors = [self.X_valid]
 		if self.X_ctl_valid is not None:
 			tensors.append(self.X_ctl_valid)
+		tensors.append(torch.arange(len(self.X_valid)))
 
 		dataset = torch.utils.data.TensorDataset(*tensors)
 		sampler = _ContiguousShardSampler(len(dataset), self.global_rank,
@@ -536,10 +542,44 @@ class CherimoyaModule(lightning.LightningModule):
 	def validation_step(self, batch, batch_idx):
 		dtype = _INPUT_DTYPE.get(self.trainer.precision, torch.float32)
 		X = batch[0].to(dtype)
-		X_ctl = batch[1].to(dtype) if len(batch) == 2 else None
+		X_ctl = batch[1].to(dtype) if len(batch) == 3 else None
+		idxs = batch[-1].cpu()
 
 		y_hat_logits, y_hat_logcounts = self.model(X, X_ctl)
-		self._valid_outputs.append((y_hat_logits.cpu(), y_hat_logcounts.cpu()))
+		y_hat_logits = y_hat_logits.cpu()
+		y_hat_logcounts = y_hat_logcounts.cpu()
+
+		# The measures are taken batch by batch and only what each row
+		# contributes is kept, rather than the logits of the whole validation
+		# set, which with many tracks are as large as its signal. Every
+		# measure is computed row by row and the losses are means of
+		# per-example terms, so the epoch's values are those of the whole
+		# set at once, bit for bit.
+		signal_groups = self.model.signal_groups
+		start, stop = int(idxs[0]), int(idxs[-1]) + 1
+		if stop - start == len(idxs):
+			y = self.y_valid[start:stop]
+			peaks = self.labels_valid[start:stop] == 1
+		else:
+			y = self.y_valid[idxs]
+			peaks = self.labels_valid[idxs] == 1
+
+		# Selecting the peaks copies the rows, which a batch of peaks alone
+		# does not need.
+		terms = None
+		if peaks.all():
+			terms = _mixture_loss_terms(y, y_hat_logits, y_hat_logcounts,
+				signal_groups=signal_groups)
+		elif peaks.any():
+			terms = _mixture_loss_terms(y[peaks], y_hat_logits[peaks],
+				y_hat_logcounts[peaks], signal_groups=signal_groups)
+
+		profile_pearson = calculate_performance_measures(y_hat_logits, y,
+			y_hat_logcounts, measures=['profile_pearson'],
+			signal_groups=signal_groups)['profile_pearson']
+
+		self._valid_outputs.append((profile_pearson, y_hat_logcounts,
+			y.sum(dim=-1), terms))
 
 	def _gather_rows(self, x):
 		"""Every rank's rows of `x`, concatenated in rank order.
@@ -568,20 +608,26 @@ class CherimoyaModule(lightning.LightningModule):
 		start, stop = _shard_bounds(len(self.X_valid), self.global_rank,
 			self.trainer.world_size)
 
-		y = self.y_valid[start:stop]
 		peaks = self.labels_valid[start:stop] == 1
-		y_hat_logits = torch.cat([logits for logits, _ in self._valid_outputs])
-		y_hat_logcounts = torch.cat([counts for _, counts in self._valid_outputs])
+		profile_pearson, y_hat_logcounts, observed, terms = zip(
+			*self._valid_outputs)
 		self._valid_outputs = []
 
+		profile_pearson = torch.cat(profile_pearson)
+		y_hat_logcounts = torch.cat(y_hat_logcounts)
+		observed = torch.cat(observed)
+
 		profile_loss = count_loss = torch.zeros(len(signal_groups))
-		if peaks.any():
-			profile_loss, count_loss = _mixture_loss(y[peaks],
-				y_hat_logits[peaks], y_hat_logcounts[peaks],
-				signal_groups=signal_groups)
-		profile_pearson = calculate_performance_measures(y_hat_logits, y,
-			y_hat_logcounts, measures=['profile_pearson'],
-			signal_groups=signal_groups)['profile_pearson']
+		terms = [batch for batch in terms if batch is not None]
+		if len(terms) > 0:
+			profile_terms, count_terms = zip(*terms)
+			if isinstance(profile_terms[0], list):
+				profile_terms = [torch.cat(group) for group in zip(
+					*profile_terms)]
+			else:
+				profile_terms = torch.cat(profile_terms)
+			profile_loss, count_loss = _reduce_mixture_terms(profile_terms,
+				torch.cat(count_terms))
 
 		# The losses are means over this rank's peaks, so the mean over the
 		# whole set weights each rank by its peak count.
@@ -594,7 +640,7 @@ class CherimoyaModule(lightning.LightningModule):
 		peaks = self.labels_valid == 1
 		profile_pearson = self._gather_rows(profile_pearson)[peaks]
 		y_hat_logcounts = self._gather_rows(y_hat_logcounts)
-		observed = self._gather_rows(y.sum(dim=-1))
+		observed = self._gather_rows(observed)
 
 		count_pearson = calculate_performance_measures(
 			torch.zeros(*observed[peaks].shape, 1),
