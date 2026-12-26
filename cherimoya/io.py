@@ -2,9 +2,13 @@
 # Author: Jacob Schreiber <jmschreiber91@gmail.com>
 # Code adapted from Alex Tseng, Avanti Shrikumar, and Ziga Avsec
 
+import os
+
 import numpy
 import torch
 
+from figwig import FigWigReader
+from figwig import is_figwig
 from tangermeme.io import extract_loci
 
 
@@ -46,6 +50,88 @@ def _validate_signal_groups(groups, label='signal_groups'):
 				.format(label, g, list(groups)))
 
 
+def _figwig_track(signal):
+	"""The `(path, track name)` of a signal named as one track of a figwig
+	file, ``"<file>#<track>"``, or None for any other signal.
+
+	Both a path and a track name can hold a ``#``, so the path is the part
+	before the first ``#`` that ends at a figwig file.
+	"""
+
+	if not isinstance(signal, str) or '#' not in signal or \
+			os.path.exists(signal):
+		return None
+
+	for i, character in enumerate(signal):
+		if character == '#' and is_figwig(signal[:i]):
+			return signal[:i], signal[i+1:]
+
+	return None
+
+
+def _strand_groups(path, tracks):
+	"""The group sizes of a figwig file's tracks, from the strands it records.
+
+	`figwig bam2fw` writes a stranded experiment as a track ``<name>.+``
+	followed by a track ``<name>.-`` and records the strand of each. Such a
+	pair is a two-channel group, and a track without a strand is a group of
+	its own.
+	"""
+
+	groups, i = [], 0
+	while i < len(tracks):
+		strands = [track.get('strand') for track in tracks[i:i+2]]
+		if strands[0] not in ('+', '-'):
+			groups.append(1)
+		elif strands == ['+', '-'] and (tracks[i]['name'][:-1] ==
+				tracks[i+1]['name'][:-1]):
+			groups.append(2)
+		else:
+			raise ValueError("Track {!r} of {} is on the {} strand but is not "
+				"part of a '+' track followed by its '-' track. Give the "
+				"tracks by name to group them, such as [[\"{}#<+ track>\", "
+				"\"{}#<- track>\"]].".format(tracks[i]['name'], path,
+					strands[0], path, path))
+		i += groups[-1]
+
+	return groups
+
+
+def _open_signals(signals):
+	"""The flat signals of `normalize_signal_groups` as `extract_loci` takes
+	them.
+
+	Consecutive tracks of one figwig file become one reader of those tracks,
+	so that the file is read once for all of them. Any other signal is left as
+	it is.
+	"""
+
+	if signals is None:
+		return None
+
+	opened = []
+	path, names = None, []
+
+	def close_run():
+		if names:
+			opened.append(FigWigReader(path, tracks=list(names)))
+			names.clear()
+
+	for signal in signals:
+		track = _figwig_track(signal)
+		# A reader holds each track once, so a repeat starts another.
+		if track is None or track[0] != path or track[1] in names:
+			close_run()
+		if track is None:
+			opened.append(signal)
+		else:
+			path = track[0]
+			names.append(track[1])
+
+	close_run()
+	return opened
+
+
 def normalize_signal_groups(signals):
 	"""Normalize a structured ``signals``/``controls`` spec into flat files.
 
@@ -76,6 +162,17 @@ def normalize_signal_groups(signals):
 			declares two groups: one unstranded ATAC channel and one
 			stranded CTCF pair.
 
+	A figwig file holds many tracks, each of which is a channel. Anywhere a
+	file goes, one track of a figwig file can go, as ``"<file>#<track>"``. The
+	path alone means every track, in the file's order: as an entry of its own,
+	each track is an unstranded group, except that a ``+`` track followed by
+	its ``-`` track, with the strands recorded as ``figwig bam2fw`` does, is a
+	stranded pair; within a ``list[str]``, all of them join that group::
+
+		["atlas.fw"]              one group per experiment in the file
+		[["ctcf.fw"]]             one group of every track in the file
+		[["a.fw#ctcf.+", "a.fw#ctcf.-"], "atac.bw"]
+
 	Parameters
 	----------
 	signals : None, list of str, or list of (str or list of str)
@@ -86,8 +183,8 @@ def normalize_signal_groups(signals):
 	-------
 	flat_files : list of str or None
 		The files in concatenation order across groups. ``None`` if
-		``signals`` was ``None``. This is the form that ``extract_loci``
-		consumes.
+		``signals`` was ``None``. There is one entry per channel, so each
+		track of a figwig file is given as ``"<file>#<track>"``.
 
 	group_sizes : list of int
 		The number of channels in each group, in the same order. Empty
@@ -105,18 +202,28 @@ def normalize_signal_groups(signals):
 	groups = []
 	for entry in signals:
 		if isinstance(entry, str):
-			flat.append(entry)
-			groups.append(1)
+			if is_figwig(entry):
+				tracks = FigWigReader(entry).tracks
+				flat.extend("{}#{}".format(entry, t['name']) for t in tracks)
+				groups.extend(_strand_groups(entry, tracks))
+			else:
+				flat.append(entry)
+				groups.append(1)
 		elif isinstance(entry, (list, tuple)):
 			if len(entry) == 0:
 				raise ValueError("signal group is empty")
+			n = len(flat)
 			for f in entry:
 				if not isinstance(f, str):
 					raise TypeError(
 						"signal group entries must be strings; got {!r}"
 						.format(type(f).__name__))
-				flat.append(f)
-			groups.append(len(entry))
+				if is_figwig(f):
+					flat.extend("{}#{}".format(f, t['name'])
+						for t in FigWigReader(f).tracks)
+				else:
+					flat.append(f)
+			groups.append(len(flat) - n)
 		else:
 			raise TypeError(
 				"signal entries must be str or list[str]; got {!r}"
@@ -630,7 +737,8 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 
 		Each group's channels share an orientation and get swapped under
 		reverse-complement augmentation; groups never bleed into one
-		another. See :func:`normalize_signal_groups`.
+		another. A figwig file can be given for all of its tracks, or as
+		``"<file>#<track>"`` for one. See :func:`normalize_signal_groups`.
 
 		A list of per-chromosome dictionaries is also accepted (one
 		dictionary per channel, in the same concatenation order produced
@@ -786,6 +894,9 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 		if signal_groups else None)
 	control_perm = (channel_permutation_from_groups(control_groups)
 		if control_groups else None)
+
+	signals = _open_signals(signals)
+	controls = _open_signals(controls)
 
 	X_peaks = extract_loci(loci=peaks, sequences=sequences,
 		signals=signals, in_signals=controls, chroms=chroms, in_window=in_window,

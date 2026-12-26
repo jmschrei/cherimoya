@@ -189,7 +189,7 @@ JSON schema (top-level keys, with defaults from
        validation and evaluation (see `cherimoya fit`_).
    * - ``signals``
      - ``null``
-     - Signal-track specification (BAM or bigWig files). Required.
+     - Signal-track specification (BAM, bigWig or figwig files). Required.
        Accepts either a flat list — in which case each entry is its
        own one-channel (unstranded) group — or a structured list whose
        entries are each a ``str`` (one-channel group) or a
@@ -204,7 +204,10 @@ JSON schema (top-level keys, with defaults from
        ``[["ctcf.+.bw", "ctcf.-.bw"]]`` is one group with one count
        prediction shared across both strands. A stranded pair has to be
        nested: ``["plus.bw", "minus.bw"]`` is two independent unstranded
-       groups. See :doc:`multi_task`.
+       groups. A figwig file gives every track it holds, and
+       ``"atlas.fw#ctcf.+"`` gives one of them; see
+       :ref:`figwig files <figwig-signals>`. MACS3 cannot read them, so
+       ``loci`` is required with them. See :doc:`multi_task`.
    * - ``controls``
      - ``null``
      - Optional list of control files. Same grouping rule as ``signals``.
@@ -919,11 +922,11 @@ JSON schema:
        columns that use negatives. The key may be left out.
    * - ``controls``
      - ``null``
-     - Optional list of control bigWigs (must match training). Same
+     - Optional list of control files (must match training). Same
        grouping rule as ``signals`` below.
    * - ``signals``
      - ``null``
-     - Signal bigWigs to score against (must match training). Accepts
+     - Signal files to score against (must match training). Accepts
        the same flat-or-grouped form as ``fit``'s ``signals``. The
        per-group count pooling used to compute count metrics is
        recovered from the loaded model's checkpoint, so passing the

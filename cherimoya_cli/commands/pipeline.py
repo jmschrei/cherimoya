@@ -17,6 +17,8 @@ def _validate_inputs(parameters):
 
 	import os
 
+	from cherimoya.io import _figwig_track
+
 	def _is_local(path):
 		return not path.startswith(("http://", "https://", "gs://", "s3://"))
 
@@ -29,7 +31,8 @@ def _validate_inputs(parameters):
 			for p in path:
 				_check(p, label)
 			return
-		if _is_local(path) and not os.path.exists(path):
+		if _is_local(path) and not os.path.exists(path) and \
+				_figwig_track(path) is None:
 			missing.append("{}: {}".format(label, path))
 
 	_check(parameters.get("sequences"), "sequences")
@@ -55,6 +58,7 @@ def run(args):
 
 	import pandas
 
+	from cherimoya.io import _figwig_track
 	from cherimoya.io import normalize_signal_groups
 
 	from . import attribute as attribute_cmd
@@ -155,7 +159,11 @@ def run(args):
 
 	ftypes = ".sam", ".bam", ".bed", ".bed.gz", ".tsv", ".tsv.gz"
 
-	if signal_files[0].endswith(ftypes):
+	# A figwig track is read as it is, whatever its name ends in.
+	def _is_reads(signal):
+		return signal.endswith(ftypes) and _figwig_track(signal) is None
+
+	if _is_reads(signal_files[0]):
 		if preprocess_parameters["verbose"]:
 			print("Step 0.2: Convert data to bigWigs")
 
@@ -198,7 +206,7 @@ def run(args):
 			parameters["signals"] = [[pname + ".+.bw", pname + ".-.bw"]]
 
 	if control_files is not None:
-		if control_files[0].endswith(ftypes):
+		if _is_reads(control_files[0]):
 			cmd_args = [
 				"figwig",
 				"bam2bw",

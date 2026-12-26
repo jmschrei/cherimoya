@@ -378,6 +378,38 @@ default is ``0``.
    not need to be involved in the joint step.
 
 
+.. _figwig-signals:
+
+Signals from a figwig file
+--------------------------
+
+A `figwig <https://github.com/jmschrei/figwig>`_ file holds many tracks,
+such as every experiment of an atlas, and ``figwig bam2fw`` writes one
+from BAM or fragment files. ``signals`` and ``controls`` take figwig
+files wherever they take bigWigs, and the two can be mixed:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - ``signals``
+     - Groups
+   * - ``["atlas.fw"]``
+     - Every track in the file, in the file's order. Each track is an
+       unstranded group, except that a ``+`` track followed by its ``-``
+       track is one stranded pair when the file records their strands,
+       as ``figwig bam2fw`` does without ``-u``.
+   * - ``[["ctcf.fw"]]``
+     - Every track in the file, in one group.
+   * - ``["atlas.fw#atac", ["atlas.fw#ctcf.+", "atlas.fw#ctcf.-"]]``
+     - The named tracks, grouped as bigWigs would be.
+
+The groups are in the order of the file's tracks, which
+``cherimoya.io.normalize_signal_groups(signals)`` lists. A file with a
+stranded track that is not beside its pair raises a ``ValueError``; name
+its tracks to group them.
+
+
 How signal groups affect training
 ---------------------------------
 
