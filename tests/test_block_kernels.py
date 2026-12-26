@@ -199,7 +199,7 @@ def test_model_matches_the_module_path(signal_groups, n_control_tracks, dtype,
 	X_ctl = (torch.rand(4, n_control_tracks, 600, device="cuda")
 		if n_control_tracks else None)
 
-	assert model._can_use_training_path(X, X_ctl)
+	assert model._can_use_products(X, X_ctl)
 	p0, c0, g0 = _model_gradients(model, X, X_ctl, dtype)
 	p1, c1, g1 = _model_gradients(model.eval(), X, X_ctl, dtype)
 
@@ -277,12 +277,12 @@ def test_dispatch():
 
 	model = _model()
 	X = torch.rand(2, 4, 400, device="cuda")
-	assert model._can_use_training_path(X, None)
-	assert not model._can_use_training_path(X.clone().requires_grad_(), None)
-	handle = model.blocks[1].register_forward_hook(lambda *args: None)
-	assert not model._can_use_training_path(X, None)
+	assert model._can_use_products(X, None)
+	assert not model._can_use_products(X.clone().requires_grad_(), None)
+	handle = model.blocks[-1].register_forward_hook(lambda *args: None)
+	assert not model._can_use_products(X, None)
 	handle.remove()
-	assert not _model(signal_groups=[1] * 20)._can_use_training_path(X, None)
+	assert not _model(signal_groups=[1] * 20)._can_use_products(X, None)
 
 
 class _Scale(torch.nn.Module):
@@ -300,7 +300,7 @@ def test_replaced_blocks_are_called(index):
 	for block in model.blocks:
 		for module in block.modules():
 			module.register_forward_hook(lambda *args: None)
-	assert not model._can_use_training_path(X, None)
+	assert not model._can_use_products(X, None)
 	p1, c1, _ = _model_gradients(model, X, None)
 	assert _error(p0, p1.double()) < 2e-3
 	assert _error(c0, c1.double()) < 2e-3
@@ -310,7 +310,7 @@ def test_replaced_head_runs_as_a_module():
 	model = _model()
 	model.fconv = torch.nn.Conv1d(64, 2, 75, padding=37, padding_mode="circular"
 		).cuda()
-	assert not model._can_use_training_path(torch.rand(2, 4, 400,
+	assert not model._can_use_products(torch.rand(2, 4, 400,
 		device="cuda"), None)
 
 

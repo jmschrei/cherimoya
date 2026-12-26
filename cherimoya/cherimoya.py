@@ -426,26 +426,29 @@ class Cherimoya(torch.nn.Module):
 
 		return self._forward_fn(X, X_ctl)
 
-	def _can_use_training_path(self, X, X_ctl):
+	def _can_use_products(self, X, X_ctl):
 		"""Return True iff the stem and the profile head run as products.
 
-		Like `CheriBlock._can_use_training_path`, this is for training mode
-		with gradients enabled and no hooks. `_block_kernels.supports_ends`
-		decides the rest from the input and the size of the head."""
+		This is for training mode, and for passes without gradients. The stem,
+		its GELU, the head and the last block are not called as modules, so
+		none of them can have a hook. `_block_kernels.supports_ends` decides the rest from
+		the input and the size of the head."""
 
 		return (HAS_TRITON
-			and self.training
-			and torch.is_grad_enabled()
+			and (self.training or not torch.is_grad_enabled())
 			and _is_same_padded(self.iconv)
 			and _is_same_padded(self.fconv)
-			and not _has_hooks(self.modules())
+			and type(self.igelu) is torch.nn.GELU
+			and self.igelu.approximate == 'tanh'
+			and not _has_hooks([self.iconv, self.igelu, self.fconv,
+				self.blocks[-1]])
 			and self.trimming >= 0
 			and (torch.is_autocast_enabled('cuda')
 				or X.dtype == self.iconv.weight.dtype)
 			and (X_ctl is None or not X_ctl.requires_grad)
 			and _block_kernels.supports_ends(X, self.fconv.weight))
 
-	def _forward_training(self, X, X_ctl, start, end):
+	def _forward_products(self, X, X_ctl, start, end):
 		"""`_forward_impl` on (N, L, C) tensors throughout.
 
 		The stem and the profile head are matrix products, and the head is
@@ -455,25 +458,39 @@ class Cherimoya(torch.nn.Module):
 		if torch.is_autocast_enabled('cuda'):
 			X = X.to(torch.get_autocast_dtype('cuda'))
 
+		inference = not torch.is_grad_enabled()
+		head = _block_kernels.head if inference else _block_kernels.HeadFunc.apply
+
 		L, reach = X.shape[2], self.fconv.weight.shape[2] // 2
-		X = self.igelu(_block_kernels.StemFunc.apply(X, self.iconv.weight,
-			self.iconv.bias))
+		if inference:
+			X = _block_kernels.stem(X, self.iconv.weight, self.iconv.bias)
+		else:
+			X = self.igelu(_block_kernels.StemFunc.apply(X, self.iconv.weight,
+				self.iconv.bias))
+
+		# Position `offset` of the sequence is the first one X holds.
+		offset = 0
 		for i in range(self.n_layers):
 			block = self.blocks[i]
-			if (i == self.n_layers - 1 and type(block) is CheriBlock
-				and block._can_use_training_path(X)):
-				X = block._forward_training(X, max(start - reach, 0),
-					min(end + reach, L))
-			else:
-				X = block(X)
+			if i == self.n_layers - 1 and type(block) is CheriBlock:
+				first, last = max(start - reach, 0), min(end + reach, L)
+				if block._can_use_inference_path(X):
+					X = block._forward_inference(X, first, last)
+					offset = first
+					break
+				if block._can_use_training_path(X):
+					X = block._forward_training(X, first, last)
+					break
+			X = block(X)
 
 		X_w_ctl = X
 		if X_ctl is not None:
-			X_w_ctl = torch.cat([X, X_ctl.transpose(1, 2).to(X.dtype)], dim=2)
-		y_profile = _block_kernels.HeadFunc.apply(X_w_ctl, self.fconv.weight,
-			self.fconv.bias, start, end)
+			X_ctl_ = X_ctl[:, :, offset:offset + X.shape[1]].transpose(1, 2)
+			X_w_ctl = torch.cat([X, X_ctl_.to(X.dtype)], dim=2)
+		y_profile = head(X_w_ctl, self.fconv.weight, self.fconv.bias,
+			start - offset, end - offset)
 
-		X = torch.mean(X[:, start:end].float(), dim=1)
+		X = torch.mean(X[:, start - offset:end - offset].float(), dim=1)
 		if X_ctl is not None:
 			X_ctl = torch.sum(X_ctl[:, :, start:end].float(), dim=(1, 2))
 			X = torch.cat([X, torch.log(X_ctl.unsqueeze(-1) + 1)], dim=-1)
@@ -511,8 +528,8 @@ class Cherimoya(torch.nn.Module):
 
 		start, end = self.trimming, X.shape[2] - self.trimming
 
-		if self._can_use_training_path(X, X_ctl):
-			return self._forward_training(X, X_ctl, start, end)
+		if self._can_use_products(X, X_ctl):
+			return self._forward_products(X, X_ctl, start, end)
 
 		X = self.igelu(self.iconv(X))
 		X = X.transpose(1, 2).contiguous()
