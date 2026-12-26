@@ -57,10 +57,14 @@ class EMA:
 	def update(self, model):
 		"""Update the shadow weights using the current model parameters."""
 
-		d = self.decay
-		for name, p in model.named_parameters():
-			if name in self.shadow:
-				self.shadow[name].mul_(d).add_(p.detach(), alpha=1.0 - d)
+		pairs = [(self.shadow[name], p.detach()) for name, p
+			in model.named_parameters() if name in self.shadow]
+		if len(pairs) == 0:
+			return
+
+		shadows, params = zip(*pairs)
+		torch._foreach_mul_(shadows, self.decay)
+		torch._foreach_add_(shadows, params, alpha=1.0 - self.decay)
 
 	@torch.no_grad()
 	def apply_shadow(self, model):

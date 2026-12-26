@@ -125,6 +125,13 @@ Training
   precisions on an H200. Runs in
   separate processes can still differ; see :ref:`what a seed fixes
   <reproducibility>`.
+* On a GPU, ``cherimoya fit`` orthogonalizes the projection matrices of
+  one shape together in its Muon step, rather than one at a time. A step of
+  the default model at a batch size of 64 on an H200 went from 15.0 to 13.1 ms
+  in float32 and from 9.4 to 7.8 ms in bfloat16, with ``compile_mode`` at
+  ``"default"``. Updates differ from the previous ones by bfloat16
+  rounding. Checkpoints of either version resume in the other, and training
+  on a CPU gives the same bits as before.
 
 Command line
 ~~~~~~~~~~~~

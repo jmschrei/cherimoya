@@ -158,6 +158,9 @@ the ``cherimoya`` CLI:
    * - ``tests/test_cheri_autotune.py``
      - The first backward at a shape no earlier test has used, which
        is the only way the autotune path can be exercised.
+   * - ``tests/test_muon.py``
+     - The batched Muon step's error against float64, its state dict,
+       and the grouped update of the weight average.
    * - ``tests/test_model.py``
      - Full Cherimoya forward/backward parity, no_grad ==
        grad-enabled equivalence, and save/load round trips.
