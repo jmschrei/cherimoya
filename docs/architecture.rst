@@ -6,7 +6,7 @@ profile data from DNA sequence. It pairs a ConvNeXt-style backbone with
 custom Triton GPU kernels and a training recipe designed for stability
 on noisy high-throughput genomics signals.
 
-This page describes the model, the Cheri Block, the three forward
+This page describes the model, the Cheri Block, the four forward
 paths, the loss design, and the training strategy. For measured
 runtimes see :doc:`benchmarks`.
 
@@ -141,22 +141,27 @@ close to the identity-prediction landscape rather than a noisy
 high-variance one.
 
 
-Three forward paths
--------------------
+Four forward paths
+------------------
 
-The Cheri Block has three forward implementations that produce
+The Cheri Block has four forward implementations that produce
 numerically equivalent output, dispatched automatically per-call:
 
 * **CPU fallback** on CPU input (pure PyTorch, differentiable,
   reference for the test suite).
-* **Training Triton kernel** on CUDA with gradients enabled
+* **Training function** on CUDA in training mode with gradients enabled,
+  when no submodule of the block has a hook or has been replaced
+  (``_block_kernels.BlockFunc`` runs the whole block as one
+  differentiable function and keeps only its input for the backward).
+* **Training Triton kernel** on CUDA with gradients enabled otherwise,
+  such as for attributions in evaluation mode
   (``FusedDilatedConvNormFunc`` fuses conv + norm; the MLP runs as
   standard PyTorch ops).
 * **Inference megakernel** on CUDA when ``torch.is_grad_enabled() ==
   False`` and ``expansion * n_filters % 16 == 0`` (fuses
   conv + norm + MLP + residual; bf16 dot products in the MLP).
 
-All three compute the same function, and a trained checkpoint runs
+All of them compute the same function, and a trained checkpoint runs
 through any of them, but they do not agree bitwise -- the differences
 below are what a stack of nine blocks accumulates from a different
 reduction order and, at reduced precision, a different rounding.
@@ -185,7 +190,9 @@ Measured on the default 9-layer, 128-filter model over a batch of 4
 sequences of 2114 bp, worst of three seeds, against a profile-logit
 scale of 0.73. Low precision is exercised with ``torch.autocast``
 rather than by casting the model, since the count head casts its input
-to fp32.
+to fp32. The training function's outputs and gradients have the same error
+against float64 as the training kernel's; ``tests/test_block_kernels.py``
+checks both.
 
 For the kernel-level implementation, the autotune config space, and
 the inference-megakernel weight-cache details, see :doc:`api/cheri`.
@@ -358,12 +365,12 @@ On CPU two runs with the same seed are bitwise identical, in separate
 processes and at different ``torch.set_num_threads`` values.
 
 On a GPU, repeated passes over the same input in one process are bitwise
-identical: the fused convolution + normalization kernels sum each
-example's statistics over chunks of the length in a fixed order.
-For most widths (see :doc:`api/cheri`) those kernels also use the same
-configuration in every process. Separate processes can still differ,
-because Triton's autotuning elsewhere, ``torch.compile`` and cuDNN (``torch.backends.cudnn.benchmark`` is on) each choose kernels
-by timing them, and different kernels round differently. With
+identical: the training kernels add up their sums over chunks of the
+length in a fixed order. For most widths (see :doc:`api/cheri`) those
+kernels also use the same configuration in every process. Separate
+processes can still differ, because Triton's autotuning elsewhere,
+``torch.compile`` and cuDNN (``torch.backends.cudnn.benchmark`` is on)
+each choose kernels by timing them, and different kernels round differently. With
 ``compile`` on, the default, runs with the same seed start from the same
 weights, see the same examples and then diverge. A single step differs
 only in the last bits, but training compounds that difference, so the gap

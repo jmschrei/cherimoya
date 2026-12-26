@@ -27,7 +27,11 @@ selected automatically based on input device and grad state:
      Falls back to the training path when its shape constraints don't
      hold so that any existing model configuration keeps working.
 
-The three paths compute the same function but do not agree bitwise. On
+  4. Training function — the whole block as one differentiable function
+     (`_block_kernels.py`), used on CUDA in training mode with gradients
+     enabled and no hooks. Keeps only the block's input for the backward.
+
+The four paths compute the same function but do not agree bitwise. On
 the default 9-layer, 128-filter model over 2114bp, the largest max-abs
 difference on the profile logits is 2.5e-04 at fp32 against a logit
 scale of 0.73, 5.9e-04 under fp16 autocast and 5.0e-03 under bf16
@@ -132,6 +136,7 @@ def _cheri_conv_norm_cpu(x, w, dilation, eps=CONV_NORM_EPS):
 
 if HAS_TRITON:
 	from . import _conv_norm_kernels
+	from . import _block_kernels
 
 	###
 	# FWD-BWD KERNELS FOR TRAINING AND GRADIENTS
@@ -864,6 +869,13 @@ class FusedDilatedConvNorm(torch.nn.Module):
 		return fused_dilated_conv_norm(X, self.conv_weight, self.dilation)
 
 
+def _has_hooks(modules):
+	"""Whether any of the modules has a forward or backward hook."""
+
+	return any(m._forward_hooks or m._forward_pre_hooks or m._backward_hooks
+		or m._backward_pre_hooks for m in modules)
+
+
 def _rename_conv_key(module, destination, prefix, _local_metadata):
 	"""Emit the depthwise weight under its pre-submodule name.
 
@@ -919,11 +931,15 @@ class CheriBlock(torch.nn.Module):
 
 	Forward dispatch
 	----------------
-	The block selects one of three implementations per forward call:
+	The block selects one of four implementations per forward call:
 
 	* CPU input → pure-PyTorch path (always; differentiable reference).
-	* CUDA input + ``torch.is_grad_enabled()`` → training Triton path
-	  (``FusedDilatedConvNormFunc`` for conv+norm, PyTorch MLP).
+	* CUDA input + ``torch.is_grad_enabled()`` + training mode → the whole
+	  block as one differentiable function (``_block_kernels.BlockFunc``),
+	  which keeps only the block's input for the backward. See
+	  ``_can_use_training_path``.
+	* CUDA input + ``torch.is_grad_enabled()`` otherwise → training Triton
+	  path (``FusedDilatedConvNormFunc`` for conv+norm, PyTorch MLP).
 	* CUDA input + no_grad + ``expansion * n_filters % 16 == 0`` →
 	  fully fused inference megakernel (~2x faster, bf16 MLP dots).
 	  Any case that fails these conditions falls back to the training
@@ -1113,6 +1129,37 @@ class CheriBlock(torch.nn.Module):
 			and hidden % 16 == 0
 			and self.n_filters >= 16)
 
+	def _can_use_training_path(self, X):
+		"""Return True iff the block runs as one differentiable function.
+
+		That function computes the same terms as the module path and adds
+		some of them up in another order, so the two differ by
+		floating-point rounding. It keeps no intermediate tensor and calls
+		none of the submodules, so it is only used in training mode, with
+		gradients enabled, and when no submodule has a hook or has been
+		replaced by another type. The GPU and the shape of the input decide
+		the rest, in `_block_kernels.supports`."""
+
+		return (HAS_TRITON
+			and self.training
+			and torch.is_grad_enabled()
+			and type(self.conv) is FusedDilatedConvNorm
+			and type(self.linear1) is torch.nn.Linear
+			and type(self.linear2) is torch.nn.Linear
+			and type(self.activation) is torch.nn.GELU
+			and self.activation.approximate == 'tanh'
+			and not _has_hooks(self.children())
+			and self.linear1.bias is None and self.linear2.bias is None
+			and _block_kernels.supports(X, self.conv.conv_weight,
+				self.linear1.weight))
+
+	def _forward_training(self, X, start, end):
+		"""Rows [start, end) of the block's output, as one function."""
+
+		return _block_kernels.BlockFunc.apply(X.contiguous(),
+			self.conv.conv_weight, self.linear1.weight, self.linear2.weight,
+			self.dilation, self.residual_scale, CONV_NORM_EPS, start, end)
+
 	def _cast_weights(self, X):
 		"""Return the MLP weights cast to the dot dtype, with
 		residual_scale folded into the second weight.
@@ -1171,6 +1218,9 @@ class CheriBlock(torch.nn.Module):
 			w1, w2 = self._cast_weights(X)
 			return _fwd_inf_forward(X, self.conv.conv_weight, self.dilation,
 				w1, w2)
+
+		if self._can_use_training_path(X):
+			return self._forward_training(X, 0, X.shape[1])
 
 		X_conv = self.conv(X)
 		X_mlp = self.linear2(self.activation(self.linear1(X_conv)))

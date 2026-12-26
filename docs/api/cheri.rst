@@ -196,6 +196,48 @@ width tile) in 16, 32, 64, ``num_warps`` in 4, 8 and ``num_stages`` in
 hidden tile a divisor of ``expansion * n_filters``.
 
 
+Training function
+-----------------
+
+In training mode on a CUDA GPU, with gradients enabled, a block runs as
+one differentiable function instead of through its submodules. The
+functions live in ``cherimoya/_block_kernels.py`` and are not part of the
+public API, but the behavior is observable:
+
+* It keeps the block's input and two sums per example for the backward,
+  and computes everything else again. The module path keeps six tensors
+  the size of the input.
+* It runs for float32, bfloat16 and float16 inputs with 16 to 256
+  filters and an ``expansion`` of 1 to 4, on NVIDIA GPUs of compute
+  capability 8.0 (Ampere) or newer. Other blocks use the module path.
+* Hooks need the submodules, so a block with a hook on any of them, or
+  with one replaced by another type, uses the module path. So does
+  evaluation mode, which attributions run in.
+* It adds up the same terms as the module path in another order, so the
+  two differ by floating-point rounding, with the same error against
+  float64.
+* A second derivative through it raises an error.
+
+:class:`~cherimoya.Cherimoya` runs its stem and its profile head as
+matrix products under the same conditions, when no module of the model
+has a hook, the input needs no gradient and the output channels times the
+75 taps are at most 1,024. The head is only computed at the positions the
+model returns, and the last block's output only where the two heads read
+it.
+
+* ``_block_forward_kernel`` — the normalized convolution, both linear
+  layers, the GELU and the residual, without writing the hidden layer to
+  memory. Above 128 filters it runs out of registers, and separate
+  products are used.
+* ``_hidden_kernel`` — in the backward, the GELU and its gradient, in
+  place, and the two sums the normalization's backward needs, taken over
+  the hidden layer.
+* ``_block_gradient_kernel`` — ``dx``, with the residual's gradient
+  added, and ``dw``, stepping along the length by the dilation.
+
+The matrix products of the backward run in cuBLAS.
+
+
 Inference megakernel
 --------------------
 
