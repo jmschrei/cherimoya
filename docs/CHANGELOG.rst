@@ -165,8 +165,9 @@ Prediction
   over the GPU rather than three. An H200 skips the autotuning of the
   blocks' kernels, which took most of the first call.
 * The predictions of existing models change by floating-point rounding.
-  Over 50 trained models in float32, the error of the profile logits and
-  of the log-counts against float64 is the same as before in the median.
+  Over 50 trained models in float32, the error against float64 is 1.00
+  times the previous one in the median for the profile logits and 1.01
+  times for the log-counts, and at most 1.11 and 1.28 times.
 
 Command line
 ~~~~~~~~~~~~
