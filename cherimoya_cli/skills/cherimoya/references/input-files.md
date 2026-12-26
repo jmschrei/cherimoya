@@ -40,6 +40,11 @@ The measured coverage the model learns to predict. Two forms:
   (10x-style) need the `-f`/`fragments` flag.
 - **Coverage tracks: `.bw`, `.bigwig`** — already processed; used directly,
   conversion skipped.
+- **Figwig files: `.fw`** — many tracks in one file; used directly, but `loci`
+  must be given (MACS3 cannot read them). `["atlas.fw"]` is every track, each its
+  own group except `+`/`-` pairs whose strands the file records;
+  `[["ctcf.fw"]]` is every track in one group; `"atlas.fw#ctcf.+"` is one track.
+  Check the grouping with `cherimoya.io.normalize_signal_groups(signals)`.
 
 Confirm with the user:
 - **Reads or fragments?** A `.bam` almost always holds **aligned reads**; a

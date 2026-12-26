@@ -104,6 +104,13 @@ Training
   :func:`~cherimoya.performance.calculate_performance_measures` take
   signals of any dtype. The ``tangermeme`` requirement is now 1.8.0,
   whose ``extract_loci`` reads into a given dtype.
+* ``signals`` and ``controls`` take figwig files, in
+  :func:`~cherimoya.io.PeakGenerator`, ``cherimoya fit``, ``cherimoya
+  evaluate`` and ``cherimoya pipeline``, alone or mixed with bigWigs. A
+  file's path gives every track in it, pairing the strands it records,
+  and ``"<file>#<track>"`` gives one track. A file with more than one
+  track raised a ``ValueError`` before, since each path was counted as one
+  channel. The ``figwig`` requirement is now 0.4.0.
 
 Command line
 ~~~~~~~~~~~~

@@ -145,3 +145,27 @@ def test_conversion_writes_the_bigwigs_the_fit_json_names(unstranded,
 		values = read_bigwig([str(tmp_path / name) for name in signals[0]],
 			"chr1", [0], 1000)[0]
 		numpy.testing.assert_array_equal(values, expected)
+
+
+def test_figwig_signals_pass_the_check_and_skip_conversion(tmp_path,
+	run_pipeline):
+	"""A figwig file, and a track of one, are read as they are, and a track of
+	a file that is absent is reported as missing."""
+
+	from figwig import write_figwig
+
+	path = str(tmp_path / "tracks.fw")
+	write_figwig(path, {"chr1": 100}, ["a.bed", "ctl"], "chr1", [0],
+		numpy.ones((1, 2, 100), dtype=numpy.uint8))
+
+	signals = [path + "#a.bed"]
+	commands = _run(run_pipeline, signals=signals, controls=[path])
+	assert _conversions(commands) == []
+	with open(tmp_path / "demo.fit.json") as handle:
+		written = json.load(handle)
+	assert written["signals"] == signals
+	assert written["controls"] == [path]
+
+	missing = str(tmp_path / "absent.fw") + "#a"
+	with pytest.raises(FileNotFoundError, match="signals: " + missing):
+		run_pipeline(signals=[missing])

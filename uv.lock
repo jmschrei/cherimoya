@@ -470,7 +470,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "bpnet-lite", specifier = ">=1.0.0" },
-    { name = "figwig", extras = ["bam2bw"], specifier = ">=0.1.0" },
+    { name = "figwig", extras = ["bam2bw"], specifier = ">=0.4.0" },
     { name = "furo", marker = "extra == 'docs'", specifier = ">=2024.1" },
     { name = "h5py", specifier = ">=3.7.0" },
     { name = "lightning", specifier = ">=2.6.1" },

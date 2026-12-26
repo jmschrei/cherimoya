@@ -105,6 +105,7 @@ def run(args):
 
 	from cherimoya import Cherimoya
 	from cherimoya.io import PeakGenerator, normalize_signal_groups
+	from cherimoya.io import _open_signals
 	from cherimoya.training import fit
 
 	from tangermeme.io import _interleave_loci
@@ -207,8 +208,8 @@ def run(args):
 
 	valid_data = extract_loci(
 		sequences=parameters["sequences"],
-		signals=signal_files,
-		in_signals=control_files,
+		signals=_open_signals(signal_files),
+		in_signals=_open_signals(control_files),
 		loci=parameters["loci"],
 		chroms=parameters["validation_chroms"],
 		in_window=parameters["in_window"],
@@ -231,8 +232,8 @@ def run(args):
 		parameters["negatives"], parameters["validation_chroms"])) > 0:
 		negative_data = extract_loci(
 			sequences=parameters["sequences"],
-			signals=signal_files,
-			in_signals=control_files,
+			signals=_open_signals(signal_files),
+			in_signals=_open_signals(control_files),
 			loci=parameters["negatives"],
 			chroms=parameters["validation_chroms"],
 			in_window=parameters["in_window"],

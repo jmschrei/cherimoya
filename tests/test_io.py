@@ -10,6 +10,8 @@ import torch
 from cherimoya.io import (PeakGenerator, PeakNegativeSampler,
 	ShardedEpochSampler, normalize_signal_groups, channel_permutation_from_groups,
 	_validate_signal_groups)
+from cherimoya.io import _figwig_track
+from cherimoya.io import _open_signals
 from cherimoya.io import _sum_counts
 from cherimoya.io import _take_rows_inplace
 
@@ -1279,3 +1281,112 @@ def test_peak_generator_warns_when_the_dtype_changes_a_value(tracks):
 
 	with pytest.warns(TangermemeWarning, match="capped"):
 		PeakGenerator(**tracks, signal_dtype='int16')
+
+
+# --------- Signals from figwig files ---------------------------------------
+
+@pytest.fixture(scope="module")
+def figwigs(tracks, tmp_path_factory):
+	"""The four tracks of `tracks` in figwig files: all of them in one, with
+	the strands of the pair recorded, and the pair alone in a folder and under
+	track names that hold a '#'."""
+
+	from figwig import read_bigwig
+	from figwig import write_figwig
+
+	folder = tmp_path_factory.mktemp("figwigs")
+	(folder / "run#1").mkdir()
+	names = [tracks["signals"][0], *tracks["signals"][1], tracks["controls"][0]]
+	values = read_bigwig(names, "chr1", [0], 6000)
+	pair = [{"name": "b.+", "strand": "+"}, {"name": "b.-", "strand": "-"}]
+
+	paths = {"all": str(folder / "all.fw"), "pair": str(folder / "pair.fw"),
+		"hash": str(folder / "run#1" / "pair.fw"), "split": str(folder /
+		"split.fw")}
+	for key, records, columns in (("all", ["a", *pair, "ctl"], [0, 1, 2, 3]),
+		("pair", pair, [1, 2]), ("hash", ["b#+", "b#-"], [1, 2]),
+		("split", [pair[0], "a", pair[1]], [1, 0, 2])):
+		write_figwig(paths[key], {"chr1": 6000}, records, "chr1", [0],
+			values[:, columns])
+	return paths
+
+
+def test_normalize_signal_groups_expands_figwig_files(figwigs):
+	f, pair = figwigs["all"], figwigs["pair"]
+	expanded = [f + "#a", f + "#b.+", f + "#b.-", f + "#ctl"]
+
+	assert normalize_signal_groups([f]) == (expanded, [1, 2, 1])
+	assert normalize_signal_groups([[f]]) == (expanded, [4])
+	assert normalize_signal_groups(["x.bw", [pair], f + "#a"]) == (["x.bw",
+		pair + "#b.+", pair + "#b.-", f + "#a"], [1, 2, 1])
+
+	# Without recorded strands every track is a group, and a flat list that
+	# has been expanded once is not expanded again.
+	flat, groups = normalize_signal_groups([figwigs["hash"]])
+	assert groups == [1, 1]
+	assert normalize_signal_groups(flat) == (flat, groups)
+
+
+def test_normalize_signal_groups_refuses_an_unpaired_strand(figwigs):
+	with pytest.raises(ValueError, match=r"'b\.\+'.*not part of"):
+		normalize_signal_groups([figwigs["split"]])
+
+	flat, groups = normalize_signal_groups([[figwigs["split"] + "#b.+",
+		figwigs["split"] + "#b.-"], figwigs["split"] + "#a"])
+	assert groups == [2, 1]
+
+
+def test_figwig_track_finds_the_file_in_the_name(figwigs, tmp_path):
+	f, hashed = figwigs["all"], figwigs["hash"]
+	assert _figwig_track(f + "#b.+") == (f, "b.+")
+	assert _figwig_track(hashed + "#b#+") == (hashed, "b#+")
+
+	(tmp_path / "x#1.bw").write_text("")
+	for other in (f, hashed, str(tmp_path / "x#1.bw"), "absent.fw#a", "a.bw",
+		{"chr1": 0}):
+		assert _figwig_track(other) is None
+
+
+def test_open_signals_reads_a_file_once_for_consecutive_tracks(figwigs):
+	f, pair = figwigs["all"], figwigs["pair"]
+	opened = _open_signals([f + "#ctl", f + "#a", "x.bw", f + "#a", f + "#a",
+		pair + "#b.-"])
+
+	assert opened[1] == "x.bw"
+	assert [(r.path, [t["name"] for t in r.tracks]) for r in opened
+		if r != "x.bw"] == [(f, ["ctl", "a"]), (f, ["a"]), (f, ["a"]),
+			(pair, ["b.-"])]
+	assert _open_signals(None) is None
+
+
+@pytest.mark.parametrize("dtype", ["float32", "uint16"])
+@pytest.mark.parametrize("form", ["named", "whole", "reordered", "mixed"])
+def test_peak_generator_from_figwig_files_gives_the_bigwig_examples(tracks,
+	figwigs, form, dtype):
+	"""However the tracks are given, the examples are the bigWigs' own, with
+	the strands swapped under reverse complement."""
+
+	f, pair = figwigs["all"], figwigs["pair"]
+	a, b = tracks["signals"]
+	signals, bigwigs = {
+		"named": ([f + "#a", [f + "#b.+", f + "#b.-"]], [a, b]),
+		"whole": ([pair], [b]),
+		"reordered": ([[f + "#b.+", f + "#b.-"], f + "#a"], [b, a]),
+		"mixed": ([a, [pair]], [a, b]),
+	}[form]
+
+	expected = PeakGenerator(**dict(tracks, signals=bigwigs), num_workers=0,
+		signal_dtype=dtype, control_dtype=dtype)
+	loader = PeakGenerator(**dict(tracks, signals=signals, controls=[f +
+		"#ctl"]), num_workers=0, signal_dtype=dtype, control_dtype=dtype)
+
+	assert loader.dataset._rc_flags.any()
+	for batch, batch0 in zip(loader, expected, strict=True):
+		for x, x0 in zip(batch, batch0, strict=True):
+			assert x.dtype == x0.dtype
+			assert torch.equal(x, x0)
+
+
+def test_peak_generator_names_a_missing_track(tracks, figwigs):
+	with pytest.raises(ValueError, match="absent"):
+		PeakGenerator(**dict(tracks, signals=[figwigs["all"] + "#absent"]))

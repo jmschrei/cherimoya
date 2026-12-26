@@ -115,8 +115,9 @@ checks.
        used by the marginalize subcommand.
    * - ``macs3``
      - Peak calling, invoked by the ``pipeline`` subcommand.
-   * - ``figwig[bam2bw]`` (≥ 0.1.0)
-     - BAM/SAM/fragment file → bigWig conversion with the
+   * - ``figwig[bam2bw]`` (≥ 0.4.0)
+     - Reading signals from figwig files, and
+       BAM/SAM/fragment file → bigWig conversion with the
        ``figwig bam2bw`` command; used by the ``pipeline`` subcommand
        and supports remote input URLs.
    * - ``modisco`` (≥ 2.0)

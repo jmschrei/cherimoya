@@ -19,6 +19,7 @@ def run(args):
 
 	from cherimoya import Cherimoya
 	from cherimoya import ControlWrapper
+	from cherimoya.io import _open_signals
 	from cherimoya.io import _sum_counts
 	from cherimoya.io import _to_float
 	from cherimoya.io import channel_permutation_from_groups
@@ -33,8 +34,8 @@ def run(args):
 
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
-	parameters["signals"] = signal_files
-	parameters["controls"] = control_files
+	parameters["signals"] = _open_signals(signal_files)
+	parameters["controls"] = _open_signals(control_files)
 
 	measure_names = [
 		"profile_mnll",
