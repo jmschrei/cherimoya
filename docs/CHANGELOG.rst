@@ -150,6 +150,24 @@ Training
   than 16 run as before, as does evaluation mode, so existing models'
   predictions and attributions do not change.
 
+Prediction
+~~~~~~~~~~
+
+* Predictions on a GPU under ``torch.no_grad()`` are faster. For the
+  default model on an H200 with ``compile_mode="default"``, a batch of 64
+  went from 2.66 to 1.43 ms in float32 and from 1.91 to 1.26 ms in
+  bfloat16, and a batch of 512 from 17.8 to 9.7 ms and from 12.9 to 8.0
+  ms. Peak memory in float32 fell from 232 to 166 MiB at a batch of 64;
+  in bfloat16 it is about the same. The stem and its GELU are one kernel,
+  the profile head is a matrix product over the positions the model
+  returns when there are at most 13 output channels, the last block
+  computes only the rows the heads read, and each block makes two passes
+  over the GPU rather than three. An H200 skips the autotuning of the
+  blocks' kernels, which took most of the first call.
+* The predictions of existing models change by floating-point rounding.
+  Over 50 trained models in float32, the error of the profile logits and
+  of the log-counts against float64 is the same as before in the median.
+
 Command line
 ~~~~~~~~~~~~
 

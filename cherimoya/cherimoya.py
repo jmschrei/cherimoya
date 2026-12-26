@@ -431,8 +431,8 @@ class Cherimoya(torch.nn.Module):
 
 		This is for training mode, and for passes without gradients. The stem,
 		its GELU, the head and the last block are not called as modules, so
-		none of them can have a hook. `_block_kernels.supports_ends` decides the rest from
-		the input and the size of the head."""
+		none of them can have a hook. `_block_kernels.supports_ends` decides
+		the rest from the input and the size of the head."""
 
 		return (HAS_TRITON
 			and (self.training or not torch.is_grad_enabled())

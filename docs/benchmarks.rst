@@ -21,9 +21,8 @@ Forward timing
 --------------
 
 Per-call latency (ms) for a single :class:`~cherimoya.CheriBlock` at
-``L=1024, C=128, dilation=4``. ``training-fwd`` is the grad-enabled
-training path (eager PyTorch MLP on top of the fused conv+norm Triton
-kernel). The two right-most columns dispatch the inference megakernel;
+``L=1024, C=128, dilation=4``, the mean of two runs. ``training-fwd`` is
+the forward of the training function. The two right-most columns dispatch the inference megakernel;
 the right-most one shows what happens when the model is left in
 training mode but called under ``torch.no_grad()``.
 
@@ -38,49 +37,49 @@ training mode but called under ``torch.no_grad()``.
      - megakernel, no ``.eval()``
    * - N=16
      - fp32
-     - 0.101
-     - **0.065**
-     - 0.080 (+24%)
+     - 0.110
+     - **0.047**
+     - 0.063 (+34%)
    * -
      - bf16
-     - 0.104
-     - **0.062**
-     - 0.068 (+9%)
+     - 0.130
+     - **0.045**
+     - 0.052 (+16%)
    * -
      - fp16
-     - 0.102
-     - **0.062**
-     - 0.068 (+10%)
+     - 0.126
+     - **0.043**
+     - 0.048 (+12%)
    * - N=64
      - fp32
-     - 0.199
-     - **0.074**
-     - 0.081 (+10%)
+     - 0.132
+     - **0.075**
+     - 0.084 (+12%)
    * -
      - bf16
-     - 0.108
-     - **0.062**
-     - 0.069 (+10%)
+     - 0.169
+     - **0.055**
+     - 0.058 (+5%)
    * -
      - fp16
-     - 0.107
-     - **0.062**
-     - 0.068 (+10%)
+     - 0.168
+     - **0.055**
+     - 0.057 (+4%)
    * - N=512
      - fp32
-     - 1.337
-     - **0.498**
-     - 0.505 (+2%)
+     - 0.742
+     - **0.474**
+     - 0.483 (+2%)
    * -
      - bf16
-     - 0.707
-     - **0.347**
-     - 0.349 (+1%)
+     - 0.712
+     - **0.369**
+     - 0.372 (+1%)
    * -
      - fp16
-     - 0.706
-     - **0.347**
-     - 0.353 (+2%)
+     - 0.713
+     - **0.367**
+     - 0.371 (+1%)
 
 The megakernel is dispatched automatically whenever
 ``torch.is_grad_enabled()`` is ``False`` and the MLP hidden width
@@ -90,15 +89,16 @@ megakernel path, also call ``.eval()`` on the model: this
 materializes the bf16 weight cast as a non-persistent buffer once,
 outside the compiled forward, so the cast is reused across calls
 instead of being recomputed every call. At small batch (N≤64) the
-no-eval inline-cast path adds ~9-24%; at production batch (N=512)
+no-eval inline-cast path adds 4-34%; at production batch (N=512)
 the overhead is ~1-2% because the per-call cast cost is a fixed
-~15 μs while the megakernel runtime scales with the batch. Training
+3 to 16 μs while the megakernel runtime scales with the batch. Training
 is unaffected by the eval cache — it only fires under no_grad.
 
 On the default 9-layer, 128-filter model over a batch of 4 sequences
-of 2114 bp, the three paths differ by at most **2.5e-04 max-abs** on
-the profile logits at fp32, against a logit scale of 0.73 -- 5.9e-04
-under fp16 autocast and 5.0e-03 under bf16 autocast. A trained
+of 2114 bp, the CPU, training-kernel and prediction paths differ by at
+most **1.1e-04 max-abs** on the profile logits at fp32, whose largest
+magnitude is 0.36 -- 3.0e-04 under fp16 autocast and 2.2e-03 under bf16
+autocast. A trained
 checkpoint runs through any path and gives predictions that agree to
 those bounds; they are not bitwise identical. :doc:`architecture` has
 the full table. Running the megakernel with bf16 or fp16 inputs
@@ -106,6 +106,72 @@ the full table. Running the megakernel with bf16 or fp16 inputs
 respectively, dominated by the reduced-precision MLP dot. The
 detailed breakdown of which path pairs agree to fp32 precision vs.
 the bf16 weight cast is in :doc:`architecture`.
+
+
+Whole-model prediction
+----------------------
+
+Time per call, and peak memory allocated on top of the model and its
+input, of the default 9-layer, 128-filter model on sequences of 2,114 bp
+on an H200, after ``.eval()``, under ``torch.no_grad()``, with
+``compile_mode="default"`` and PyTorch 2.16. Reduced precision is by
+``torch.autocast``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Batch
+     - dtype
+     - ms
+     - MiB
+   * - 1
+     - fp32
+     - 0.22
+     - 33
+   * -
+     - bf16
+     - 0.30
+     - 33
+   * -
+     - fp16
+     - 0.27
+     - 33
+   * - 8
+     - fp32
+     - 0.30
+     - 40
+   * -
+     - bf16
+     - 0.34
+     - 37
+   * -
+     - fp16
+     - 0.32
+     - 37
+   * - 64
+     - fp32
+     - 1.43
+     - 166
+   * -
+     - bf16
+     - 1.26
+     - 69
+   * -
+     - fp16
+     - 1.20
+     - 69
+   * - 512
+     - fp32
+     - 9.72
+     - 1,321
+   * -
+     - bf16
+     - 7.99
+     - 529
+   * -
+     - fp16
+     - 7.88
+     - 529
 
 
 Caveats
