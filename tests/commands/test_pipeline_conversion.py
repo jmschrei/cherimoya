@@ -169,3 +169,27 @@ def test_figwig_signals_pass_the_check_and_skip_conversion(tmp_path,
 	missing = str(tmp_path / "absent.fw") + "#a"
 	with pytest.raises(FileNotFoundError, match="signals: " + missing):
 		run_pipeline(signals=[missing])
+
+
+def test_a_track_that_is_not_in_its_figwig_file_is_named(tmp_path,
+	run_pipeline):
+	"""Every absent track is listed, from signals and controls, grouped or
+	not, before any step runs, and the tracks that exist are not."""
+
+	from figwig import write_figwig
+
+	path = str(tmp_path / "tracks.fw")
+	write_figwig(path, {"chr1": 100}, ["a.+", "a.-"], "chr1", [0],
+		numpy.ones((1, 2, 100), dtype=numpy.uint8))
+
+	with mock.patch("subprocess.run") as run, \
+			pytest.raises(FileNotFoundError) as error:
+		run_pipeline(dry_run=False, signals=[[path + "#a.+", path + "#a.x"]],
+			controls=[path + "#ctl", str(tmp_path / "absent.bw")])
+
+	run.assert_not_called()
+	assert str(error.value).split("\n  - ")[1:] == [
+		"signals: {0}#a.x (the file has no track 'a.x')".format(path),
+		"controls: {0}#ctl (the file has no track 'ctl')".format(path),
+		"controls: {}".format(tmp_path / "absent.bw"),
+	]

@@ -5,10 +5,11 @@
 def _validate_inputs(parameters):
 	"""Validate the inputs to the pipeline before any expensive work.
 
-	Checks that local files referenced by the JSON exist. Remote files
+	Checks that local files referenced by the JSON exist, and that a track
+	named as ``"<file>#<track>"`` is in its figwig file. Remote files
 	(http://, https://, gs://, s3://) are skipped because resolving them
 	requires network access. Raises FileNotFoundError listing every
-	missing path so users see all problems at once.
+	missing path and track so users see all problems at once.
 
 	The recursive ``_check`` walks lists, so it correctly handles the
 	grouped ``signals``/``controls`` form (``list`` of ``str`` or
@@ -17,12 +18,15 @@ def _validate_inputs(parameters):
 
 	import os
 
+	from figwig import FigWigReader
+
 	from cherimoya.io import _figwig_track
 
 	def _is_local(path):
 		return not path.startswith(("http://", "https://", "gs://", "s3://"))
 
 	missing = []
+	track_names = {}
 
 	def _check(path, label):
 		if path is None:
@@ -31,9 +35,20 @@ def _validate_inputs(parameters):
 			for p in path:
 				_check(p, label)
 			return
-		if _is_local(path) and not os.path.exists(path) and \
-				_figwig_track(path) is None:
+		if not _is_local(path) or os.path.exists(path):
+			return
+
+		track = _figwig_track(path)
+		if track is None:
 			missing.append("{}: {}".format(label, path))
+			return
+
+		fname, name = track
+		if fname not in track_names:
+			track_names[fname] = {t['name'] for t in FigWigReader(fname).tracks}
+		if name not in track_names[fname]:
+			missing.append("{}: {} (the file has no track {!r})".format(label,
+				path, name))
 
 	_check(parameters.get("sequences"), "sequences")
 	_check(parameters.get("loci"), "loci")
