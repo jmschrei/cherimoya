@@ -409,6 +409,13 @@ The groups are in the order of the file's tracks, which
 stranded track that is not beside its pair raises a ``ValueError``; name
 its tracks to group them.
 
+A figwig file records each track's dtype, and ``figwig bam2fw`` and
+``figwig bw2fw`` choose the narrowest that holds the track's values. When
+every signal is from a figwig file, training holds them in the narrowest
+dtype that holds all of the tracks used, so read counts take a half or a
+quarter of the memory they take from bigWigs. See ``signal_dtype`` in
+:doc:`cli`.
+
 
 How signal groups affect training
 ---------------------------------

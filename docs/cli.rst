@@ -374,22 +374,29 @@ Unspecified keys fall back to the fit-level defaults.
        PyTorch's default. PyTorch gives each loader worker one thread
        whatever this is set to.
    * - ``signal_dtype``
-     - ``"float32"``
+     - ``"auto"``
      - The dtype the signals are read into and held in, in host memory:
-       any integer or floating point dtype numpy and PyTorch share. With
-       many tracks the signals are most of the memory a fit uses.
+       ``"auto"``, or any integer or floating point dtype numpy and
+       PyTorch share. With many tracks the signals are most of the
+       memory a fit uses. ``"auto"`` holds signals that all come from
+       :ref:`figwig files <figwig-signals>`, which record each track's
+       dtype, in the narrowest dtype that holds every value of the
+       tracks used, up to float32. Any others are held in float32,
+       since a bigWig does not record whether its values are whole
+       numbers; set the dtype for bigWigs of read counts.
        ``"uint16"`` takes half of float32's and holds read counts up to
        65,535 exactly; ``"uint8"`` takes a quarter and holds them up to
        255. The bigWigs are read straight into the dtype, and each batch
        becomes float32 on the device, so counts the dtype holds exactly
        train the same model. Other values are capped to the dtype's range
        or rounded to the nearest value it holds, with a warning that
-       counts both, so keep ``"float32"`` for normalized or otherwise
-       fractional signal. Applies to the training and validation data and
+       counts both, so do not set an integer dtype for normalized or
+       otherwise fractional signal. Applies to the training and validation data and
        to the evaluations ``fit`` runs.
    * - ``control_dtype``
-     - ``"float32"``
-     - The same as ``signal_dtype``, for the ``controls``.
+     - ``"auto"``
+     - The same as ``signal_dtype``, for the ``controls``, which
+       ``"auto"`` looks at on their own.
    * - ``early_stopping``
      - ``null``
      - Stop after N consecutive epochs with no validation count
@@ -932,7 +939,7 @@ JSON schema:
        recovered from the loaded model's checkpoint, so passing the
        structured form is recommended but not required.
    * - ``signal_dtype`` / ``control_dtype``
-     - ``"float32"`` / ``"float32"``
+     - ``"auto"`` / ``"auto"``
      - The dtypes the signals and controls are read into and held in, as
        for ``fit``.
    * - ``chroms``

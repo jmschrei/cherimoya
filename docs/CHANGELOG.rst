@@ -91,8 +91,10 @@ Training
 * ``signal_dtype`` and ``control_dtype``, in
   :func:`~cherimoya.io.PeakGenerator`, ``fit_parameters`` and the
   ``cherimoya evaluate`` JSON, set the dtype the signals and controls are
-  read into and held in; the default for both is still float32, in which
-  every signal was held before. The bigWigs are read straight into the
+  read into and held in, float32 for every signal before. The default for
+  both, ``"auto"``, holds signals that all come from figwig files in the
+  narrowest dtype that holds every value of their tracks, up to float32,
+  and any others, bigWigs among them, in float32. The bigWigs are read straight into the
   dtype, batches reach the device in it, and each batch, or slice of the
   validation set, becomes float32 where it is used. With 1,024 bigWigs,
   1,000 training peaks, 2,000 negatives and 600 validation and 600 test

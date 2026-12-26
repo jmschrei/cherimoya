@@ -90,7 +90,8 @@ Quote these; don't guess others — read `defaults.py` or the docs.
   the first gradient grouping, at 0 to 2% of the step time on 4 GPUs. A
   different device count than the run that wrote the file is allowed and
   gives a close but not identical result.
-- Host memory: `signal_dtype` and `control_dtype` `float32`. Many tracks and
+- Host memory: `signal_dtype` and `control_dtype` `auto`: float32 for bigWigs,
+  the narrowest dtype that holds the tracks for figwig files. Many bigWigs and
   too little RAM: set `signal_dtype` to `"uint16"` (half the memory, exact for
   read counts up to 65,535) in `fit_parameters`. Never use an integer dtype for
   normalized or fractional bigWigs: values are rounded, with a warning.
