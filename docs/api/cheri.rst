@@ -214,8 +214,8 @@ public API, but the behavior is observable:
   with one replaced by another type, uses the module path. So does
   evaluation mode, which attributions run in.
 * It adds up the same terms as the module path in another order, so the
-  two differ by floating-point rounding, with the same error against
-  float64.
+  two differ by floating-point rounding. :doc:`/architecture` gives the
+  error of each against float64.
 * A second derivative through it raises an error.
 
 :class:`~cherimoya.Cherimoya` runs its stem and its profile head as

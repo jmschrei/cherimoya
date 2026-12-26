@@ -190,9 +190,12 @@ Measured on the default 9-layer, 128-filter model over a batch of 4
 sequences of 2114 bp, worst of three seeds, against a profile-logit
 scale of 0.73. Low precision is exercised with ``torch.autocast``
 rather than by casting the model, since the count head casts its input
-to fp32. The training function's outputs and gradients have the same error
-against float64 as the training kernel's; ``tests/test_block_kernels.py``
-checks both.
+to fp32. Against a float64 reference, over 50 trained
+models in float32 at a batch size of 2, the median relative error of the
+profile logits is 2.5e-04 with the training function and 2.3e-04 with the
+training kernel, and that of the gradients 5.3e-04 and 4.6e-04. The
+difference comes from the stem and the profile head, whose matrix products
+use TF32, which cuDNN does not for every shape.
 
 For the kernel-level implementation, the autotune config space, and
 the inference-megakernel weight-cache details, see :doc:`api/cheri`.

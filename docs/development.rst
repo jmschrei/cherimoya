@@ -163,9 +163,9 @@ the ``cherimoya`` CLI:
      - The fixed-warp training kernels return the bits of the
        autotuned ones, and a model using them traces as one graph.
    * - ``tests/test_block_kernels.py``
-     - The training function's outputs and gradients have the error
-       of the module path's against float64, and it runs only when no
-       hook or replaced module would be skipped.
+     - The training function's error against float64 stays within a
+       bound set by the module path's, and it runs only when no hook
+       or replaced module would be skipped.
    * - ``tests/test_model.py``
      - Full Cherimoya forward/backward parity, no_grad ==
        grad-enabled equivalence, and save/load round trips.
