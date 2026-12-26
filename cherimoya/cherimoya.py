@@ -490,7 +490,11 @@ class Cherimoya(torch.nn.Module):
 		y_profile = head(X_w_ctl, self.fconv.weight, self.fconv.bias,
 			start - offset, end - offset)
 
-		X = torch.mean(X[:, start - offset:end - offset].float(), dim=1)
+		X = X[:, start - offset:end - offset]
+		if inference:
+			X = _block_kernels.mean_positions(X)
+		else:
+			X = torch.mean(X, dim=1, dtype=torch.float32)
 		if X_ctl is not None:
 			X_ctl = torch.sum(X_ctl[:, :, start:end].float(), dim=(1, 2))
 			X = torch.cat([X, torch.log(X_ctl.unsqueeze(-1) + 1)], dim=-1)

@@ -47,6 +47,12 @@ def _error(y, expected):
 		/ expected.norm()).item()
 
 
+def _cpu(block, X):
+	block = copy.deepcopy(block).cpu()
+	with torch.no_grad():
+		return block(X.cpu())
+
+
 def _module_path(model):
 	"""A copy of the model whose stem has a hook, so it runs as modules."""
 
@@ -122,6 +128,55 @@ def test_input_is_not_modified_and_repeats_give_the_same_bits():
 	first, second = _predict(model, X), _predict(model, X)
 	assert torch.equal(X, X0)
 	assert all(torch.equal(a, b) for a, b in zip(first, second))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("length", [1, 1000, 1023, 1024, 1100, 8168])
+def test_mean_positions(length, dtype):
+	x = torch.randn(4, length + 20, 32, device="cuda", dtype=dtype)[:, 10:-10]
+	y = _block_kernels.mean_positions(x)
+	assert y.dtype == torch.float32
+	assert _error(y, x.double().mean(dim=1)) < 1e-6
+
+
+def test_mean_positions_takes_little_memory():
+	x = torch.randn(8, 8168, 128, device="cuda", dtype=torch.bfloat16)
+	before = torch.cuda.memory_allocated()
+	torch.cuda.reset_peak_memory_stats()
+	_block_kernels.mean_positions(x)
+	assert torch.cuda.max_memory_allocated() - before < x.nbytes / 8
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_cached_weights_give_the_bits_of_cast_ones(dtype):
+	block = CheriBlock(64, 8).cuda().eval()
+	X = torch.randn(3, 500, 64, device="cuda", dtype=dtype)
+	with torch.no_grad():
+		assert block._cast_weights(X)[0] is block._w1_eval_bf16
+		cached = block(X)
+		assert torch.equal(cached, block.train()(X))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("n_filters", [64, 128, 200, 256])
+def test_a_batch_of_one_matches_the_batch(n_filters, dtype):
+	block = CheriBlock(n_filters, 8).cuda().eval()
+	X = torch.randn(3, 500, n_filters, device="cuda", dtype=dtype)
+	with torch.no_grad():
+		assert _error(block(X[:1]), block(X)[:1]) < 1e-2
+
+
+@pytest.mark.parametrize("n_filters", [64, 256])
+def test_large_activations_stay_finite(n_filters):
+	block = CheriBlock(n_filters, 1).cuda().eval()
+	block.linear1.weight.data.mul_(1e4)
+	block.train().eval()
+	X = torch.randn(2, 300, n_filters, device="cuda")
+	with torch.no_grad():
+		y = block(X)
+	expected = _cpu(block, X)
+	assert torch.isfinite(y).all()
+	assert _error(y, expected) < 2e-2
 
 
 @pytest.mark.parametrize("name", ["iconv", "igelu", "fconv", "blocks.2"])

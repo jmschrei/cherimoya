@@ -599,6 +599,9 @@ def stem(x, w, b):
 	x, w = x.contiguous(), w.contiguous()
 	y = torch.empty((N, L, C), dtype=x.dtype, device=x.device)
 	BLOCK_L, BLOCK_W = (128, 32) if C <= 128 else (64, 16)
+	if N == 1:
+		# One example does not fill the GPU with larger tiles.
+		BLOCK_L, BLOCK_W = 16, 32
 	_stem_kernel[(triton.cdiv(L, BLOCK_L), N)](
 		x, w, b, y,
 		A * L, L, A, K, C,
@@ -612,17 +615,36 @@ def stem(x, w, b):
 def head(x, w, b, start, end):
 	"""The output of :class:`HeadFunc`, for a pass without gradients.
 
-	The outputs are computed a few at a time, so that their products have no
-	more columns than `x` has channels unless one output alone has more. The
-	split does not depend on the batch size, for which torch.compile would
-	compile again.
+	The outputs are computed a few at a time, so that their products take no
+	more than 1.5 times the memory of a float32 `x`, or twice that of a
+	16-bit one, unless one output alone takes more. The split does not depend
+	on the batch size, for which torch.compile would compile again.
 	"""
 
 	O, C, K = w.shape
-	size = max(1, C // K)
+	size = max(1, (3 * C // 2 if x.dtype == torch.float32 else C) // K)
 	y = [_head_products(x, w[i:i+size], b[i:i+size], start, end)
 		for i in range(0, O, size)]
 	return torch.cat(y, dim=1) if len(y) > 1 else y[0]
+
+
+def mean_positions(x):
+	"""The mean of a (N, L, C) input over its positions, in float32.
+
+	PyTorch allocates a buffer about the size of the input to reduce 1,024
+	positions or more on a GPU, so a longer input is summed in pieces.
+	"""
+
+	L, size = x.shape[1], 256
+	if L < 1024:
+		return torch.mean(x, dim=1, dtype=torch.float32)
+
+	n = L // size
+	pieces = x[:, :n*size].unflatten(1, (n, size))
+	y = pieces.sum(dim=2, dtype=torch.float32).sum(dim=1)
+	if L % size:
+		y = y + x[:, n*size:].sum(dim=1, dtype=torch.float32)
+	return y / L
 
 
 def _windows(x, K):

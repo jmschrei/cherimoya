@@ -537,10 +537,12 @@ if HAS_TRITON:
 
 	@triton.jit
 	def _fwd_inf_gelu(x):
-		# gelu(x) = 0.5*x*(1+tanh(u)); 1+tanh(u) = 2*sigmoid(2u);
-		# 2u = 2*sqrt(2/pi)*x*(1+0.044715*x^2). The sigmoid form is
-		# numerically stable (no manual exp(+/-inf) traps).
-		return x * tl.sigmoid(1.5957691216057308 * x * (1.0 + 0.044715 * x * x))
+		# gelu(x) = 0.5*x*(1+tanh(u)); 1+tanh(u) = 2/(1+exp(-2u));
+		# 2u = 2*sqrt(2/pi)*x*(1+0.044715*x^2). The constants include the
+		# log2(e) of an exp2. The square of a reciprocal square root takes
+		# fewer instructions than a division, and is 0 where exp2 is inf.
+		r = tl.rsqrt(1.0 + tl.exp2(-2.3022082 * x * (1.0 + 0.044715 * x * x)))
+		return x * r * r
 
 
 	@triton.autotune(
@@ -679,7 +681,15 @@ if HAS_TRITON:
 
 		x_norm = (conv - mean[:, None]) * rstd[:, None]
 		x_dot = x_norm.to(W1_ptr.dtype.element_ty)
-		acc = tl.zeros((BLOCK_M, BLOCK_C), dtype=tl.float32)
+
+		# Above 128 filters, the residual and the MLP's output together do not
+		# fit in the registers, so the MLP's output is added to the residual.
+		res_ptr = (Y_ptr if RECOMPUTE_CONV else Res_ptr) + offs_m[:, None] * C
+		if BLOCK_C > 128:
+			acc = tl.load(res_ptr + offs_c[None, :], mask=mask_lc,
+			              other=0.0).to(tl.float32)
+		else:
+			acc = tl.zeros((BLOCK_M, BLOCK_C), dtype=tl.float32)
 
 		tl.static_assert(H % BLOCK_HK == 0)
 		for h_start in range(0, H, BLOCK_HK):
@@ -690,13 +700,11 @@ if HAS_TRITON:
 			             mask=mask_c[None, :], other=0.0)
 			z = tl.dot(x_dot, w1, out_dtype=tl.float32)
 			h_post = _fwd_inf_gelu(z).to(W1_ptr.dtype.element_ty)
-			acc += tl.dot(h_post, w2, out_dtype=tl.float32)
+			acc = tl.dot(h_post, w2, acc, out_dtype=tl.float32)
 
-		res_ptr_base = Y_ptr if RECOMPUTE_CONV else Res_ptr
-		res = tl.load(res_ptr_base + offs_m[:, None] * C + offs_c[None, :],
-		              mask=mask_lc, other=0.0)
-
-		out = res + acc.to(Out_ptr.dtype.element_ty)
+		out = acc.to(Out_ptr.dtype.element_ty)
+		if BLOCK_C <= 128:
+			out += tl.load(res_ptr + offs_c[None, :], mask=mask_lc, other=0.0)
 		tl.store(Out_ptr + offs_o[:, None] * C + offs_c[None, :],
 		         out.to(Out_ptr.dtype.element_ty), mask=mask_lc)
 
@@ -707,13 +715,17 @@ if HAS_TRITON:
 	# on an H200, by RECOMPUTE_CONV and BLOCK_C: the fastest of a sweep, so
 	# that the first call does not have to compile and time every setting.
 	_FWD_INF_H200_SETTINGS = {
-		(False, 64): (64, 64, 4, 3),
+		(False, 64): (64, 64, 4, 2),
 		(False, 128): (64, 32, 4, 3),
-		(False, 256): (64, 32, 4, 2),
+		(False, 256): (128, 32, 8, 3),
 		(True, 64): (64, 64, 4, 2),
 		(True, 128): (64, 32, 4, 3),
 		(True, 256): (64, 32, 4, 2),
 	}
+
+	# The same for a batch of one with more than 128 filters. Its tiles are
+	# smaller, since one example does not fill the GPU.
+	_FWD_INF_H200_SINGLE_SETTINGS = (32, 64, 4, 3)
 
 	# The kernels without the autotuner. torch.compile cannot trace the
 	# attribute lookup.
@@ -774,6 +786,8 @@ if HAS_TRITON:
 		if _is_h200(x_res.device.index):
 			names = 'BLOCK_M', 'BLOCK_HK', 'num_warps', 'num_stages'
 			values = _FWD_INF_H200_SETTINGS.get((recompute_conv, BLOCK_C))
+			if N == 1 and BLOCK_C == 256:
+				values = _FWD_INF_H200_SINGLE_SETTINGS
 			if values is not None and H % values[1] == 0:
 				kernel = _fwd_inf_norm_mlp_kernel_fixed
 				settings = dict(zip(names, values))
@@ -1028,7 +1042,8 @@ class CheriBlock(torch.nn.Module):
 		# region), avoiding the cudagraph cache-overwrite pattern that an
 		# in-graph cache would trigger.
 		#   _w1_eval_bf16, _w2_eval_bf16: bf16 casts, used when X is fp32
-		#       (megakernel downcasts the MLP dot to bf16 for fp32 input).
+		#       (megakernel downcasts the MLP dot to bf16 for fp32 input)
+		#       or bf16.
 		#   _w2_eval_native: linear2.weight * residual_scale at the param's
 		#       native dtype, used when X.dtype matches the parameters
 		#       (X stays in the native dtype through the MLP). Avoids the
@@ -1192,7 +1207,7 @@ class CheriBlock(torch.nn.Module):
 		compiled region so they survive cudagraph replays. Two cache
 		entries cover the common cases:
 
-		- fp32 input (params fp32 → bf16 dot): returns the bf16 casts.
+		- fp32 or bf16 input (bf16 dot): returns the bf16 casts.
 		- input dtype matches param dtype (e.g. bf16 model + bf16 input):
 		  returns the parameter directly for w1 and the precomputed
 		  residual-folded buffer for w2.
@@ -1222,7 +1237,8 @@ class CheriBlock(torch.nn.Module):
 			self._eval_cache_version is not None
 			and self._eval_cache_version == self._weight_versions())
 
-		if X.dtype == torch.float32 and self._w1_eval_bf16 is not None and fresh:
+		if (X.dtype in (torch.float32, torch.bfloat16) and fresh
+			and self._w1_eval_bf16 is not None):
 			return self._w1_eval_bf16, self._w2_eval_bf16
 
 		if (self._w2_eval_native is not None and fresh
