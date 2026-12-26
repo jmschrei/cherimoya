@@ -13,6 +13,7 @@ import torch
 
 from bpnetlite.losses import MNLLLoss
 
+from .io import _to_float
 from .io import _validate_signal_groups
 
 
@@ -45,7 +46,8 @@ def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
 	----------
 	y: torch.Tensor, shape=(n, n_outputs, length)
 		The observed counts for each example across each strand/output and at each
-		position. This should likely be sparse integers.
+		position. This should likely be sparse integers, in any dtype. A dtype
+		other than float32 or float64 is converted to float32.
 
 	y_hat_logits: torch.Tensor, shape=(n, n_outputs, length)
 		The predicted *logits* for each example across each strand/output and at
@@ -116,6 +118,7 @@ def _mixture_loss_terms(y, y_hat_logits, y_hat_logcounts, labels=None,
 		The squared error on log(count+1) of each example.
 	"""
 
+	y = _to_float(y)
 	y_per_track = y.sum(dim=-1)
 
 	if signal_groups is not None:

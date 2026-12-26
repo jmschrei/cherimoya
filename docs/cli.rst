@@ -370,6 +370,23 @@ Unspecified keys fall back to the fit-level defaults.
        Raise it when training on the CPU, or set ``null`` to keep
        PyTorch's default. PyTorch gives each loader worker one thread
        whatever this is set to.
+   * - ``signal_dtype``
+     - ``"float32"``
+     - The dtype the signals are read into and held in, in host memory:
+       any integer or floating point dtype numpy and PyTorch share. With
+       many tracks the signals are most of the memory a fit uses.
+       ``"uint16"`` takes half of float32's and holds read counts up to
+       65,535 exactly; ``"uint8"`` takes a quarter and holds them up to
+       255. The bigWigs are read straight into the dtype, and each batch
+       becomes float32 on the device, so counts the dtype holds exactly
+       train the same model. Other values are capped to the dtype's range
+       or rounded to the nearest value it holds, with a warning that
+       counts both, so keep ``"float32"`` for normalized or otherwise
+       fractional signal. Applies to the training and validation data and
+       to the evaluations ``fit`` runs.
+   * - ``control_dtype``
+     - ``"float32"``
+     - The same as ``signal_dtype``, for the ``controls``.
    * - ``early_stopping``
      - ``null``
      - Stop after N consecutive epochs with no validation count
@@ -833,7 +850,8 @@ What changes and what does not:
   Every rank loads the whole training and validation set into host
   memory, runs ``num_workers`` loader workers of its own and gives
   PyTorch's CPU operations ``num_threads`` threads, so host memory,
-  workers and threads scale with ``devices``.
+  workers and threads scale with ``devices``. ``signal_dtype`` lowers
+  the memory of each copy.
 * **The schedule.** A step is one global batch whatever the number of
   devices, so ``max_epochs``, ``min_total_steps`` and the warmup and
   decay lengths mean the same thing on one GPU or several.
@@ -910,6 +928,10 @@ JSON schema:
        per-group count pooling used to compute count metrics is
        recovered from the loaded model's checkpoint, so passing the
        structured form is recommended but not required.
+   * - ``signal_dtype`` / ``control_dtype``
+     - ``"float32"`` / ``"float32"``
+     - The dtypes the signals and controls are read into and held in, as
+       for ``fit``.
    * - ``chroms``
      - ``["chr8", "chr20"]``
      - Held-out chromosomes.

@@ -88,6 +88,22 @@ Training
   from about 2.1 to 0.7 GB. The values it reports are unchanged, bit for
   bit, and a batch whose logits fit in 64 MB, 256 tracks or fewer with
   batches of 64, is scored as before.
+* ``signal_dtype`` and ``control_dtype``, in
+  :func:`~cherimoya.io.PeakGenerator`, ``fit_parameters`` and the
+  ``cherimoya evaluate`` JSON, set the dtype the signals and controls are
+  read into and held in; the default for both is still float32, in which
+  every signal was held before. The bigWigs are read straight into the
+  dtype, batches reach the device in it, and each batch, or slice of the
+  validation set, becomes float32 where it is used. With 1,024 bigWigs,
+  1,000 training peaks, 2,000 negatives and 600 validation and 600 test
+  loci, the peak host memory of ``cherimoya fit`` on a CPU went from 22.1
+  GB to 11.9 GB with ``"uint16"`` and 6.9 GB with ``"uint8"``, and the
+  model, logs and performance files were identical to float32's. Values
+  the dtype cannot hold are capped or rounded, with a warning.
+  :func:`~cherimoya.training.fit` and
+  :func:`~cherimoya.performance.calculate_performance_measures` take
+  signals of any dtype. The ``tangermeme`` requirement is now 1.8.0,
+  whose ``extract_loci`` reads into a given dtype.
 
 Command line
 ~~~~~~~~~~~~

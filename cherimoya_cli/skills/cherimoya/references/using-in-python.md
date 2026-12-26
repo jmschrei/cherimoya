@@ -187,6 +187,10 @@ Things to know:
   `X_valid`/`y_valid` (and `X_ctl_valid`) and pass `labels_valid` (1 per peak
   row, 0 per negative). The checkpoint is still chosen on the peaks' count
   Pearson.
+- For less host memory with many count tracks, pass `signal_dtype='uint16'` to
+  `PeakGenerator` and to `extract_loci` for `y_valid`; `control_dtype` does the
+  same for controls (`in_signal_dtype` in `extract_loci`). This is separate from
+  `fit`'s `dtype`, the training precision.
 - `dtype` is `'float32'`, `'bfloat16'` or `'float16'` (Lightning's `32-true`,
   `bf16-mixed`, `16-mixed`); anything else raises.
 - After `fit`, `model` holds the EMA weights **on the CPU** (Lightning moves it

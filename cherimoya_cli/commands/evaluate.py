@@ -19,6 +19,8 @@ def run(args):
 
 	from cherimoya import Cherimoya
 	from cherimoya import ControlWrapper
+	from cherimoya.io import _sum_counts
+	from cherimoya.io import _to_float
 	from cherimoya.io import channel_permutation_from_groups
 	from cherimoya.io import normalize_signal_groups
 	from cherimoya.performance import calculate_performance_measures
@@ -77,6 +79,8 @@ def run(args):
 		summits=parameters["summits"],
 		max_jitter=0,
 		ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
+		signal_dtype=parameters["signal_dtype"],
+		in_signal_dtype=parameters["control_dtype"],
 		verbose=parameters["verbose"],
 	)
 
@@ -103,6 +107,8 @@ def run(args):
 			exclusion_lists=parameters["exclusion_lists"],
 			max_jitter=0,
 			ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
+			signal_dtype=parameters["signal_dtype"],
+			in_signal_dtype=parameters["control_dtype"],
 			verbose=parameters["verbose"],
 		)
 		X_parts.append(negatives[0])
@@ -169,7 +175,7 @@ def run(args):
 	chunk = batch_size * max(1, _CHUNK_BYTES // (row_bytes * batch_size))
 	step = max(1, _CHUNK_BYTES // row_bytes)
 
-	observed = torch.cat([y.sum(dim=-1) for y in y_parts])
+	observed = torch.cat([_sum_counts(y, -1) for y in y_parts])
 	del y_parts
 
 	profile = {name: [] for name in profile_names}
@@ -178,7 +184,7 @@ def run(args):
 		for start in range(0, len(X), chunk):
 			end = start + chunk
 			logits_, logcounts_ = _predict(X[start:end],
-				None if X_ctl is None else X_ctl[start:end])
+				None if X_ctl is None else _to_float(X_ctl[start:end]))
 
 			for lo in range(start, min(end, n_peaks), step):
 				hi = min(lo + step, end, n_peaks)

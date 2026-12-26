@@ -107,6 +107,15 @@ Setting ``verbose=True`` prints per-step counts of filtered peaks and
 filtered negatives, which is the easiest way to verify the loader is
 seeing the data you expect.
 
+With many tracks, the signals are most of the host memory a run uses.
+``signal_dtype="uint16"`` reads the bigWigs straight into uint16, which
+takes half the memory of the default float32 and holds read counts up to
+65,535 exactly, and ``control_dtype`` does the same for the controls.
+Training converts each batch to float32 on the device, so the model is
+the one float32 signals give. Pass the same dtype as ``signal_dtype`` to
+``extract_loci`` for the validation data below. Keep float32 for
+normalized signal, whose fractions an integer dtype would round.
+
 
 Reproducible sampling
 ~~~~~~~~~~~~~~~~~~~~~
