@@ -98,3 +98,31 @@ def test_second_backward_matches_the_first(n_filters, length):
 		assert diff < 1e-5, \
 			"{} differs between calls: max-abs-diff={:.3e}".format(
 				name, diff)
+
+
+@pytest.mark.cuda
+@pytest.mark.triton
+@pytest.mark.parametrize("n_filters,length", FRESH_SHAPES)
+def test_repeated_passes_are_bitwise_identical(n_filters, length):
+	"""The normalization statistics are summed over chunks of the length, and
+	the sum must not depend on the order the chunks finish in.
+
+	A difference in the last bit of the mean is enough to change the gradient
+	of a linear layer by 1e-5 under TF32. The lengths here are several chunks,
+	and the passes are many because the order does not change on every one."""
+
+	torch.manual_seed(0)
+	block = CheriBlock(n_filters=n_filters, dilation=2).cuda()
+	x = torch.randn(2, length, n_filters, device="cuda")
+
+	first = None
+	for _ in range(200):
+		block.zero_grad(set_to_none=True)
+		x_ = x.clone().requires_grad_()
+		y = block(x_)
+		y.sum().backward()
+		got = [y.detach(), x_.grad] + [p.grad for p in block.parameters()]
+
+		if first is None:
+			first = got
+		assert all(torch.equal(a, b) for a, b in zip(first, got, strict=True))

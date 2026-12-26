@@ -114,6 +114,15 @@ Training
   track raised a ``ValueError`` before, since each path was counted as one
   channel. The ``figwig`` requirement is now 0.4.0.
 
+* Repeated GPU passes over the same input in one process now give the same
+  bits. The training kernels added each chunk's normalization statistics
+  with atomic adds, in whatever order the chunks finished, so the mean
+  could change in its last bit, and TF32 could turn that into a change of
+  about 1e-5 in a linear layer's gradient. Each chunk now stores its sum
+  and the sums are added in a fixed order. Step time is unchanged. Runs in
+  separate processes can still differ; see :ref:`what a seed fixes
+  <reproducibility>`.
+
 Command line
 ~~~~~~~~~~~~
 

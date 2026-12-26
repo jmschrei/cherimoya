@@ -354,21 +354,23 @@ to ``null`` does not turn seeding off — a seed is drawn, printed, and
 written into the generated evaluate JSONs, so a run made without
 planning to repeat it can still be repeated.
 
-What the seed does not buy is bitwise equality on CUDA. The fused
-convolution + normalization kernel accumulates its per-example
-statistics with relaxed atomic adds, so the order of that
-floating-point reduction varies between launches, and training runs
-with ``torch.backends.cudnn.benchmark`` enabled. Two seeded GPU runs
-start from the same weights and see the same examples, and then
-diverge. A single step differs only in the last bits, but training
-compounds that difference, so the gap between two same-seed GPU runs
-grows with the number of epochs rather than staying at rounding scale.
-They remain statistically equivalent models, not the same model.
-
 On CPU two runs with the same seed are bitwise identical, in separate
-processes and at different ``torch.set_num_threads`` values. If you
-need a training run you can reproduce exactly, that is the device to
-do it on.
+processes and at different ``torch.set_num_threads`` values.
+
+On a GPU, repeated passes over the same input in one process are bitwise
+identical: the fused convolution + normalization kernels sum each
+example's statistics over chunks of the length in a fixed order.
+Separate processes can still differ, because Triton, ``torch.compile``
+and cuDNN (``torch.backends.cudnn.benchmark`` is on) each choose kernels
+by timing them, and different kernels round differently. With
+``compile`` on, the default, runs with the same seed start from the same
+weights, see the same examples and then diverge. A single step differs
+only in the last bits, but training compounds that difference, so the gap
+between two runs grows with the number of epochs. They remain
+statistically equivalent models, not the same model. Three runs of a
+small model with ``compile`` off, in separate processes on one H200, were
+bitwise identical, but nothing guarantees it. If you need a training run
+you can reproduce exactly, use the CPU.
 
 The number of devices does not change which examples a step sees:
 with ``devices`` greater than 1, each device takes a contiguous slice

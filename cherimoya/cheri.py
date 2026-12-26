@@ -152,13 +152,12 @@ if HAS_TRITON:
 
 	@triton.autotune(
 		configs=_autotune_configs(),
-		key=['C', 'L'],
-		reset_to_zero=['Sum_ptr', 'Sq_sum_ptr']
+		key=['C', 'L']
 	)
 	@triton.jit
 	def _fwd_stats_kernel(
 		X_ptr, W_ptr, Y_ptr, Sum_ptr, Sq_sum_ptr,
-		stride_xn, dilation,
+		stride_xn, num_chunks, dilation,
 		L: tl.constexpr,
 		C: tl.constexpr,
 		BLOCK_C: tl.constexpr,
@@ -198,8 +197,9 @@ if HAS_TRITON:
 		block_sum = tl.sum(conv)
 		block_sq_sum = tl.sum(conv * conv)
 
-		tl.atomic_add(Sum_ptr + pid_n, block_sum, sem='relaxed')
-		tl.atomic_add(Sq_sum_ptr + pid_n, block_sq_sum, sem='relaxed')
+		chunk = pid_n * num_chunks + pid_l
+		tl.store(Sum_ptr + chunk, block_sum)
+		tl.store(Sq_sum_ptr + chunk, block_sq_sum)
 
 
 	@triton.jit
@@ -253,14 +253,13 @@ if HAS_TRITON:
 
 	@triton.autotune(
 		configs=_autotune_configs(),
-		key=['C', 'L'],
-		reset_to_zero=['Sum_dy_ptr', 'Sum_dy_xhat_ptr']
+		key=['C', 'L']
 	)
 	@triton.jit
 	def _bwd_stats_kernel(
 		dY_ptr, X_ptr, W_ptr, Mean_ptr, Rstd_ptr,
 		Conv_ptr, Sum_dy_ptr, Sum_dy_xhat_ptr,
-		stride_xn, dilation,
+		stride_xn, num_chunks, dilation,
 		L: tl.constexpr,
 		C: tl.constexpr,
 		BLOCK_C: tl.constexpr,
@@ -303,8 +302,9 @@ if HAS_TRITON:
 		dy_idx = dY_ptr + pid_n * stride_xn + offs * C + offs_c
 		dy = tl.load(dy_idx, mask=mask, other=0.0).to(tl.float32)
 
-		tl.atomic_add(Sum_dy_ptr + pid_n, tl.sum(dy), sem='relaxed')
-		tl.atomic_add(Sum_dy_xhat_ptr + pid_n, tl.sum(dy * x_hat), sem='relaxed')
+		chunk = pid_n * num_chunks + pid_l
+		tl.store(Sum_dy_ptr + chunk, tl.sum(dy))
+		tl.store(Sum_dy_xhat_ptr + chunk, tl.sum(dy * x_hat))
 
 
 	# `restore_value` is required, not an optimization: this kernel
@@ -435,8 +435,10 @@ if HAS_TRITON:
 
 			NUM_PARTIALS = triton.cdiv(L, BLOCK_L)
 
-			sum_buf = torch.zeros((N,), dtype=torch.float32, device=x.device)
-			sq_sum_buf = torch.zeros((N,), dtype=torch.float32, device=x.device)
+			# A sum per chunk, added up in a fixed order below, so that the same
+			# input gives the same bits whichever chunk finishes first.
+			sum_buf = torch.empty((N, NUM_PARTIALS), dtype=torch.float32, device=x.device)
+			sq_sum_buf = torch.empty((N, NUM_PARTIALS), dtype=torch.float32, device=x.device)
 
 			mean = torch.empty((N,), dtype=torch.float32, device=x.device)
 			rstd = torch.empty((N,), dtype=torch.float32, device=x.device)
@@ -445,12 +447,12 @@ if HAS_TRITON:
 
 			_fwd_stats_kernel[(N, NUM_PARTIALS)](
 				x, w, y, sum_buf, sq_sum_buf,
-				x.stride(0), dilation,
+				x.stride(0), NUM_PARTIALS, dilation,
 				L, C, BLOCK_C=BLOCK_C, BLOCK_L=BLOCK_L
 			)
 
 			_fwd_finalize_kernel[(N,)](
-				sum_buf, sq_sum_buf, mean, rstd,
+				sum_buf.sum(dim=1), sq_sum_buf.sum(dim=1), mean, rstd,
 				eps,
 				L, C,
 			)
@@ -476,8 +478,8 @@ if HAS_TRITON:
 
 			NUM_CHUNKS = triton.cdiv(L, BLOCK_L)
 
-			sum_dy = torch.zeros((N,), dtype=torch.float32, device=x.device)
-			sum_dy_xhat = torch.zeros((N,), dtype=torch.float32, device=x.device)
+			sum_dy = torch.empty((N, NUM_CHUNKS), dtype=torch.float32, device=x.device)
+			sum_dy_xhat = torch.empty((N, NUM_CHUNKS), dtype=torch.float32, device=x.device)
 
 			buf = torch.empty((N, L, C), dtype=torch.float32, device=x.device)
 			dx = torch.empty_like(x)
@@ -486,13 +488,13 @@ if HAS_TRITON:
 			_bwd_stats_kernel[(N, NUM_CHUNKS)](
 				dy, x, w, mean, rstd,
 				buf, sum_dy, sum_dy_xhat,
-				x.stride(0), ctx.dilation,
+				x.stride(0), NUM_CHUNKS, ctx.dilation,
 				L, C, BLOCK_C=BLOCK_C, BLOCK_L=BLOCK_L
 			)
 
 			_bwd_apply_kernel[(N, NUM_CHUNKS)](
 				dy, x, mean, rstd,
-				sum_dy, sum_dy_xhat,
+				sum_dy.sum(dim=1), sum_dy_xhat.sum(dim=1),
 				buf, dw,
 				x.stride(0), NUM_CHUNKS, ctx.dilation,
 				L, C, BLOCK_C=BLOCK_C, BLOCK_L=BLOCK_L

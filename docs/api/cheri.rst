@@ -95,8 +95,9 @@ The forward pass runs three Triton kernels in sequence:
 * ``_fwd_stats_kernel`` — runs over ``(N, num_chunks_of_L)``
   blocks. For each block it loads the three dilated taps, computes
   the convolved output and stores it into the output buffer ``y``,
-  and atomically accumulates per-example ``sum`` and ``sq_sum`` of
-  the convolved values into ``(N,)`` float32 buffers.
+  and stores the block's ``sum`` and ``sq_sum`` of the convolved
+  values into ``(N, num_chunks)`` float32 buffers, which are then
+  summed over the chunks in a fixed order.
 * ``_fwd_finalize_kernel`` — runs over ``(N,)``: turns the per-example
   ``sum``/``sq_sum`` into ``mean``/``rstd`` with the
   ``eps=1e-3`` numerical stability constant.
@@ -118,9 +119,9 @@ than caching it from the forward — trading a small amount of FLOPS
 for the activation memory of an extra ``(N, L, C)`` tensor:
 
 * ``_bwd_stats_kernel`` — recomputes the conv output ``conv = x0*w0
-  + x1*w1 + x2*w2``, stores it into a scratch buffer, and atomically
-  accumulates two per-example reductions: ``sum_dy`` and
-  ``sum_dy_xhat`` (where ``xhat = (conv - mean) * rstd``). These are
+  + x1*w1 + x2*w2``, stores it into a scratch buffer, and stores the
+  block's part of two per-example reductions, summed over the chunks
+  as in the forward: ``sum_dy`` and ``sum_dy_xhat`` (where ``xhat = (conv - mean) * rstd``). These are
   the two scalars the layer-norm backward needs.
 * ``_bwd_apply_kernel`` — uses ``sum_dy`` and ``sum_dy_xhat`` to
   compute ``d_conv = (rstd/count) * (count*dy - sum_dy - xhat *
