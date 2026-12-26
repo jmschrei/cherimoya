@@ -12,6 +12,7 @@ from cherimoya.io import (PeakGenerator, PeakNegativeSampler,
 	_validate_signal_groups)
 from cherimoya.io import _figwig_track
 from cherimoya.io import _open_signals
+from cherimoya.io import _resolve_dtype
 from cherimoya.io import _sum_counts
 from cherimoya.io import _take_rows_inplace
 
@@ -1390,3 +1391,63 @@ def test_peak_generator_from_figwig_files_gives_the_bigwig_examples(tracks,
 def test_peak_generator_names_a_missing_track(tracks, figwigs):
 	with pytest.raises(ValueError, match="absent"):
 		PeakGenerator(**dict(tracks, signals=[figwigs["all"] + "#absent"]))
+
+
+@pytest.mark.parametrize("dtypes,expected", [
+	(["uint8"], "uint8"),
+	(["uint8", "uint16"], "uint16"),
+	(["int8", "uint8"], "int16"),
+	(["int16", "uint16"], "float32"),
+	(["uint8", "uint32"], "float32"),
+	(["int32"], "float32"),
+	(["uint8", "float32"], "float32"),
+	(["float64"], "float32"),
+])
+def test_auto_dtype_is_the_narrowest_that_holds_every_track(tmp_path, dtypes,
+	expected):
+	from figwig import write_figwig
+
+	path = str(tmp_path / "x.fw")
+	write_figwig(path, {"chr1": 100}, [dict(name=str(i), dtype=dtype)
+		for i, dtype in enumerate(dtypes)], "chr1", [0],
+		numpy.ones((1, len(dtypes), 100)))
+	names = ["{}#{}".format(path, i) for i in range(len(dtypes))]
+
+	for dtype in ("auto", None):
+		assert _resolve_dtype(dtype, _open_signals(names)) == expected
+
+	# Only the tracks used count, whether or not one reader holds them.
+	assert _resolve_dtype("auto", _open_signals([names[0]] * 2)) == (
+		dtypes[0] if dtypes[0] in ("uint8", "int8", "int16") else "float32")
+
+
+def test_auto_dtype_is_float32_without_figwig_files(figwigs):
+	opened = _open_signals([figwigs["all"] + "#a"])
+	for signals in (None, ["a.bw"], [{"chr1": numpy.zeros(3)}],
+		opened + ["a.bw"]):
+		assert _resolve_dtype("auto", signals) == "float32"
+
+	assert _resolve_dtype("float16", opened) == "float16"
+	assert _resolve_dtype(numpy.uint16, ["a.bw"]) is numpy.uint16
+	assert _resolve_dtype(numpy.dtype("int16"), opened) == numpy.int16
+
+
+def test_peak_generator_picks_each_dtype_from_its_own_tracks(tracks, figwigs):
+	"""The signals and the controls can come from different kinds of file, and
+	a dtype that is given overrides the files'."""
+
+	f = figwigs["all"]
+	dataset = PeakGenerator(**dict(tracks, signals=[f + "#a", figwigs["pair"]])
+		).dataset
+	assert dataset.peak_signals.dtype == numpy.uint16
+	assert dataset.peak_controls.dtype == numpy.float32
+
+	expected = PeakGenerator(**tracks).dataset
+	assert expected.peak_signals.dtype == numpy.float32
+	numpy.testing.assert_array_equal(dataset.peak_signals,
+		expected.peak_signals)
+
+	dataset = PeakGenerator(**dict(tracks, signals=[figwigs["pair"]],
+		controls=[f + "#ctl"]), signal_dtype="float32").dataset
+	assert dataset.peak_signals.dtype == numpy.float32
+	assert dataset.negative_controls.dtype == numpy.uint16

@@ -132,6 +132,29 @@ def _open_signals(signals):
 	return opened
 
 
+def _resolve_dtype(dtype, signals):
+	"""The dtype to hold `signals`, from `_open_signals`, in.
+
+	``'auto'``, or None, is the narrowest dtype that holds every value of
+	every track, when all of them are tracks of figwig files, which record
+	their dtypes, and that dtype is an integer one narrower than float32.
+	Otherwise it is float32: a bigWig stores float32 and does not record
+	whether its values are whole numbers. Any other `dtype` is returned as it
+	is.
+	"""
+
+	if not (dtype is None or isinstance(dtype, str) and dtype == 'auto'):
+		return dtype
+
+	if signals is None or not all(isinstance(signal, FigWigReader)
+			for signal in signals):
+		return 'float32'
+
+	dtype = numpy.result_type(*[track['dtype'] for signal in signals
+		for track in signal.tracks])
+	return dtype.name if dtype.itemsize < 4 else 'float32'
+
+
 def normalize_signal_groups(signals):
 	"""Normalize a structured ``signals``/``controls`` spec into flat files.
 
@@ -691,8 +714,8 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 	negative_ratio=0.25, reverse_complement=True, shuffle=True, min_counts=None,
 	max_counts=None, summits=False, exclusion_lists=None, random_state=None,
 	pin_memory=True, num_workers=1, batch_size=64, verbose=False,
-	signal_groups=None, control_groups=None, signal_dtype='float32',
-	control_dtype='float32'):
+	signal_groups=None, control_groups=None, signal_dtype='auto',
+	control_dtype='auto'):
 	"""This is a constructor function that handles all IO.
 
 	This function will extract signal from all signal and control files,
@@ -839,18 +862,21 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 		Same as ``signal_groups`` but for ``controls``. Default is None.
 
 	signal_dtype: numpy dtype or str, optional
-		The dtype the signals are read into and held in, as tangermeme's
-		``extract_loci`` takes it. The host memory a run uses is mostly the
-		signals when there are many tracks, and ``'uint16'``, which holds
+		The dtype the signals are read into and held in: ``'auto'``, or a
+		dtype as tangermeme's ``extract_loci`` takes it. ``'auto'`` holds
+		signals that all come from figwig files in the narrowest dtype that
+		holds every value of their tracks, up to float32, and any others,
+		bigWigs among them, in float32. The host memory a run uses is mostly
+		the signals when there are many tracks, and ``'uint16'``, which holds
 		read counts up to 65,535 exactly, halves them. A value the dtype
 		cannot hold is capped to its range or rounded to the nearest value it
 		holds, with a warning that counts both, so an integer dtype does not
 		suit normalized or otherwise fractional signal. Training converts
-		each batch to float32 on the device. Default is ``'float32'``.
+		each batch to float32 on the device. Default is ``'auto'``.
 
 	control_dtype: numpy dtype or str, optional
-		Same as ``signal_dtype`` but for ``controls``. Default is
-		``'float32'``.
+		Same as ``signal_dtype`` but for ``controls``, which ``'auto'``
+		looks at on their own. Default is ``'auto'``.
 
 
 	Returns
@@ -897,6 +923,8 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 
 	signals = _open_signals(signals)
 	controls = _open_signals(controls)
+	signal_dtype = _resolve_dtype(signal_dtype, signals)
+	control_dtype = _resolve_dtype(control_dtype, controls)
 
 	X_peaks = extract_loci(loci=peaks, sequences=sequences,
 		signals=signals, in_signals=controls, chroms=chroms, in_window=in_window,

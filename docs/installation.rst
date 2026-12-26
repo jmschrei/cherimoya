@@ -177,8 +177,9 @@ In practice:
   scales with ``devices``. See :ref:`training on several devices
   <cli-several-devices>`.
 * Host memory during training is mostly the signals when there are many
-  tracks. For read counts, ``signal_dtype`` set to ``"uint16"`` halves
-  them; see :doc:`cli`.
+  tracks. For bigWigs of read counts, ``signal_dtype`` set to
+  ``"uint16"`` halves them, and signals from figwig files are held in a
+  narrow dtype without setting it; see :doc:`cli`.
 
 Training time scales linearly with peak count and epochs and is
 dominated by the dataloader for typical configurations. For a

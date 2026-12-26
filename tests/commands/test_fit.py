@@ -1082,3 +1082,58 @@ def test_fit_reads_every_signal_in_the_requested_dtypes(fit_json,
 	assert len(captured['extract']) == 2
 	for kwargs in captured['extract'].values():
 		assert (kwargs['signal_dtype'], kwargs['in_signal_dtype']) == expected
+
+
+def test_fit_holds_figwig_signals_in_the_dtype_of_their_tracks(fit_json,
+	tmp_path):
+	"""The training and the validation data are held in the same dtype, and
+	the controls, bigWigs here, are looked at on their own."""
+
+	import numpy
+
+	from figwig import write_figwig
+
+	path = str(tmp_path / "x.fw")
+	write_figwig(path, {"chr1": 100}, [dict(name="a", dtype="uint8"),
+		dict(name="b", dtype="uint16")], "chr1", [0],
+		numpy.ones((1, 2, 100), dtype=numpy.uint8))
+
+	cfg = json.loads(open(fit_json).read())
+	assert (cfg["signal_dtype"], cfg["control_dtype"]) == ("auto", "auto")
+	cfg["signals"], cfg["controls"] = [path], ["ctl.bw"]
+	open(fit_json, 'w').write(json.dumps(cfg))
+
+	captured = _run_capturing_loader_dtypes(fit_json)
+	assert captured == [("uint16", "float32")] * 3
+
+
+def _run_capturing_loader_dtypes(fit_json):
+	"""The `(signal, control)` dtypes of each of `fit.run`'s three reads."""
+
+	import torch
+
+	from cherimoya_cli.commands import fit as fit_cmd
+
+	seen = []
+
+	class _StopFit(Exception):
+		pass
+
+	def fake_peak_generator(**kwargs):
+		seen.append((kwargs["signal_dtype"], kwargs["control_dtype"]))
+		return _FakeLoader([None] * 4)
+
+	def fake_extract_loci(**kwargs):
+		seen.append((kwargs["signal_dtype"], kwargs["in_signal_dtype"]))
+		return torch.zeros(1, 4, 16), torch.zeros(1, 2, 8), torch.zeros(1, 1, 16)
+
+	with mock.patch("cherimoya.io.PeakGenerator",
+				side_effect=fake_peak_generator), \
+			mock.patch("tangermeme.io._interleave_loci", return_value=[None]), \
+			mock.patch("tangermeme.io.extract_loci",
+				side_effect=fake_extract_loci), \
+			mock.patch("cherimoya.training.fit", side_effect=_StopFit):
+		with pytest.raises(_StopFit):
+			fit_cmd.run(argparse.Namespace(parameters=fit_json))
+
+	return seen

@@ -106,6 +106,7 @@ def run(args):
 	from cherimoya import Cherimoya
 	from cherimoya.io import PeakGenerator, normalize_signal_groups
 	from cherimoya.io import _open_signals
+	from cherimoya.io import _resolve_dtype
 	from cherimoya.training import fit
 
 	from tangermeme.io import _interleave_loci
@@ -167,6 +168,10 @@ def run(args):
 	# `parameters` keeps the structured form: the evaluate JSONs are copied from it.
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
+	signal_inputs = _open_signals(signal_files)
+	control_inputs = _open_signals(control_files)
+	signal_dtype = _resolve_dtype(parameters["signal_dtype"], signal_inputs)
+	control_dtype = _resolve_dtype(parameters["control_dtype"], control_inputs)
 
 	if parameters["verbose"]:
 		say("Training Chroms: ", parameters["training_chroms"])
@@ -178,6 +183,9 @@ def run(args):
 		say("Loading sequence from: ", parameters["sequences"])
 		say("Loading signal from: ", parameters["signals"])
 		say("Loading controls from: ", parameters["controls"])
+		say("Holding signals in: ", signal_dtype)
+		if control_files is not None:
+			say("Holding controls in: ", control_dtype)
 		say("Loading exclusion list from: ", parameters["exclusion_lists"])
 		say("Random State: ", parameters["random_state"])
 		say()
@@ -202,14 +210,14 @@ def run(args):
 		verbose=parameters["verbose"],
 		signal_groups=signal_groups,
 		control_groups=control_groups,
-		signal_dtype=parameters["signal_dtype"],
-		control_dtype=parameters["control_dtype"],
+		signal_dtype=signal_dtype,
+		control_dtype=control_dtype,
 	).dataset
 
 	valid_data = extract_loci(
 		sequences=parameters["sequences"],
-		signals=_open_signals(signal_files),
-		in_signals=_open_signals(control_files),
+		signals=signal_inputs,
+		in_signals=control_inputs,
 		loci=parameters["loci"],
 		chroms=parameters["validation_chroms"],
 		in_window=parameters["in_window"],
@@ -218,8 +226,8 @@ def run(args):
 		summits=parameters["summits"],
 		exclusion_lists=parameters["exclusion_lists"],
 		ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
-		signal_dtype=parameters["signal_dtype"],
-		in_signal_dtype=parameters["control_dtype"],
+		signal_dtype=signal_dtype,
+		in_signal_dtype=control_dtype,
 		verbose=parameters["verbose"],
 	)
 
@@ -232,8 +240,8 @@ def run(args):
 		parameters["negatives"], parameters["validation_chroms"])) > 0:
 		negative_data = extract_loci(
 			sequences=parameters["sequences"],
-			signals=_open_signals(signal_files),
-			in_signals=_open_signals(control_files),
+			signals=signal_inputs,
+			in_signals=control_inputs,
 			loci=parameters["negatives"],
 			chroms=parameters["validation_chroms"],
 			in_window=parameters["in_window"],
@@ -241,8 +249,8 @@ def run(args):
 			max_jitter=0,
 			exclusion_lists=parameters["exclusion_lists"],
 			ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
-			signal_dtype=parameters["signal_dtype"],
-			in_signal_dtype=parameters["control_dtype"],
+			signal_dtype=signal_dtype,
+			in_signal_dtype=control_dtype,
 			verbose=parameters["verbose"],
 		)
 		n_valid_negatives = len(negative_data[0])

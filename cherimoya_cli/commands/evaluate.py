@@ -20,6 +20,7 @@ def run(args):
 	from cherimoya import Cherimoya
 	from cherimoya import ControlWrapper
 	from cherimoya.io import _open_signals
+	from cherimoya.io import _resolve_dtype
 	from cherimoya.io import _sum_counts
 	from cherimoya.io import _to_float
 	from cherimoya.io import channel_permutation_from_groups
@@ -36,6 +37,10 @@ def run(args):
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
 	parameters["signals"] = _open_signals(signal_files)
 	parameters["controls"] = _open_signals(control_files)
+	signal_dtype = _resolve_dtype(parameters["signal_dtype"],
+		parameters["signals"])
+	control_dtype = _resolve_dtype(parameters["control_dtype"],
+		parameters["controls"])
 
 	measure_names = [
 		"profile_mnll",
@@ -80,8 +85,8 @@ def run(args):
 		summits=parameters["summits"],
 		max_jitter=0,
 		ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
-		signal_dtype=parameters["signal_dtype"],
-		in_signal_dtype=parameters["control_dtype"],
+		signal_dtype=signal_dtype,
+		in_signal_dtype=control_dtype,
 		verbose=parameters["verbose"],
 	)
 
@@ -108,8 +113,8 @@ def run(args):
 			exclusion_lists=parameters["exclusion_lists"],
 			max_jitter=0,
 			ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
-			signal_dtype=parameters["signal_dtype"],
-			in_signal_dtype=parameters["control_dtype"],
+			signal_dtype=signal_dtype,
+			in_signal_dtype=control_dtype,
 			verbose=parameters["verbose"],
 		)
 		X_parts.append(negatives[0])
