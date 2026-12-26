@@ -360,8 +360,9 @@ processes and at different ``torch.set_num_threads`` values.
 On a GPU, repeated passes over the same input in one process are bitwise
 identical: the fused convolution + normalization kernels sum each
 example's statistics over chunks of the length in a fixed order.
-Separate processes can still differ, because Triton, ``torch.compile``
-and cuDNN (``torch.backends.cudnn.benchmark`` is on) each choose kernels
+For most widths (see :doc:`api/cheri`) those kernels also use the same
+configuration in every process. Separate processes can still differ,
+because Triton's autotuning elsewhere, ``torch.compile`` and cuDNN (``torch.backends.cudnn.benchmark`` is on) each choose kernels
 by timing them, and different kernels round differently. With
 ``compile`` on, the default, runs with the same seed start from the same
 weights, see the same examples and then diverge. A single step differs

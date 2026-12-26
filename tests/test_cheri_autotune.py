@@ -24,7 +24,9 @@ import torch
 from cherimoya.cheri import CheriBlock
 
 
-FRESH_SHAPES = [(48, 176), (80, 208)]
+# 24 filters are too few for the kernels with a fixed `num_warps`, so the first
+# shape is the one that is autotuned.
+FRESH_SHAPES = [(24, 176), (48, 176), (80, 208)]
 
 
 def _grads(block, x):

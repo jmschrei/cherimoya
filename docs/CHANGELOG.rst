@@ -125,6 +125,17 @@ Training
   precisions on an H200. Runs in
   separate processes can still differ; see :ref:`what a seed fixes
   <reproducibility>`.
+* Training steps are 3% to 7% faster with 128 and 256 filters on an H200
+  with ``compile`` on, from new Triton kernels for the fused convolution
+  and normalization. The forward and backward of that operation alone take
+  8% to 25% less time and allocate 32% to 47% less memory; the peak memory
+  of a step is unchanged. They run for float32, bfloat16 and float16
+  inputs when the number of filters is a multiple of 8 from 40 to 256 and
+  that number times the length is a multiple of 16, and return the same
+  bits as the previous kernels do at the same ``num_warps``. The previous
+  kernels chose ``num_warps`` by timing, so two processes could round
+  differently; the new ones fix it. An H200 runs an extra kernel at large
+  dilations, with the same bits.
 
 Command line
 ~~~~~~~~~~~~

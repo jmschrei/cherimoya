@@ -100,7 +100,8 @@ Explicitly:
   references, so a module there would be a hook point with nothing to
   correct.
 * **Private** and may change: anything else, including the Triton
-  kernels (``_fwd_*``, ``_bwd_*``, ``_fwd_inf_*``), the CPU fallback
+  kernels (``_fwd_*``, ``_bwd_*``, ``_fwd_inf_*`` and all of
+  ``_conv_norm_kernels.py``), the CPU fallback
   (``_cheri_conv_norm_cpu``), the CheriBlock weight-cast buffers
   (``_w1_eval_bf16``, ``_w2_eval_bf16``, ``_w2_eval_native``), and the
   model's checkpoint-payload helper
@@ -158,6 +159,9 @@ the ``cherimoya`` CLI:
    * - ``tests/test_cheri_autotune.py``
      - The first backward at a shape no earlier test has used, which
        is the only way the autotune path can be exercised.
+   * - ``tests/test_conv_norm_kernels.py``
+     - The fixed-warp training kernels return the bits of the
+       autotuned ones, and a model using them traces as one graph.
    * - ``tests/test_model.py``
      - Full Cherimoya forward/backward parity, no_grad ==
        grad-enabled equivalence, and save/load round trips.
@@ -342,7 +346,7 @@ Coding conventions
   Both the CPU fallback and the Triton kernels accumulate ``sum`` /
   ``sq_sum`` in fp32; this is load-bearing for stability and
   shouldn't be changed casually.
-* **Triton autotune keys.** The training kernels are keyed by
+* **Triton autotune keys.** The autotuned training kernels are keyed by
   ``(C, L)`` so the same configuration is reused across batches with
   the same shapes; the inference kernels add ``N`` and ``WRITE_Y``
   (stats) or ``M``, ``H`` and ``RECOMPUTE_CONV`` (norm and MLP).
