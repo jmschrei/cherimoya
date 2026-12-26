@@ -3,12 +3,14 @@
 from unittest import mock
 
 import numpy
+import pandas
 import pytest
 import torch
 
 from cherimoya.io import (PeakGenerator, PeakNegativeSampler,
 	ShardedEpochSampler, normalize_signal_groups, channel_permutation_from_groups,
 	_validate_signal_groups)
+from cherimoya.io import _sum_counts
 from cherimoya.io import _take_rows_inplace
 
 
@@ -595,7 +597,8 @@ def _fake_extract_loci_factory(n=16, outlier_idx=None,
 
 	def fake(loci, sequences, signals, in_signals, chroms, in_window,
 			out_window, max_jitter, min_counts, max_counts, summits,
-			exclusion_lists, ignore, return_mask, verbose):
+			exclusion_lists, ignore, return_mask, verbose,
+			signal_dtype='float32', in_signal_dtype='float32'):
 		assert return_mask is True, "PeakGenerator always asks for masks"
 
 		n_signal_ch = len(signals) if signals is not None else 0
@@ -781,7 +784,8 @@ def test_peak_generator_per_group_outlier_or_logic():
 
 	def fake(loci, sequences, signals, in_signals, chroms, in_window,
 			out_window, max_jitter, min_counts, max_counts, summits,
-			exclusion_lists, ignore, return_mask, verbose):
+			exclusion_lists, ignore, return_mask, verbose,
+			signal_dtype='float32', in_signal_dtype='float32'):
 		y = torch.ones(N, 2, out_window)
 		y[:, 1, :] = 100.0
 		y[5, 0, :] = 1_000_000.0
@@ -1146,3 +1150,132 @@ def test_sampler_allows_no_negatives_when_the_ratio_is_zero():
 		negative_ratio=0, in_window=20, out_window=10, random_state=0)
 
 	assert len(sampler) == 4
+
+
+# --------- Signals held in a dtype other than float32 ----------------------
+
+DTYPES = ['uint8', 'uint16', 'int16', 'int32', 'float16']
+
+
+@pytest.mark.parametrize("dtype", DTYPES + ['float32', 'float64'])
+@pytest.mark.parametrize("dim", [-1, (1, 2)])
+@pytest.mark.parametrize("chunk_bytes", [1, 200, 2**26])
+def test_sum_counts_is_the_float32_sum(dtype, dim, chunk_bytes):
+	y = numpy.random.RandomState(0).randint(0, 200, size=(7, 3, 11))
+	y = torch.from_numpy(y.astype(dtype))
+
+	counts = _sum_counts(y, dim, chunk_bytes=chunk_bytes)
+	expected = y.double().sum(dim=dim)
+
+	assert counts.dtype == (torch.float64 if dtype == 'float64'
+		else torch.float32)
+	assert torch.equal(counts.double(), expected)
+	assert _sum_counts(y[:0], dim).shape == expected[:0].shape
+
+
+@pytest.mark.parametrize("dtype,value", [('float16', 2048), ('uint16', 65535),
+	('int16', 32767)])
+def test_sum_counts_does_not_overflow(dtype, value):
+	y = torch.from_numpy(numpy.full((2, 1, 200), value, dtype=dtype))
+	assert _sum_counts(y, -1).tolist() == [[value * 200.]] * 2
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_take_rows_inplace_keeps_the_dtype(dtype):
+	x = numpy.arange(120).reshape(12, 2, 5).astype(dtype)
+	keep = numpy.array([0, 3, 4, 8, 11])
+	expected = x[keep]
+
+	out = _take_rows_inplace(torch.from_numpy(x), torch.from_numpy(keep),
+		chunk_bytes=40)
+
+	assert out.numpy().dtype == numpy.dtype(dtype)
+	numpy.testing.assert_array_equal(out.numpy(), expected)
+
+
+@pytest.fixture(scope="module")
+def tracks(tmp_path_factory):
+	"""Three count bigWigs, one control bigWig, a genome, and loci on it.
+
+	Peak 5 is a count outlier. The largest count, 60,000, fits in uint16 and
+	float16 but not in int16.
+	"""
+
+	from figwig import write_bigwig
+
+	folder = tmp_path_factory.mktemp("tracks")
+	rng = numpy.random.RandomState(0)
+	length = 6000
+
+	values = rng.poisson(0.7, size=(1, 4, length)).astype(numpy.float32)
+	values[0, :, 820:830] = 500
+	values[0, 1, 825] = 60000
+
+	names = [str(folder / name) for name in ("a.bw", "b+.bw", "b-.bw",
+		"ctl.bw")]
+	write_bigwig(names, {"chr1": length}, "chr1", [0], values)
+
+	sequences = {"chr1": numpy.eye(4, dtype=numpy.int8)[rng.randint(0, 4,
+		size=length)].T}
+	starts = numpy.arange(100, 5700, 145)
+	peaks = pandas.DataFrame({"chrom": "chr1", "start": starts,
+		"end": starts + 20})
+	negatives = pandas.DataFrame({"chrom": "chr1", "start": starts[::4] + 60,
+		"end": starts[::4] + 80})
+
+	return dict(peaks=peaks, negatives=negatives, sequences=sequences,
+		signals=[names[0], names[1:3]], controls=[names[3]], in_window=40,
+		out_window=20, max_jitter=6, negative_ratio=0.5, random_state=0,
+		batch_size=4, pin_memory=False)
+
+
+@pytest.mark.parametrize("dtype", ['uint16', 'int32', 'float16'])
+@pytest.mark.parametrize("num_workers", [0, 2])
+def test_peak_generator_dtype_gives_the_float32_examples(tracks, dtype,
+	num_workers):
+	"""Read from bigWigs into `dtype`, the signals and controls are held and
+	batched in it, and have the values and the outlier filter of float32."""
+
+	expected = PeakGenerator(**tracks, num_workers=0)
+	loader = PeakGenerator(**tracks, num_workers=num_workers,
+		signal_dtype=dtype, control_dtype=dtype)
+
+	assert expected.dataset.peak_signals.dtype == numpy.float32
+	assert len(expected.dataset.peak_signals) < len(tracks["peaks"])
+	for name in ("peak_signals", "negative_signals", "peak_controls",
+		"negative_controls"):
+		x = getattr(loader.dataset, name)
+		assert x.dtype == numpy.dtype(dtype)
+		numpy.testing.assert_array_equal(x, getattr(expected.dataset, name))
+
+	n = 0
+	for epoch in range(2):
+		for batch, batch0 in zip(loader, expected, strict=True):
+			for x, x0 in zip(batch, batch0, strict=True):
+				assert torch.equal(x.double(), x0.double())
+			assert batch[1].dtype == batch[2].dtype == getattr(torch, dtype)
+			n += len(batch[0])
+	assert n == 2 * len(expected.dataset)
+
+
+def test_peak_generator_dtypes_are_set_separately(tracks):
+	dataset = PeakGenerator(**tracks, signal_dtype=numpy.uint16).dataset
+	assert dataset.peak_signals.dtype == numpy.uint16
+	assert dataset.peak_controls.dtype == numpy.float32
+
+	dataset = PeakGenerator(**tracks, control_dtype='uint8').dataset
+	assert dataset.negative_signals.dtype == numpy.float32
+	assert dataset.negative_controls.dtype == numpy.uint8
+
+
+def test_peak_generator_without_negatives_keeps_the_dtype(tracks):
+	kwargs = dict(tracks, negatives=None, negative_ratio=0)
+	dataset = PeakGenerator(**kwargs, signal_dtype='uint16').dataset
+	assert dataset.negative_signals.dtype == numpy.uint16
+
+
+def test_peak_generator_warns_when_the_dtype_changes_a_value(tracks):
+	from tangermeme.utils import TangermemeWarning
+
+	with pytest.warns(TangermemeWarning, match="capped"):
+		PeakGenerator(**tracks, signal_dtype='int16')

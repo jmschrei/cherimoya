@@ -1057,3 +1057,28 @@ def test_fit_releases_the_training_data_on_other_ranks(fit_json, tmp_path,
 
 	assert evaluated == []
 	assert alive == []
+
+
+@pytest.mark.parametrize("signal_dtype,control_dtype", [(None, None),
+	("uint16", "float16")])
+def test_fit_reads_every_signal_in_the_requested_dtypes(fit_json,
+	signal_dtype, control_dtype):
+	"""The training set, the validation peaks and the validation negatives
+	are all read in the dtypes the JSON gives, float32 when it gives none."""
+
+	cfg = json.loads(open(fit_json).read())
+	for key, value in (("signal_dtype", signal_dtype), ("control_dtype",
+		control_dtype)):
+		del cfg[key]
+		if value is not None:
+			cfg[key] = value
+	open(fit_json, 'w').write(json.dumps(cfg))
+
+	captured = _run_capturing_training_fit(fit_json)
+	expected = (signal_dtype or "float32", control_dtype or "float32")
+
+	assert (captured['peak_generator']['signal_dtype'],
+		captured['peak_generator']['control_dtype']) == expected
+	assert len(captured['extract']) == 2
+	for kwargs in captured['extract'].values():
+		assert (kwargs['signal_dtype'], kwargs['in_signal_dtype']) == expected

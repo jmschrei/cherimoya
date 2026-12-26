@@ -51,7 +51,7 @@ def _make_fake_extract_loci(n_loci, n_signal_ch, in_window, out_window,
 
 	def fake(loci, sequences, signals, in_signals, chroms, in_window,
 			out_window, exclusion_lists, max_jitter, ignore, verbose,
-			summits=False):
+			summits=False, signal_dtype='float32', in_signal_dtype='float32'):
 		n = n_negatives if loci == "negatives.bed" else n_loci
 		X = torch.randn(n, 4, in_window, generator=g)
 		y = torch.randint(0, 5, (n, n_signal_ch, out_window),
@@ -372,3 +372,53 @@ def test_evaluate_in_chunks_matches_one_chunk(tmp_path, monkeypatch,
 	assert chunked == whole
 	assert max(predicted) == rows_per_chunk
 	assert 0 < max(scored) <= rows_per_slice
+
+
+@pytest.mark.parametrize("reverse_complement_average", [False, True])
+@pytest.mark.parametrize("dtype", ['uint16', 'float16'])
+def test_evaluate_does_not_depend_on_the_signal_dtype(tmp_path, dtype,
+	reverse_complement_average):
+	"""Holding the signals and the controls in another dtype writes the same
+	TSV, for totals past the range of float16."""
+
+	n_loci, in_window, out_window = 6, 2 * 49 + 64, 64
+	model = Cherimoya(n_filters=8, n_layers=2, signal_groups=[1, 2],
+		n_control_tracks=2, verbose=False, compile=False, random_state=0)
+	ckpt = tmp_path / "m.torch"
+	model.save(str(ckpt))
+
+	seen = []
+
+	def fake(**kwargs):
+		seen.append((kwargs["signal_dtype"], kwargs["in_signal_dtype"]))
+		rng = torch.Generator().manual_seed(len(kwargs["loci"]))
+		X = torch.randn(n_loci, 4, in_window, generator=rng)
+		y = torch.randint(0, 2049, (n_loci, 3, out_window), generator=rng)
+		X_ctl = torch.randint(0, 5, (n_loci, 2, in_window), generator=rng)
+		return (X, torch.from_numpy(y.numpy().astype(seen[-1][0])),
+			torch.from_numpy(X_ctl.numpy().astype(seen[-1][1])))
+
+	from cherimoya_cli.commands import evaluate as evaluate_cmd
+
+	written = []
+	for name in (None, dtype):
+		cfg = dict(sequences="ignored.fa", loci="ignored.bed",
+			negatives="negatives.bed", signals=["a.bw", ["b+.bw", "b-.bw"]],
+			controls=[["c+.bw", "c-.bw"]], in_window=in_window,
+			out_window=out_window, model=str(ckpt), device="cpu", batch_size=4,
+			compile=False, performance_filename=str(tmp_path / "perf.tsv"),
+			reverse_complement_average=reverse_complement_average)
+		if name is not None:
+			cfg.update(signal_dtype=name, control_dtype=name)
+		(tmp_path / "evaluate.json").write_text(json.dumps(cfg))
+
+		with mock.patch("tangermeme.io.extract_loci", side_effect=fake), \
+				mock.patch("tangermeme.io._interleave_loci",
+					return_value=[None] * n_loci):
+			evaluate_cmd.run(argparse.Namespace(
+				parameters=str(tmp_path / "evaluate.json")))
+		written.append((tmp_path / "perf.tsv").read_text())
+
+	assert seen == [("float32", "float32")] * 2 + [(dtype, dtype)] * 2
+	assert "nan" not in written[0]
+	assert written[1] == written[0]

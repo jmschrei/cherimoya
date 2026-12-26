@@ -90,6 +90,10 @@ Quote these; don't guess others — read `defaults.py` or the docs.
   the first gradient grouping, at 0 to 2% of the step time on 4 GPUs. A
   different device count than the run that wrote the file is allowed and
   gives a close but not identical result.
+- Host memory: `signal_dtype` and `control_dtype` `float32`. Many tracks and
+  too little RAM: set `signal_dtype` to `"uint16"` (half the memory, exact for
+  read counts up to 65,535) in `fit_parameters`. Never use an integer dtype for
+  normalized or fractional bigWigs: values are rounded, with a warning.
 - Inference stages: `batch_size` 512.
 - Device/dtype: `cuda` / `float32`. For a `fit` with `device` `cpu`, raise
   `num_threads` or set it to `null`; 4 threads is sized for GPU training.

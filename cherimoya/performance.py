@@ -13,6 +13,9 @@ AND THE SECOND ARGUMENT MUST BE IN COUNT SPACE FOR THESE FUNCTIONS.
 
 import torch
 
+from .io import _signed_view
+from .io import _sum_counts
+from .io import _to_float
 from .io import _validate_signal_groups
 from .losses import MNLLLoss
 
@@ -115,7 +118,7 @@ def batched_smoothed_function(logps, true_counts, f, smooth_predictions=False,
 		end = start + batch_size
 
 		logps_ = logps[start:end]
-		true_counts_ = true_counts[start:end]
+		true_counts_ = _to_float(true_counts[start:end])
 
 		if smooth_predictions:
 			logps_ = torch.exp(logps_)
@@ -355,8 +358,10 @@ def calculate_performance_measures(logps, true_counts, pred_log_counts,
 		If the predictions are unstranded, this dimension must be 1.
 
 	true_counts: torch.Tensor, shape=(n, n_strands, length)
-		The integer counts of the number of reads per basepair in the observed data.
-	
+		The integer counts of the number of reads per basepair in the observed data,
+		in any dtype. A dtype other than float32 or float64 is converted to
+		float32 a batch at a time.
+
 	pred_log_counts: torch.Tensor, shape=(n, n_outputs)
 		The predicted log counts for each example.
 
@@ -422,7 +427,7 @@ def calculate_performance_measures(logps, true_counts, pred_log_counts,
 		# target pools differently from the outer one.
 		measures_ = calculate_performance_measures(
 			logps[in_peaks],
-			true_counts[in_peaks],
+			_signed_view(true_counts)[in_peaks].view(true_counts.dtype),
 			pred_log_counts[in_peaks],
 			kernel_sigma=kernel_sigma,
 			kernel_width=kernel_width,
@@ -473,7 +478,7 @@ def calculate_performance_measures(logps, true_counts, pred_log_counts,
 
 
 	n_pred = pred_log_counts.shape[-1]
-	per_channel = true_counts.sum(dim=-1)
+	per_channel = _sum_counts(true_counts, -1)
 
 	if signal_groups is not None:
 		# A grouping that does not match the count head would otherwise

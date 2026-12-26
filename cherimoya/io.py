@@ -158,6 +158,72 @@ def channel_permutation_from_groups(group_sizes):
 	return torch.tensor(perm, dtype=torch.long)
 
 
+# The signed dtype as wide as each unsigned one that PyTorch supports only in
+# part. PyTorch 2.9 cannot index or flip a tensor of these on the CPU.
+_SIGNED = {
+	torch.uint16: torch.int16,
+	torch.uint32: torch.int32,
+	torch.uint64: torch.int64,
+}
+
+
+def _signed_view(x):
+	"""`x` with the bits of an unsigned dtype read as the signed dtype as wide.
+
+	Moving values around does not depend on what their bits mean, so index or
+	flip this and call `.view` with the original dtype on the result. A tensor
+	of any other dtype is returned as it is.
+	"""
+
+	return x.view(_SIGNED[x.dtype]) if x.dtype in _SIGNED else x
+
+
+def _to_float(x):
+	"""`x` as float32, or as it is when already float32 or float64.
+
+	Signals and controls can be held in a narrower dtype, in which arithmetic
+	overflows, so each batch or slice of them is converted where it is used.
+	"""
+
+	return x if x.dtype in (torch.float32, torch.float64) else x.float()
+
+
+def _sum_counts(y, dim, chunk_bytes=2**26):
+	"""`y.sum(dim=dim)`, taken in float32 for a `y` in a narrower dtype.
+
+	A float16 sum overflows past 65,504, and PyTorch sums an integer tensor by
+	first copying all of it to int64, four times the memory of uint16. A `y`
+	that is not float32 or float64 is instead converted and summed a slice of
+	rows at a time.
+
+
+	Parameters
+	----------
+	y: torch.Tensor, shape=(n, ...)
+		The counts to sum.
+
+	dim: int or tuple of int
+		The dimensions to sum over, which must not include the first.
+
+	chunk_bytes: int, optional
+		The most bytes of float32 values held at a time, rounded up to one
+		row. Default is 2**26 (64 MiB).
+
+
+	Returns
+	-------
+	counts: torch.Tensor
+		The sums, in float32, or in float64 when `y` is.
+	"""
+
+	if y.dtype in (torch.float32, torch.float64) or len(y) == 0:
+		return _to_float(y).sum(dim=dim)
+
+	step = max(1, chunk_bytes // max(1, y[0].numel() * 4))
+	return torch.cat([y[start:start+step].float().sum(dim=dim)
+		for start in range(0, len(y), step)])
+
+
 class PeakNegativeSampler(torch.utils.data.Dataset):
 	"""A data generator mimicking the BPNet data loading procedure.
 
@@ -185,7 +251,8 @@ class PeakNegativeSampler(torch.utils.data.Dataset):
 
 	peak_signals: torch.tensor, shape=(n_peaks, t, out_window+2*mj)
 		A tensor of signals to predict, usually base-pair resolution
-		integer counts.
+		integer counts. Signals and controls can be of any dtype numpy
+		has, and examples are returned in it.
 
 	peak_controls: torch.tensor, shape=(n, t, in_window+2*mj) or None,
 			optional
@@ -359,6 +426,15 @@ class PeakNegativeSampler(torch.utils.data.Dataset):
 		else:
 			self._rc_flags = numpy.zeros(n, dtype=bool)
 
+	@staticmethod
+	def _reverse(x, perm):
+		"""The tracks `x` of the reverse strand, in the dtype of `x`."""
+
+		x_ = _signed_view(x)
+		if perm is not None:
+			x_ = x_[perm]
+		return torch.flip(x_, [-1]).view(x.dtype)
+
 	def __getitem__(self, idx):
 		# An `(epoch, idx)` pair, as `ShardedEpochSampler` yields, names
 		# its epoch outright. A bare index falls back to spotting the
@@ -391,13 +467,9 @@ class PeakNegativeSampler(torch.utils.data.Dataset):
 
 		if self._rc_flags[idx]:
 			Xi = torch.flip(Xi, [0, 1])
-			if self.signal_perm is not None:
-				yi = yi[self.signal_perm]
-			yi = torch.flip(yi, [-1])
+			yi = self._reverse(yi, self.signal_perm)
 			if Xi_ctl is not None:
-				if self.control_perm is not None:
-					Xi_ctl = Xi_ctl[self.control_perm]
-				Xi_ctl = torch.flip(Xi_ctl, [-1])
+				Xi_ctl = self._reverse(Xi_ctl, self.control_perm)
 
 		if Xi_ctl is not None:
 			return Xi, Xi_ctl, yi, int(is_peak)
@@ -499,9 +571,10 @@ def _take_rows_inplace(x, keep, chunk_bytes=2**26):
 
 	row_bytes = x[0].numel() * x.element_size() if len(x) > 0 else 1
 	chunk = max(1, chunk_bytes // max(1, row_bytes))
+	x_ = _signed_view(x)
 	for start in range(0, len(keep), chunk):
 		rows = keep[start:start+chunk]
-		x[start:start+len(rows)] = x[rows]
+		x_[start:start+len(rows)] = x_[rows]
 
 	return x[:len(keep)]
 
@@ -511,7 +584,8 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 	negative_ratio=0.25, reverse_complement=True, shuffle=True, min_counts=None,
 	max_counts=None, summits=False, exclusion_lists=None, random_state=None,
 	pin_memory=True, num_workers=1, batch_size=64, verbose=False,
-	signal_groups=None, control_groups=None):
+	signal_groups=None, control_groups=None, signal_dtype='float32',
+	control_dtype='float32'):
 	"""This is a constructor function that handles all IO.
 
 	This function will extract signal from all signal and control files,
@@ -656,6 +730,20 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 	control_groups: list of int or None, optional
 		Same as ``signal_groups`` but for ``controls``. Default is None.
 
+	signal_dtype: numpy dtype or str, optional
+		The dtype the signals are read into and held in, as tangermeme's
+		``extract_loci`` takes it. The host memory a run uses is mostly the
+		signals when there are many tracks, and ``'uint16'``, which holds
+		read counts up to 65,535 exactly, halves them. A value the dtype
+		cannot hold is capped to its range or rounded to the nearest value it
+		holds, with a warning that counts both, so an integer dtype does not
+		suit normalized or otherwise fractional signal. Training converts
+		each batch to float32 on the device. Default is ``'float32'``.
+
+	control_dtype: numpy dtype or str, optional
+		Same as ``signal_dtype`` but for ``controls``. Default is
+		``'float32'``.
+
 
 	Returns
 	-------
@@ -703,13 +791,14 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 		signals=signals, in_signals=controls, chroms=chroms, in_window=in_window,
 		out_window=out_window, max_jitter=max_jitter, min_counts=min_counts,
 		max_counts=max_counts, summits=summits, exclusion_lists=exclusion_lists,
-		ignore=list('QWERYUIOPSDFHJKLZXVBNM'), return_mask=True, verbose=verbose)
+		ignore=list('QWERYUIOPSDFHJKLZXVBNM'), return_mask=True, verbose=verbose,
+		signal_dtype=signal_dtype, in_signal_dtype=control_dtype)
 
 	peak_signals = X_peaks[1]
 	outlier_idxs = torch.zeros(peak_signals.shape[0], dtype=torch.bool)
 	offset = 0
 	for g in (signal_groups if signal_groups else [peak_signals.shape[1]]):
-		group_counts = peak_signals[:, offset:offset+g].sum(dim=(1, 2))
+		group_counts = _sum_counts(peak_signals[:, offset:offset+g], (1, 2))
 		group_threshold = torch.quantile(group_counts, 0.99) * 1.2
 		outlier_idxs |= group_counts > group_threshold
 		offset += g
@@ -731,7 +820,8 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 			min_counts=min_counts, max_counts=max_counts, summits=False,
 			exclusion_lists=exclusion_lists,
 			ignore=list('QWERYUIOPSDFHJKLZXVBNM'), return_mask=True,
-			verbose=verbose)
+			verbose=verbose, signal_dtype=signal_dtype,
+			in_signal_dtype=control_dtype)
 
 	if verbose:
 		n_filtered_peaks = len(X_peaks[-1]) - X_peaks[-1].sum() + outlier_idxs.sum()

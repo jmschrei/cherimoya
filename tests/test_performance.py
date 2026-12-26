@@ -313,3 +313,27 @@ def test_count_measures_refuse_groups_that_do_not_match_the_count_head():
 	with pytest.raises(ValueError, match="1 groups but pred_log_counts has 2"):
 		calculate_performance_measures(torch.randn(4, 3, 10), y,
 			torch.randn(4, 2), measures=['count_mse'], signal_groups=[3])
+
+
+@pytest.mark.parametrize("dtype", ['uint8', 'uint16', 'int32', 'float16'])
+@pytest.mark.parametrize("signal_groups", [None, [1, 2]])
+def test_measures_do_not_depend_on_the_dtype_of_the_counts(dtype,
+	signal_groups):
+	"""Totals here pass 65,504, where a float16 sum overflows."""
+
+	generator = torch.Generator().manual_seed(0)
+	logits = torch.randn(9, 3, 1000, generator=generator)
+	logcounts = torch.randn(9, 1 if signal_groups is None else 2,
+		generator=generator)
+	labels = torch.tensor([1, 0, 1, 1, 0, 1, 0, 1, 1])
+	y = numpy.random.RandomState(0).randint(0, 200, size=(9, 3, 1000))
+
+	kwargs = dict(labels=labels, signal_groups=signal_groups, smooth_true=True)
+	expected = calculate_performance_measures(logits,
+		torch.from_numpy(y.astype('float32')), logcounts, **kwargs)
+	measures = calculate_performance_measures(logits,
+		torch.from_numpy(y.astype(dtype)), logcounts, **kwargs)
+
+	assert measures.keys() == expected.keys()
+	for name, value in expected.items():
+		numpy.testing.assert_array_equal(measures[name], value, err_msg=name)

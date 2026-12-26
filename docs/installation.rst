@@ -94,7 +94,7 @@ checks.
        import it.
    * - ``tqdm`` (≥ 4.64.1)
      - Progress bars for data loading and training.
-   * - ``tangermeme`` (≥ 1.7.0)
+   * - ``tangermeme`` (≥ 1.8.0)
      - Sequence loading, attribution (DeepLIFT/SHAP and saturation
        mutagenesis), and
        seqlet extraction primitives. The floor is tight because
@@ -104,7 +104,8 @@ checks.
        engine call, and ``dinucleotide_shuffle``'s per-sequence seeds
        (both new in 1.6.0), and the log-softmax rule that
        ``output="negative_entropy"`` needs (new in 1.7.0),
-       ``extract_loci(return_mask=...)``, ``io._interleave_loci``,
+       ``extract_loci``'s ``signal_dtype`` and ``in_signal_dtype`` (new
+       in 1.8.0) and ``return_mask``, ``io._interleave_loci``,
        ``predict``'s dtype/device handling,
        ``seqlet.recursive_seqlets``, ``utils.example_to_fasta_coords``
        and ``match.extract_matching_loci``.
@@ -174,6 +175,9 @@ In practice:
   also loads the whole training set into host memory, so host memory
   scales with ``devices``. See :ref:`training on several devices
   <cli-several-devices>`.
+* Host memory during training is mostly the signals when there are many
+  tracks. For read counts, ``signal_dtype`` set to ``"uint16"`` halves
+  them; see :doc:`cli`.
 
 Training time scales linearly with peak count and epochs and is
 dominated by the dataloader for typical configurations. For a

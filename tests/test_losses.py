@@ -240,3 +240,25 @@ def test_mixture_loss_signal_groups_size_mismatch_raises():
 	y, logits, logcounts = _toy_inputs(n_outputs=3, n_count_outputs=2)
 	with pytest.raises(ValueError, match="sum.signal_groups"):
 		_mixture_loss(y, logits, logcounts, signal_groups=[1, 1])
+
+
+@pytest.mark.parametrize("dtype", ['uint8', 'uint16', 'int32', 'float16'])
+@pytest.mark.parametrize("signal_groups", [None, [1, 2]])
+def test_mixture_loss_does_not_depend_on_the_dtype_of_the_counts(dtype,
+	signal_groups):
+	"""Totals here pass 65,504, where a float16 sum overflows."""
+
+	generator = torch.Generator().manual_seed(0)
+	y = torch.randint(0, 200, (5, 3, 1000), generator=generator)
+	logits = torch.randn(5, 3, 1000, generator=generator)
+	logcounts = torch.randn(5, 3 if signal_groups is None else 2,
+		generator=generator)
+	labels = torch.tensor([1, 0, 1, 1, 0])
+
+	expected = _mixture_loss(y.float(), logits, logcounts, labels=labels,
+		signal_groups=signal_groups)
+	losses = _mixture_loss(y.to(getattr(torch, dtype)), logits, logcounts,
+		labels=labels, signal_groups=signal_groups)
+
+	for loss, loss0 in zip(losses, expected, strict=True):
+		assert torch.equal(loss, loss0)

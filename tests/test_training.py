@@ -19,6 +19,7 @@ from tangermeme.predict import predict
 from cherimoya import Cherimoya, EMA
 from cherimoya.cherimoya import _group_depths
 from cherimoya.io import PeakNegativeSampler, channel_permutation_from_groups
+from cherimoya.io import _to_float
 from cherimoya.losses import _mixture_loss
 from cherimoya.performance import calculate_performance_measures
 from cherimoya.training import fit
@@ -1215,3 +1216,93 @@ def test_validation_in_slices_matches_whole_batches(tmp_path, signal_groups,
 	pandas.testing.assert_frame_equal(logs["whole"][columns],
 		logs["sliced"][columns], check_exact=True)
 	assert 0 < max(rows) <= rows_per_slice
+
+
+@pytest.mark.parametrize("signal_dtype", ['uint16', 'int32', 'float16'])
+@pytest.mark.parametrize("dtype,loss_weights", [('float32', None),
+	('float32', (1.333, 0.274)), ('bfloat16', None)])
+def test_fit_does_not_depend_on_the_dtype_of_the_signals(tmp_path,
+	signal_dtype, dtype, loss_weights):
+	"""The weights and the log are those of float32 signals, bit for bit,
+	whichever dtype holds the counts and controls. The largest count is 2,000,
+	which every dtype here holds and whose totals pass float16's range."""
+
+	groups, results = [1, 2], []
+	for name in ('float32', signal_dtype):
+		data, X_valid, y_valid, X_ctl_valid = _data(groups, 2000, n_controls=2)
+
+		# The controls are fractional, so they are rounded in both runs.
+		for key in ('peak_signals', 'negative_signals', 'peak_controls',
+			'negative_controls'):
+			setattr(data, key, getattr(data, key).round().astype(name))
+		y_valid = torch.from_numpy(y_valid.numpy().astype(name))
+		X_ctl_valid = torch.from_numpy(X_ctl_valid.round().numpy().astype(name))
+
+		folder = tmp_path / name
+		folder.mkdir()
+		module = _lightning_fit(folder, _model(groups, 2), data, X_valid,
+			y_valid, 2, loss_weights=loss_weights, dtype=dtype,
+			X_ctl_valid=X_ctl_valid)
+		log = pandas.read_csv(folder / "lit.detailed.log", sep="\t")
+		results.append((module.ema.shadow, log.drop(columns=["Training Time",
+			"Validation Time"])))
+
+	(weights0, log0), (weights, log) = results
+	for name, value in weights0.items():
+		assert value.isfinite().all()
+		assert torch.equal(weights[name], value), name
+	pandas.testing.assert_frame_equal(log, log0, check_exact=True)
+
+
+def test_validation_of_scattered_rows_takes_any_signal_dtype(tmp_path):
+	"""`validation_step` indexes the signals when a loader gives it rows that
+	are not consecutive."""
+
+	training_data, X_valid, y_valid, _ = _data([1], 4)
+	outputs = []
+	for y in (y_valid, torch.from_numpy(y_valid.numpy().astype('uint16'))):
+		module = CherimoyaModule(_model([1]), training_data, X_valid, y)
+		module._trainer = type("Trainer", (), dict(precision='32-true'))()
+		idxs = torch.tensor([4, 0, 5])
+		with torch.no_grad():
+			module.validation_step([X_valid[idxs], idxs], 0)
+		outputs.append(module._valid_outputs[0])
+
+	assert torch.equal(outputs[0][0], outputs[1][0])
+	assert torch.equal(outputs[1][2], y_valid[idxs].sum(dim=-1))
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("signal_dtype", ['uint8', 'uint16', 'float16'])
+def test_signals_become_float32_on_the_gpu(tmp_path, monkeypatch,
+	signal_dtype):
+	"""Pinned batches reach the GPU in the dtype the signals are held in and
+	become the float32 values there."""
+
+	data, X_valid, y_valid, _ = _data([1, 2], 200)
+	data.peak_signals = data.peak_signals.astype(signal_dtype)
+	data.negative_signals = data.negative_signals.astype(signal_dtype)
+
+	seen = []
+
+	def recording(x):
+		out = _to_float(x)
+		if x.device.type == 'cuda':
+			seen.append((x.dtype, x.cpu(), out.dtype, out.cpu()))
+		return out
+
+	monkeypatch.setattr("cherimoya.training._to_float", recording)
+
+	model = _model([1, 2])
+	model.name = str(tmp_path / "gpu")
+	fit(model, data, X_valid, torch.from_numpy(y_valid.numpy().astype(
+		signal_dtype)), max_epochs=1, accelerator='gpu', devices=1,
+		batch_size=BATCH_SIZE, num_workers=0)
+
+	assert len(seen) == 4
+	for held, x, dtype, out in seen:
+		assert held == getattr(torch, signal_dtype)
+		assert dtype == torch.float32
+		assert torch.equal(x.double(), out.double())
+	assert all(p.isfinite().all() for p in model.parameters())

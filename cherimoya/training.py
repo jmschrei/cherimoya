@@ -40,6 +40,8 @@ from torch.optim.lr_scheduler import SequentialLR
 from .cherimoya import EMA
 from .cherimoya import _group_depths
 from .io import ShardedEpochSampler
+from .io import _signed_view
+from .io import _to_float
 from .losses import _mixture_loss
 from .losses import _mixture_loss_terms
 from .losses import _reduce_mixture_terms
@@ -242,7 +244,8 @@ class CherimoyaModule(lightning.LightningModule):
 		Validation sequences.
 
 	y_valid: torch.tensor, shape=(n, sum(signal_groups), output_length)
-		Validation signal.
+		Validation signal, in any dtype. It stays in host memory in that
+		dtype and is converted to float32 a slice at a time.
 
 	X_ctl_valid: torch.tensor or None, shape=(n, n_control_tracks, length)
 		Validation controls, or None if the model takes none. Default is
@@ -491,8 +494,10 @@ class CherimoyaModule(lightning.LightningModule):
 		return loss + (torch.log(lw0) ** 2).sum() + (torch.log(lw1) ** 2).sum()
 
 	def training_step(self, batch, batch_idx):
-		X, y = batch[0].float(), batch[-2]
-		X_ctl = batch[1] if len(batch) == 4 else None
+		# Signals and controls reach the device in the dtype the training data
+		# holds them in.
+		X, y = batch[0].float(), _to_float(batch[-2])
+		X_ctl = _to_float(batch[1]) if len(batch) == 4 else None
 
 		muon, adam, lw = self.optimizers()
 		for optimizer in (muon, adam, lw):
@@ -566,13 +571,13 @@ class CherimoyaModule(lightning.LightningModule):
 			y = self.y_valid[start:stop]
 			labels = self.labels_valid[start:stop]
 		else:
-			y = self.y_valid[idxs]
+			y = _signed_view(self.y_valid)[idxs].view(self.y_valid.dtype)
 			labels = self.labels_valid[idxs]
 
 		row_bytes = y_hat_logits[0].numel() * y_hat_logits.element_size()
 		step = max(1, _VALID_SLICE_BYTES // row_bytes)
 		for lo in range(0, len(y), step):
-			y_ = y[lo:lo+step]
+			y_ = _to_float(y[lo:lo+step])
 			logits_ = y_hat_logits[lo:lo+step]
 			logcounts_ = y_hat_logcounts[lo:lo+step]
 			peaks = labels[lo:lo+step] == 1

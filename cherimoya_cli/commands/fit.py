@@ -201,6 +201,8 @@ def run(args):
 		verbose=parameters["verbose"],
 		signal_groups=signal_groups,
 		control_groups=control_groups,
+		signal_dtype=parameters["signal_dtype"],
+		control_dtype=parameters["control_dtype"],
 	).dataset
 
 	valid_data = extract_loci(
@@ -215,6 +217,8 @@ def run(args):
 		summits=parameters["summits"],
 		exclusion_lists=parameters["exclusion_lists"],
 		ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
+		signal_dtype=parameters["signal_dtype"],
+		in_signal_dtype=parameters["control_dtype"],
 		verbose=parameters["verbose"],
 	)
 
@@ -236,6 +240,8 @@ def run(args):
 			max_jitter=0,
 			exclusion_lists=parameters["exclusion_lists"],
 			ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
+			signal_dtype=parameters["signal_dtype"],
+			in_signal_dtype=parameters["control_dtype"],
 			verbose=parameters["verbose"],
 		)
 		n_valid_negatives = len(negative_data[0])
