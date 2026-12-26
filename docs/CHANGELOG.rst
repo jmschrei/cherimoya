@@ -112,7 +112,8 @@ Training
   file's path gives every track in it, pairing the strands it records,
   and ``"<file>#<track>"`` gives one track. A file with more than one
   track raised a ``ValueError`` before, since each path was counted as one
-  channel. The ``figwig`` requirement is now 0.4.0.
+  channel. The ``figwig`` requirement is now 0.4.0. ``cherimoya
+  pipeline`` checks that each named track is in its file before it starts.
 
 Command line
 ~~~~~~~~~~~~
