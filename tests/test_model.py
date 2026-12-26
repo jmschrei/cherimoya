@@ -19,6 +19,17 @@ def _input_window_for(model):
 
 # --------- Construction ----------------------------------------------------
 
+@pytest.mark.parametrize("training", [True, False])
+@pytest.mark.parametrize("grad", [True, False])
+def test_model_without_blocks(training, grad):
+	model = Cherimoya(n_filters=16, n_layers=0, signal_groups=[1],
+		compile=False, verbose=False).train(training)
+	with torch.set_grad_enabled(grad):
+		y_profile, y_counts = model(torch.rand(2, 4, 600))
+	assert y_profile.shape == (2, 1, 600 - 2 * model.trimming)
+	assert y_counts.shape == (2, 1)
+
+
 def test_default_construction():
 	model = Cherimoya(verbose=False)
 	assert model.n_filters == 128

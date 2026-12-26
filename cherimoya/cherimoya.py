@@ -441,7 +441,7 @@ class Cherimoya(torch.nn.Module):
 			and type(self.igelu) is torch.nn.GELU
 			and self.igelu.approximate == 'tanh'
 			and not _has_hooks([self.iconv, self.igelu, self.fconv,
-				self.blocks[-1]])
+				*list(self.blocks)[-1:]])
 			and self.trimming >= 0
 			and (torch.is_autocast_enabled('cuda')
 				or X.dtype == self.iconv.weight.dtype)
