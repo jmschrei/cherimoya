@@ -90,7 +90,8 @@ interacts with it through :func:`fused_dilated_conv_norm`,
 It has two sets of Triton kernels. The fixed-warp kernels run when ``x``
 is float32, bfloat16 or float16, ``w`` is float32, the number of filters
 is a multiple of 8 from 40 to 256 and ``C * L`` is a multiple of 16. The
-autotuned kernels run for every other input.
+autotuned kernels run for every other input, and for all of them under
+Triton 3.8.
 
 
 Fixed-warp kernels

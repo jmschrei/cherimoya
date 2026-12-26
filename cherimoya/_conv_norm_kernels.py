@@ -40,6 +40,11 @@ _H200_SPLIT_DILATION = {
 	(True, 256): 8,
 }
 
+_TRITON_VERSION = tuple(int(part) for part in triton.__version__.split(".")[:2])
+
+# Whether `tl.sum` adds up the rows of one thread in pairs or one by one.
+_PAIRWISE_SUMS = _TRITON_VERSION >= (3, 9)
+
 # Rows per tile, tiles per program and `num_warps` of `_dx_rolling_kernel`.
 _ROLL_ROWS = 8
 _ROLL_STEPS = 8
@@ -243,15 +248,18 @@ def _gradient_kernel(
 	BLOCK_C: tl.constexpr,
 	BLOCK_L: tl.constexpr,
 	ROWS: tl.constexpr,
-	WITH_DX: tl.constexpr
+	WITH_DX: tl.constexpr,
+	PAIRWISE: tl.constexpr
 ):
 	"""One chunk's part of dw and, if `WITH_DX`, the chunk's dx.
 
 	The chunk is read `ROWS` rows at a time, so few values are held at once.
 	`ROWS` is the number of threads the block of the existing kernel has along
-	the length, which makes each step one row per thread. Folding the steps
-	together in pairs, then pairs of pairs, and summing the `ROWS` rows that
-	are left is then the order in which `tl.sum` adds up the whole chunk.
+	the length, which makes each step one row per thread. Adding the steps
+	together in the order `tl.sum` adds the rows of one thread, and summing
+	the `ROWS` rows that are left, is then how `tl.sum` adds up the whole
+	chunk. That order is pairs, then pairs of pairs, if `PAIRWISE`, and one
+	row after the other if not.
 	"""
 	pid_n = tl.program_id(0)
 	pid_l = tl.program_id(1)
@@ -283,22 +291,32 @@ def _gradient_kernel(
 			rows + (i + 1)*ROWS, w0, w1, w2, dilation, mean, rstd, sum_dy,
 			sum_dy_xhat, mask_c, L, C, WITH_DX)
 
-		dw0 = fma(d_conv, x0, d_conv2*z0)
-		dw1 = fma(d_conv, x1, d_conv2*z1)
-		dw2 = fma(d_conv, x2, d_conv2*z2)
+		if PAIRWISE:
+			dw0 = fma(d_conv, x0, d_conv2*z0)
+			dw1 = fma(d_conv, x1, d_conv2*z1)
+			dw2 = fma(d_conv, x2, d_conv2*z2)
 
-		if (i // 2) % 2 == 0:
-			a0 = dw0; a1 = dw1; a2 = dw2
-		else:
-			dw0 = a0 + dw0; dw1 = a1 + dw1; dw2 = a2 + dw2
-			if (i // 2) % 4 == 1:
-				b0 = dw0; b1 = dw1; b2 = dw2
+			if (i // 2) % 2 == 0:
+				a0 = dw0; a1 = dw1; a2 = dw2
 			else:
-				dw0 = b0 + dw0; dw1 = b1 + dw1; dw2 = b2 + dw2
-				if (i // 2) % 8 == 3:
-					c0 = dw0; c1 = dw1; c2 = dw2
+				dw0 = a0 + dw0; dw1 = a1 + dw1; dw2 = a2 + dw2
+				if (i // 2) % 4 == 1:
+					b0 = dw0; b1 = dw1; b2 = dw2
 				else:
-					dw0 = c0 + dw0; dw1 = c1 + dw1; dw2 = c2 + dw2
+					dw0 = b0 + dw0; dw1 = b1 + dw1; dw2 = b2 + dw2
+					if (i // 2) % 8 == 3:
+						c0 = dw0; c1 = dw1; c2 = dw2
+					else:
+						dw0 = c0 + dw0; dw1 = c1 + dw1; dw2 = c2 + dw2
+		else:
+			if i == 0:
+				dw0 = fma(d_conv, x0, d_conv2*z0)
+				dw1 = fma(d_conv, x1, d_conv2*z1)
+				dw2 = fma(d_conv, x2, d_conv2*z2)
+			else:
+				dw0 = fma(d_conv2, z0, fma(d_conv, x0, dw0))
+				dw1 = fma(d_conv2, z1, fma(d_conv, x1, dw1))
+				dw2 = fma(d_conv2, z2, fma(d_conv, x2, dw2))
 
 	dw_idx = dW_ptr + (pid_n * num_chunks + pid_l) * (3*C) + offs_c
 	tl.store(dw_idx, tl.sum(dw0, axis=0)[None, :], mask=mask_c)
@@ -380,6 +398,9 @@ def _is_h200(index):
 def supports(x, w):
 	"""Whether these kernels cover the dtypes and the shape of the inputs.
 
+	They cover none under Triton 3.8, which fuses the multiply-adds of the
+	autotuned forward kernel in an order that varies along the channels.
+
 	Parameters
 	----------
 	x: torch.Tensor, shape=(N, L, C)
@@ -399,7 +420,8 @@ def supports(x, w):
 	# Triton spreads a block over the threads differently when the stride or the
 	# width is not a multiple of these.
 	C = x.shape[-1]
-	return (x.dtype in (torch.float32, torch.bfloat16, torch.float16)
+	return (_TRITON_VERSION != (3, 8)
+		and x.dtype in (torch.float32, torch.bfloat16, torch.float16)
 		and w.dtype == torch.float32 and 32 < C <= 256 and C % 8 == 0
 		and x.stride(0) % 16 == 0)
 
@@ -528,6 +550,7 @@ def backward(dy, x, w, total, dilation, eps):
 		dy, x, w, total, d_total, dx, dw,
 		x.stride(0), N, num_chunks, dilation, eps, 0.0,
 		L, C, BLOCK_C=BLOCK_C, BLOCK_L=BLOCK_L, ROWS=rows, WITH_DX=not split,
+		PAIRWISE=_PAIRWISE_SUMS,
 		num_warps=num_warps
 	)
 

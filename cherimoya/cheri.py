@@ -420,12 +420,13 @@ if HAS_TRITON:
 		reduction, and normalization steps into a small number of GPU
 		passes. Only callable on CUDA tensors.
 
-		The first call on a given (C, L) shape triggers Triton autotune,
-		which makes it slower than the calls after it but not less
-		accurate: the backward kernel declares ``restore_value`` for the
-		scratch buffer it overwrites, so the benchmark trials cannot
-		corrupt the gradient it returns. No warmup is needed before
-		reading gradients.
+		Most inputs run the kernels in `_conv_norm_kernels.py`, which are
+		not autotuned. For the others, the first call on a given (C, L)
+		shape triggers Triton autotune, which makes it slower than the
+		calls after it but not less accurate: the backward kernel declares
+		``restore_value`` for the scratch buffer it overwrites, so the
+		benchmark trials cannot corrupt the gradient it returns. No warmup
+		is needed before reading gradients.
 		"""
 
 		@staticmethod
