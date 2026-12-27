@@ -452,6 +452,8 @@ change the means and standard deviations the most are run again in full.
 **How close it is.** The fast path is an approximation. Running the model on
 every edited sequence has an error too, from rounding, because most edits
 change a prediction by little compared with the activations that are rounded.
+In float32 as well, the blocks compute their matrix products in bfloat16 when
+predicting on a GPU.
 The fast path computes differences from the unedited sequence and rounds
 those. On an H200, with six trained 128-filter ATAC-seq models and one
 2,114 bp sequence each, all 6,342 edits were compared with the same model in
@@ -468,7 +470,7 @@ of a single edit as a fraction of the largest effect:
    * - fast path
      - 0.0004 to 0.005
      - 0.0004 to 0.008
-   * - default path, float32 with TF32
+   * - default path, float32
      - 0.019 to 0.081
      - 0.006 to 0.020
    * - default path, float16
@@ -512,23 +514,28 @@ as the median and the largest over the sequences and the three outputs:
      - 0.009, 0.17
      - 0.06, 1.2
 
-**How fast it is.** On the six ATAC-seq models, all edits of a sequence took 38 to 50
-ms on the fast path, depending on the output, against 130 to 136 ms on the
-default path in float32 and 105 to 114 ms in float16, both at a batch size of
-512. The fast path's peak memory was 0.4 GB. On the BATv1 models,
-with 32 filters, the medians were 22 to 28 ms on the fast path against 49 ms in
-float32. The first call on a machine
+**How fast it is.** On the six ATAC-seq models, all edits of a sequence took 41
+to 51 ms on the fast path, depending on the output, against 131 to 138 ms on
+the default path in float32 and 106 to 115 ms in float16, both at a batch size
+of 512. The fast path's peak memory was 0.4 GB. On three of the BATv1 models,
+it took 22 to 32 ms against 49 to 52 ms in float32. The first call on a machine
 compiles the Triton kernels, which took about 5 seconds.
+
+Each sequence has a cost that does not depend on how many positions are
+mutated, about 10 ms in the same setting, so the default path is faster for few
+positions: below about 100 at the default batch size of 32. At a batch size of
+512, that was below about 200 with 128 filters and 600 with 32. Pass
+``fast=False`` there if the time matters more than the error.
 
 **When it is used.** The fast path applies to a Cherimoya model with float32
 parameters, no hooks and no replaced modules, and to sequences without unknown
 characters. ``dtype`` applies to the default path only. The first sequence and
-up to 95 of its edits, 63 spread over the edited span and the 32 with the
-largest effects, are also predicted with the model in float32. When the effects
-of those edits differ by more than a tenth of their size and what the model's
+47 of its edits, 31 spread over the mutated span and the 16 with the largest
+effects, are also predicted with the model, in float32 throughout. When the
+effects of either set differ by more than five percent of their size and what
 rounding explains, or the fast path raises, a ``RuntimeWarning`` gives the
-reason and the default path is used. The check is for failures: an error of a
-few percent passes it. Pass ``fast=False`` to get tangermeme's result.
+reason and the default path is used. Pass ``fast=False`` to get tangermeme's
+result.
 
 
 Identifying seqlets

@@ -17,18 +17,21 @@ the profile's negative entropy::
 
 from __future__ import annotations
 
+import contextlib
 import warnings
 
 import torch
 import tangermeme.saturation_mutagenesis
 
-from tangermeme.predict import predict
+from tangermeme._compat import _preserve_model_state
 from tangermeme.saturation_mutagenesis import SaturationMutagenesisRawResult
 from tangermeme.saturation_mutagenesis import _attribution_score
 from tangermeme.saturation_mutagenesis import _check_span
+from torch.autograd.graph import saved_tensors_hooks
 from tqdm import tqdm
 
 from ._saturation_mutagenesis_engine import Engine
+from ._saturation_mutagenesis_engine import _without_tf32
 from ._saturation_mutagenesis_engine import supports
 from .wrappers import ControlWrapper
 from .wrappers import LogCountWrapper
@@ -46,21 +49,24 @@ _DTYPES = (None, "float32", "float16", "bfloat16", torch.float32,
 	torch.float16, torch.bfloat16)
 """The values of `dtype` for which the fast path is used."""
 
-_CHECK_SPREAD = 63
-_CHECK_LARGEST = 32
+_CHECK_SPREAD = 31
+_CHECK_LARGEST = 16
 """How many edits of the first sequence are predicted with the model as well to
 check the fast path: some spread over the edited span, and those with the
-largest effects, which stand out the most from the model's rounding."""
+largest effects."""
 
-_CHECK_Y0 = 3e-2
+_CHECK_Y0 = 1e-3
 """The largest error the check accepts in the prediction for the unedited
 sequence, relative to that prediction or to 1."""
 
-_CHECK_EFFECTS = 1e-1
-_CHECK_ROUNDING = 6e-3
-"""The largest root mean square error the check accepts in the effects of the
-edits: the first times the root mean square of the effects, plus the second,
-which allows for the rounding of the model's own predictions."""
+_CHECK_EFFECTS = 5e-2
+_CHECK_ROUNDING = 3e-4
+"""The largest root mean square error the check accepts in the effects of
+either set of edits: the first times the root mean square of the effects, plus
+the second, which allows for the rounding of predictions."""
+
+_CHECK_BATCH = 16
+"""The batch size of the check."""
 
 
 class _Predictions(torch.nn.Module):
@@ -79,11 +85,97 @@ def _is_one_hot(X):
 		and bool((X.sum(dim=1) == 1).all()))
 
 
-def _fast(model, X, output, group, start, end, device, verbose, check):
-	"""`saturation_mutagenesis` on the fast path.
+def _forward(model, X, device):
+	"""The model's predictions in float32 throughout, with all-zero control
+	tracks.
 
-	`check` takes the predictions of the first sequence and of its edits, and
-	raises when they are wrong.
+	On a GPU, without gradients, the blocks multiply float32 activations in
+	bfloat16, whose rounding is larger than the effects of many edits. With
+	gradients they do not, so they are enabled here although none are used, and
+	what autograd saves for a backward pass is dropped.
+	"""
+
+	profiles, logcounts = [], []
+	with _preserve_model_state(model, device), _without_tf32():
+		for X_ in X.split(_CHECK_BATCH):
+			X_, X_ctl = X_.to(device, torch.float32), None
+			if model.n_control_tracks > 0:
+				X_ctl = X_.new_zeros(len(X_), model.n_control_tracks,
+					X_.shape[-1])
+
+			with torch.enable_grad(), saved_tensors_hooks(lambda t: None,
+				lambda t: None):
+				y = model._forward_impl(X_, X_ctl)
+
+			profiles.append(y[0].detach())
+			logcounts.append(y[1].detach())
+
+	return torch.cat(profiles), torch.cat(logcounts)
+
+
+def _check(predictions, X, y0, y_hat, start):
+	"""Raise unless the model predicts the same for a sequence and for some of
+	its edits.
+
+	The effects of the edits are compared rather than their predictions, so
+	that the bound follows how much the model responds to edits. The edits with
+	the largest effects and those spread over the span are compared apart,
+	because errors in small effects do not show next to large ones.
+
+
+	Parameters
+	----------
+	predictions: function
+		Gives the model's predictions, of shape (N, n_targets), for sequences.
+
+	X: torch.Tensor, shape=(1, 4, length)
+		The sequence.
+
+	y0: torch.Tensor, shape=(n_targets,)
+		The fast path's predictions for it.
+
+	y_hat: torch.Tensor, shape=(4, width, n_targets)
+		The fast path's predictions for the edits of `width` positions from
+		`start` on.
+	"""
+
+	n, width = 4 * y_hat.shape[1], y_hat.shape[1]
+	spread = torch.linspace(0, n - 1, _CHECK_SPREAD).long()
+	largest = (y_hat - y0).abs().amax(dim=-1).flatten().topk(min(n,
+		_CHECK_LARGEST)).indices
+	edits = torch.cat([spread, largest])
+	characters, positions = edits // width, edits % width
+
+	X = X.cpu().repeat(len(edits) + 1, 1, 1)
+	rows = torch.arange(len(edits))
+	X[rows, :, start + positions] = 0
+	X[rows, characters, start + positions] = 1
+	theirs = predictions(X).cpu().double()
+	theirs, theirs0 = theirs[:-1], theirs[-1]
+
+	y0 = y0.double()
+	error = float((y0 - theirs0).abs().max())
+	bound = _CHECK_Y0 * max(1.0, float(theirs0.abs().max()))
+	if not error <= bound:
+		raise ValueError("its prediction for the unedited sequence differed "
+			"from the model's by {:.3g}, more than the {:.3g} allowed".format(
+			error, bound))
+
+	rms = lambda x: x.square().mean(dim=0).sqrt()
+	effects = theirs - theirs0
+	errors = y_hat[characters, positions].double() - y0 - effects
+	for some in slice(len(spread)), slice(len(spread), None):
+		error = rms(errors[some])
+		bound = _CHECK_EFFECTS * rms(effects[some]) + _CHECK_ROUNDING
+		if not bool((error <= bound).all()):
+			worst = int((error / bound).argmax())
+			raise ValueError("the effects of its edits differed from the "
+				"model's by a root mean square of {:.3g}, more than the {:.3g} "
+				"allowed".format(float(error[worst]), float(bound[worst])))
+
+
+def _fast(model, X, output, group, start, end, device, verbose):
+	"""`saturation_mutagenesis` on the fast path. Raises when the check fails.
 
 
 	Returns
@@ -106,6 +198,10 @@ def _fast(model, X, output, group, start, end, device, verbose, check):
 		device=device)
 	objective = _WRAPPERS[output](_Predictions())
 
+	def predictions(X):
+		profiles, logcounts = _forward(model, X, device)
+		return objective((profiles[:, channels], logcounts[:, groups]))
+
 	y0, y_hat = [], []
 	for i in tqdm(range(len(X)), disable=not verbose):
 		for characters, positions, *y in engine.run(X[i], start, end):
@@ -122,65 +218,9 @@ def _fast(model, X, output, group, start, end, device, verbose, check):
 		y0.append(y0_i.cpu())
 		y_hat.append(y_hat_i.cpu())
 		if i == 0:
-			check(y0_i[0].cpu(), y_hat[0])
+			_check(predictions, X[:1], y0[0][0], y_hat[0], start)
 
 	return torch.cat(y0), torch.stack(y_hat)
-
-
-def _check(wrapper, X, y0, y_hat, start, batch_size, device):
-	"""Raise unless the model predicts the same for a sequence and for some of
-	its edits.
-
-	The effects of the edits are compared rather than their predictions, so
-	that the bound follows how much the model responds to edits. The model runs
-	in float32 whatever dtype was asked for, as the fast path does not use it
-	and the rounding of the others can be larger than the effects.
-
-
-	Parameters
-	----------
-	X: torch.Tensor, shape=(1, 4, length)
-		The sequence.
-
-	y0: torch.Tensor, shape=(n_targets,)
-		The fast path's predictions for it.
-
-	y_hat: torch.Tensor, shape=(4, width, n_targets)
-		The fast path's predictions for the edits of `width` positions from
-		`start` on.
-	"""
-
-	n, width = 4 * y_hat.shape[1], y_hat.shape[1]
-	largest = (y_hat - y0).abs().amax(dim=-1).flatten().topk(min(n,
-		_CHECK_LARGEST)).indices
-	edits = torch.cat([torch.linspace(0, n - 1, _CHECK_SPREAD).long(),
-		largest]).unique()
-	characters, positions = edits // width, edits % width
-
-	X = X.cpu().repeat(len(edits) + 1, 1, 1)
-	rows = torch.arange(len(edits))
-	X[rows, :, start + positions] = 0
-	X[rows, characters, start + positions] = 1
-	theirs = predict(wrapper, X, batch_size=batch_size, device=device).double()
-	theirs, theirs0 = theirs[:-1], theirs[-1]
-
-	y0 = y0.double()
-	error = float((y0 - theirs0).abs().max())
-	bound = _CHECK_Y0 * max(1.0, float(theirs0.abs().max()))
-	if not error <= bound:
-		raise ValueError("its prediction for the unedited sequence differed "
-			"from the model's by {:.3g}, more than the {:.3g} allowed".format(
-			error, bound))
-
-	rms = lambda x: x.square().mean(dim=0).sqrt()
-	effects = theirs - theirs0
-	error = rms(y_hat[characters, positions].double() - y0 - effects)
-	bound = _CHECK_EFFECTS * rms(effects) + _CHECK_ROUNDING
-	if not bool((error <= bound).all()):
-		worst = int((error / bound).argmax())
-		raise ValueError("the effects of its edits differed from the model's "
-			"by a root mean square of {:.3g}, more than the {:.3g} "
-			"allowed".format(float(error[worst]), float(bound[worst])))
 
 
 def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
@@ -195,15 +235,15 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 	`LogCountWrapper`, `ProfileWrapper` or `NegativeEntropyWrapper` for `group`.
 
 	There are two paths. The default path is tangermeme's
-	`saturation_mutagenesis`, which runs the model on every edited sequence.
-	The fast path runs the model once on each unedited sequence and computes
-	only what an edit changes. An edit reaches a window of positions that grows
-	with each block's dilation, and the fast path computes that window in full.
-	It changes every other position as well, through the mean and standard
-	deviation that each block normalizes by, and there the fast path uses the
-	first-order effect of the change in those two numbers. The five percent of
-	each sequence's edits that change them the most are then computed again in
-	full.
+	`saturation_mutagenesis` with its own defaults, which predicts every edited
+	sequence with the model. The fast path runs the model once on each unedited
+	sequence and computes only what an edit changes. An edit reaches a window of
+	positions that grows with each block's dilation, and the fast path computes
+	that window in full. It changes every other position as well, through the
+	mean and standard deviation that each block normalizes by, and there the
+	fast path uses the first-order effect of the change in those two numbers.
+	The five percent of each sequence's edits that change them the most are then
+	computed again in full.
 
 	The fast path is therefore an approximation, unlike those of
 	`cherimoya.deep_lift_shap.deep_lift_shap` and `cherimoya.pisa.pisa`. The
@@ -215,12 +255,15 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 
 	The fast path is used when `fast` is True, `model` is a `Cherimoya` with
 	float32 parameters, no hooks and no replaced modules, and `X` has no unknown
-	characters. The first sequence and up to 95 of its edits, 63 spread over the
-	edited span and the 32 with the largest effects, are also predicted with
-	the model in float32. When the effects of those edits differ by more than a
-	tenth of their size and what the model's rounding explains, or when the
-	fast path raises, a `RuntimeWarning` gives the reason and the default path
-	is used.
+	characters. The first sequence and 47 of its edits, 31 spread over the
+	edited span and the 16 with the largest effects, are also predicted with
+	the model. When the effects of either set differ by more than five percent
+	of their size and what rounding explains, or when the fast path raises, a
+	`RuntimeWarning` gives the reason and the default path is used.
+
+	The fast path has a cost for each sequence that does not depend on how many
+	positions are edited, so on a GPU the default path is faster for a span of
+	fewer than about 100 positions, or a few hundred at a large `batch_size`.
 
 
 	Parameters
@@ -301,28 +344,35 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 	if device is None:
 		device = "cuda" if torch.cuda.is_available() else "cpu"
 
-	def check(y0, y_hat):
-		_check(wrapper, X[:1], y0, y_hat, start, batch_size, device)
+	# Triton launches kernels on the current device.
+	device = torch.device(device)
+	current = (torch.cuda.device(device) if device.type == "cuda"
+		else contextlib.nullcontext())
 
-	if (fast and supports(model) is None and dtype in _DTYPES
-			and all(p.dtype == torch.float32 for p in model.parameters())
-			and _is_one_hot(X)):
-		stop = _check_span(start, end, X.shape[-1])
-		try:
-			y0, y_hat = _fast(model, X, output, group, start, stop, device,
-				verbose, check)
-			if raw_outputs:
-				return SaturationMutagenesisRawResult(y0=y0, y_hat=y_hat)
+	with current:
+		if (fast and supports(model) is None and dtype in _DTYPES
+				and all(p.dtype == torch.float32 for p in model.parameters())
+				and _is_one_hot(X)):
+			stop = _check_span(start, end, X.shape[-1])
+			try:
+				with torch.autocast(device.type, enabled=False):
+					y0, y_hat = _fast(model, X, output, group, start, stop,
+						device, verbose)
 
-			attributions = _attribution_score(y0, y_hat, None)
-			return (attributions if hypothetical
-				else attributions * X[:, :, start:stop].cpu())
-		except Exception as exc:
-			warnings.warn("saturation_mutagenesis is using the default path "
-				"because the fast path raised {}: {}. Pass fast=False to skip "
-				"the fast path.".format(type(exc).__name__,
-				str(exc).strip().split("\n")[0]), RuntimeWarning, stacklevel=2)
+				if raw_outputs:
+					return SaturationMutagenesisRawResult(y0=y0, y_hat=y_hat)
 
-	return tangermeme.saturation_mutagenesis.saturation_mutagenesis(wrapper, X,
-		start=start, end=end, batch_size=batch_size, hypothetical=hypothetical,
-		raw_outputs=raw_outputs, dtype=dtype, device=device, verbose=verbose)
+				attributions = _attribution_score(y0, y_hat, None)
+				return (attributions if hypothetical
+					else attributions * X[:, :, start:stop].cpu())
+			except Exception as exc:
+				warnings.warn("saturation_mutagenesis is using the default path "
+					"because the fast path raised {}: {}. Pass fast=False to "
+					"skip the fast path.".format(type(exc).__name__,
+					str(exc).strip().split("\n")[0]), RuntimeWarning,
+					stacklevel=2)
+
+		return tangermeme.saturation_mutagenesis.saturation_mutagenesis(wrapper,
+			X, start=start, end=end, batch_size=batch_size,
+			hypothetical=hypothetical, raw_outputs=raw_outputs, dtype=dtype,
+			device=device, verbose=verbose)

@@ -43,6 +43,7 @@ import torch.nn.functional as F
 from .cheri import CONV_NORM_EPS
 from .cheri import HAS_TRITON
 from .cheri import CheriBlock
+from .cheri import FusedDilatedConvNorm
 from .cheri import _has_hooks
 from .cherimoya import Cherimoya
 from .cherimoya import _is_same_padded
@@ -76,6 +77,10 @@ MLP_SETTINGS = ((64, 32), (32, 32), (32, 16), (16, 16))
 tried. The first needs too many registers above 128 filters."""
 
 
+def _is_tanh_gelu(module):
+	return type(module) is torch.nn.GELU and module.approximate == 'tanh'
+
+
 def supports(model):
 	"""Why the engine cannot run a model, or None if it can.
 
@@ -89,8 +94,14 @@ def supports(model):
 		return "the model has no blocks"
 	if any(type(block) is not CheriBlock for block in model.blocks):
 		return "a block is not a CheriBlock"
+	if not all(type(block.conv) is FusedDilatedConvNorm
+			and _is_tanh_gelu(block.activation)
+			and type(block.linear1) is type(block.linear2) is torch.nn.Linear
+			and block.linear1.bias is None and block.linear2.bias is None
+			for block in model.blocks):
+		return "a layer of a block was replaced"
 	if not (_is_same_padded(model.iconv) and _is_same_padded(model.fconv)
-			and type(model.igelu) is torch.nn.GELU
+			and _is_tanh_gelu(model.igelu)
 			and type(model.linear) is torch.nn.Linear
 			and model.linear.bias is not None):
 		return "the stem or a head was replaced"

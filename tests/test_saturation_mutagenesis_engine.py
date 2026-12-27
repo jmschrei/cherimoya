@@ -226,6 +226,20 @@ def _other_block(model):
 	model.blocks[0] = torch.nn.Identity()
 
 
+class _Scaled(torch.nn.Linear):
+	def forward(self, X):
+		return 1.03 * super().forward(X)
+
+
+def _other_layer(model):
+	size = model.blocks[1].linear2.in_features, model.n_filters
+	model.blocks[1].linear2 = _Scaled(*size, bias=False)
+
+
+def _exact_gelu(model):
+	model.igelu = torch.nn.GELU()
+
+
 def _other_head(model):
 	model.linear = torch.nn.Sequential(model.linear)
 
@@ -235,7 +249,8 @@ def _negative_trimming(model):
 
 
 @pytest.mark.parametrize("change, reason", [(_hooked, "hook"),
-	(_other_block, "CheriBlock"), (_other_head, "head"),
+	(_other_block, "CheriBlock"), (_other_layer, "layer of a block"),
+	(_exact_gelu, "stem"), (_other_head, "head"),
 	(_negative_trimming, "trimming")])
 def test_supports_names_what_it_cannot_run(change, reason):
 	model = tiny.tiny_model("A")

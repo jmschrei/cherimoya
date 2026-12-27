@@ -124,6 +124,30 @@ def test_control_tracks_and_groups(output, group):
 	assert float((ours - theirs).norm() / theirs.norm()) <= 5e-3
 
 
+def test_autocast_does_not_change_the_fast_path():
+	model, X = _model(32), tiny.random_onehot(1, 700, 0)
+	kwargs = {"start": 340, "end": 360, "device": "cuda"}
+	with warnings.catch_warnings():
+		warnings.simplefilter("error", RuntimeWarning)
+		with torch.autocast("cuda", torch.bfloat16):
+			ours = saturation_mutagenesis(model, X, **kwargs)
+		assert torch.equal(ours, saturation_mutagenesis(model, X, **kwargs))
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
+@pytest.mark.parametrize("fast", [False, True])
+def test_a_gpu_that_is_not_the_current_one(fast):
+	model, X = _model(32), tiny.random_onehot(1, 700, 0)
+	kwargs = {"start": 340, "end": 360, "fast": fast}
+	theirs = saturation_mutagenesis(model, X, device="cuda:0", **kwargs)
+	with warnings.catch_warnings():
+		warnings.simplefilter("error", RuntimeWarning)
+		ours = saturation_mutagenesis(model, X, device="cuda:1", **kwargs)
+
+	assert torch.cuda.current_device() == 0
+	assert float((ours - theirs).norm() / theirs.norm()) <= 1e-5
+
+
 def test_a_hidden_width_the_kernels_do_not_take_runs_in_pytorch():
 	built = engine.Engine(tiny.tiny_model("B"), device="cuda")
 	assert not built.kernels

@@ -170,21 +170,30 @@ def test_wrong_predictions_take_the_default_path(model, X, monkeypatch, change,
 	assert torch.equal(ours, _stock(model, X))
 
 
-def test_the_check_follows_the_size_of_the_effects(X, monkeypatch):
-	"""Effects well under the error allowed in a prediction are checked."""
+def _model_with_effects_of(size, X):
+	"""A model whose largest effect on the log-counts is `size`."""
 
 	model = tiny.tiny_model("A")
-	y0, y_hat = _stock(model, X[:1], raw_outputs=True)
+	y0, y_hat = _stock(model, X, raw_outputs=True)
 	with torch.no_grad():
-		model.linear.weight *= 0.029 / float((y_hat - y0).abs().max())
+		model.linear.weight *= size / float((y_hat - y0).abs().max())
+	return model
 
-	y0, y_hat = _stock(model, X[:1], raw_outputs=True)
-	assert float((y_hat - y0).abs().max()) < module._CHECK_Y0
+
+def test_the_check_follows_the_size_of_the_effects(X, monkeypatch):
+	model = _model_with_effects_of(0.005, X[:1])
 	_ours(model, X[:1])
 
 	monkeypatch.setattr(module, "Engine", _off(lambda y0, y: y0 + 0*y))
 	with pytest.warns(RuntimeWarning, match="effects of its edits differed"):
 		saturation_mutagenesis(model, X[:1], start=100, end=130, device="cpu")
+
+
+def test_autocast_does_not_change_the_fast_path(model, X, engines):
+	with torch.autocast("cpu", torch.bfloat16):
+		ours = _ours(model, X)
+	assert len(engines) == 1
+	assert torch.equal(ours, _ours(model, X))
 
 
 def test_a_model_that_does_not_respond_stays_on_the_fast_path(X, engines):

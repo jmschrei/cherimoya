@@ -258,11 +258,12 @@ the ``cherimoya`` CLI:
        against it for every output, signal group and span, what takes
        tangermeme's path, and the fallback when the predictions are
        wrong or not finite, also for a model that barely responds to
-       edits.
+       edits; autocasting.
    * - ``tests/test_saturation_mutagenesis_cuda.py``
      - The engine's Triton kernels against float64, over filter counts,
        numbers of blocks and tile sizes; the fallback to a smaller tile;
-       and that ``dtype`` does not change the fast path.
+       that neither ``dtype`` nor autocasting changes the fast path; and,
+       with two GPUs, a GPU that is not the current one.
    * - ``tests/test_utils.py``
      - JSON merge and default-handling helpers.
    * - ``tests/commands/test_fit.py``
