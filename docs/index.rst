@@ -143,6 +143,7 @@ measured numbers.
    api/wrappers
    api/deep_lift_shap
    api/pisa
+   api/saturation_mutagenesis
    api/io
    api/losses
    api/performance

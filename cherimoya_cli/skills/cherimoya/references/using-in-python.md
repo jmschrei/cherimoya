@@ -23,6 +23,9 @@ list is in the docs' development page):
 - `pisa`, imported from `cherimoya.pisa`: PISA attributions of one profile
   channel's logits at every output position (see
   `references/using-tangermeme.md`).
+- `saturation_mutagenesis`, imported from `cherimoya.saturation_mutagenesis`:
+  the effect of every single-base substitution on the log-counts or profile
+  (see `references/using-tangermeme.md`).
 - `attribution_ops`, imported from `cherimoya.deep_lift_shap`, which a
   tangermeme DeepLIFT call on a Cherimoya model passes as
   `additional_nonlinear_ops`.

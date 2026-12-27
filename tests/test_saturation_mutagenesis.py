@@ -1,0 +1,189 @@
+"""Tests of `cherimoya.saturation_mutagenesis.saturation_mutagenesis`, which
+runs tangermeme's function (the default path) or the engine in
+`cherimoya._saturation_mutagenesis_engine` (the fast path), on the CPU, with
+the tiny models of `deep_lift_shap_engine_helpers`.
+"""
+
+import warnings
+
+import pytest
+import torch
+import tangermeme.saturation_mutagenesis
+
+from cherimoya import ControlWrapper
+from cherimoya import LogCountWrapper
+from cherimoya import ProfileWrapper
+from cherimoya import saturation_mutagenesis as module
+from cherimoya._saturation_mutagenesis_engine import Engine
+from cherimoya.saturation_mutagenesis import saturation_mutagenesis
+from cherimoya.wrappers import NegativeEntropyWrapper
+
+from . import deep_lift_shap_engine_helpers as tiny
+
+
+WRAPPERS = {"logcounts": LogCountWrapper, "profile": ProfileWrapper,
+	"negative_entropy": NegativeEntropyWrapper}
+REL_L2_MAX = 5e-3
+
+
+@pytest.fixture(scope="module")
+def model():
+	return tiny.tiny_model("A")
+
+
+@pytest.fixture(scope="module")
+def X():
+	return tiny.sequences("A")[:2]
+
+
+@pytest.fixture
+def engines(monkeypatch):
+	"""The engines that `saturation_mutagenesis` builds, in order."""
+
+	built = []
+
+	def counting(*args, **kwargs):
+		built.append(Engine(*args, **kwargs))
+		return built[-1]
+
+	monkeypatch.setattr(module, "Engine", counting)
+	return built
+
+
+def _ours(model, X, **kwargs):
+	kwargs = {"start": 100, "end": 130, "device": "cpu", **kwargs}
+	with warnings.catch_warnings():
+		warnings.simplefilter("error", RuntimeWarning)
+		return saturation_mutagenesis(model, X, **kwargs)
+
+
+def _stock(model, X, output="logcounts", group=0, **kwargs):
+	kwargs = {"start": 100, "end": 130, "device": "cpu", **kwargs}
+	wrapper = WRAPPERS[output](ControlWrapper(model), group=group)
+	return tangermeme.saturation_mutagenesis.saturation_mutagenesis(wrapper, X,
+		**kwargs)
+
+
+def _relative(ours, theirs):
+	assert ours.shape == theirs.shape and ours.dtype == theirs.dtype
+	return float((ours - theirs).norm() / theirs.norm())
+
+
+@pytest.mark.parametrize("raw_outputs", [False, True])
+def test_fast_false_is_tangermemes_function(model, X, engines, raw_outputs):
+	ours = _ours(model, X, fast=False, raw_outputs=raw_outputs)
+	theirs = _stock(model, X, raw_outputs=raw_outputs)
+	assert engines == []
+	for a, b in zip(ours, theirs):
+		assert torch.equal(a, b)
+
+
+@pytest.mark.parametrize("output", list(WRAPPERS))
+@pytest.mark.parametrize("hypothetical", [False, True])
+def test_the_paths_agree(model, X, engines, output, hypothetical):
+	kwargs = {"output": output, "hypothetical": hypothetical}
+	ours = _ours(model, X, **kwargs)
+	assert len(engines) == 1
+	assert ours.shape == (2, 4, 30)
+	assert _relative(ours, _stock(model, X, **kwargs)) <= REL_L2_MAX
+
+
+@pytest.mark.parametrize("output, group", [("logcounts", 0), ("logcounts", 1),
+	("logcounts", None), ("profile", 1), ("profile", None),
+	("negative_entropy", 1)])
+def test_groups_and_control_tracks(engines, output, group):
+	"""Config B has an unstranded and a stranded group, and a control track."""
+
+	model, X = tiny.tiny_model("B"), tiny.sequences("B")[:2]
+	ours = _ours(model, X, output=output, group=group)
+	assert len(engines) == 1
+	assert _relative(ours, _stock(model, X, output=output, group=group)
+		) <= REL_L2_MAX
+
+
+def test_the_raw_outputs_agree():
+	model, X = tiny.tiny_model("B"), tiny.sequences("B")[:2]
+	ours = _ours(model, X, group=None, raw_outputs=True)
+	theirs = _stock(model, X, group=None, raw_outputs=True)
+	assert type(ours) is type(theirs)
+	(y0, y_hat), (y0_, y_hat_) = ours, theirs
+	assert y0.shape == (2, 2) and y_hat.shape == (2, 4, 30, 2)
+	assert torch.allclose(y0, y0_, atol=1e-5)
+	assert _relative(y_hat - y0[:, None, None], y_hat_ - y0_[:, None, None]
+		) <= REL_L2_MAX
+
+	same = X[:, :, 100:130] == 1
+	assert torch.equal(y_hat[same], y0[torch.where(same)[0]])
+
+
+@pytest.mark.parametrize("start, end", [(0, 5), (250, -1), (0, -1)])
+def test_the_edited_span(model, X, engines, start, end):
+	ours = _ours(model, X[:1], start=start, end=end)
+	assert len(engines) == 1
+	assert _relative(ours, _stock(model, X[:1], start=start, end=end)
+		) <= REL_L2_MAX
+
+
+@pytest.mark.parametrize("dtype", [torch.int8, torch.float32, torch.bool])
+def test_the_dtype_of_X_does_not_matter(model, X, engines, dtype):
+	assert torch.equal(_ours(model, X.to(dtype)), _ours(model, X))
+	assert len(engines) == 2
+
+
+def test_an_unknown_character_takes_the_default_path(model, X, engines):
+	X = X.clone()
+	X[1, :, 110] = 0
+	assert torch.equal(_ours(model, X), _stock(model, X))
+	assert engines == []
+
+
+def test_a_hook_takes_the_default_path(X, engines):
+	model, calls = tiny.tiny_model("A"), []
+	model.blocks[0].register_forward_hook(lambda *args: calls.append(1))
+	_ours(model, X)
+	assert engines == [] and calls
+
+
+def test_wrong_predictions_take_the_default_path(model, X, monkeypatch):
+	class Wrong(Engine):
+		def run(self, *args):
+			for characters, positions, profile, logcounts in super().run(*args):
+				yield characters, positions, profile, logcounts + 1
+
+	monkeypatch.setattr(module, "Engine", Wrong)
+	with pytest.warns(RuntimeWarning, match="differed from the model's"):
+		ours = saturation_mutagenesis(model, X, start=100, end=130,
+			device="cpu")
+	assert torch.equal(ours, _stock(model, X))
+
+
+def test_predictions_that_are_not_finite_take_the_default_path(model, X,
+	monkeypatch):
+	class Overflowing(Engine):
+		def run(self, *args):
+			for characters, positions, profile, logcounts in super().run(*args):
+				yield characters, positions, profile, logcounts * float("inf")
+
+	monkeypatch.setattr(module, "Engine", Overflowing)
+	with pytest.warns(RuntimeWarning, match="not finite"):
+		ours = saturation_mutagenesis(model, X, start=100, end=130,
+			device="cpu")
+	assert torch.equal(ours, _stock(model, X))
+
+
+def test_the_model_and_the_input_are_left_alone(X):
+	model = tiny.tiny_model("A").train()
+	state = {k: v.clone() for k, v in model.state_dict().items()}
+	before = X.clone()
+	_ours(model, X)
+	assert model.training and torch.equal(X, before)
+	assert all(torch.equal(v, state[k]) for k, v in model.state_dict().items())
+
+
+@pytest.mark.parametrize("fast", [False, True])
+@pytest.mark.parametrize("kwargs, match", [({"output": "counts"}, "output"),
+	({"group": 1}, "group"), ({"start": 50, "end": 50}, "start and end"),
+	({"end": 257}, "start and end")])
+def test_arguments_out_of_range_raise(model, X, fast, kwargs, match):
+	with pytest.raises(ValueError, match=match):
+		_ours(model, X, fast=fast, **kwargs)

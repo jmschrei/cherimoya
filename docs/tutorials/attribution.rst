@@ -416,28 +416,81 @@ Saturation mutagenesis (ISM) makes forward passes only and needs
 nothing registered, at the cost of three forward passes per attributed
 position: on a 9-layer model over a 2114 bp window, DeepLIFT/SHAP takes
 about 5 ms against 73 ms for a central-400 bp ISM, both measured on one
-H200 at batch 8. Only the positions between ``start`` and ``end`` are
-mutated:
+H200 at batch 8. Those are timings of tangermeme's
+``saturation_mutagenesis``, which ``cherimoya attribute`` runs with
+``"algorithm": "saturation_mutagenesis"``.
+
+In Python, :func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis`
+takes the model itself, with ``output`` and ``group`` as in
+:func:`~cherimoya.deep_lift_shap.deep_lift_shap`, and has a faster path. Only
+the positions between ``start`` and ``end`` are mutated:
 
 .. code-block:: python
 
-   from tangermeme.saturation_mutagenesis import saturation_mutagenesis
+   from cherimoya.saturation_mutagenesis import saturation_mutagenesis
 
-   model = ControlWrapper(Cherimoya.load("my_model.torch", device="cuda",
-       compile=False))
-   wrapper = LogCountWrapper(model, group=0)
+   model = Cherimoya.load("my_model.torch", device="cuda")
 
    mid = X.shape[-1] // 2
    X_attr = saturation_mutagenesis(
-       wrapper, X,
-       batch_size=64,
+       model, X,
+       output="logcounts",
        device="cuda",
        hypothetical=True,
        start=mid - 200, end=mid + 200,
    )
 
-``cherimoya attribute`` runs this with ``"algorithm":
-"saturation_mutagenesis"``.
+**What the fast path does.** It runs the model once on each unedited
+sequence, then computes only what each edit changes. A substitution reaches a
+window that grows with every block's dilation, and that window is computed in
+full. Each block also normalizes over the whole sequence, so an edit changes
+every other position too, but only through a mean and a standard deviation.
+There, the fast path uses the first-order effect of those two changes, which
+it computes once per sequence. The five percent of a sequence's edits that
+change the means and standard deviations the most are run again in full.
+
+**How close it is.** The fast path is an approximation. Running the model on
+every edited sequence has an error too, from rounding, because most edits
+change a prediction by little compared with the activations that are rounded.
+The fast path computes differences from the unedited sequence and rounds
+those. On an H200, with six trained 128-filter ATAC-seq models and one
+2,114 bp sequence each, all 6,342 edits were compared with the same model in
+float64. The table gives the range over the models and the three outputs of
+the relative L2 distance between the edits' effects, and of the largest error
+of a single edit as a fraction of the largest effect:
+
+.. list-table::
+   :header-rows: 1
+
+   * - path
+     - relative L2 distance
+     - largest single error
+   * - fast path
+     - 0.0004 to 0.005
+     - 0.0004 to 0.008
+   * - default path, float32 with TF32
+     - 0.019 to 0.081
+     - 0.006 to 0.020
+   * - default path, float16
+     - 0.011 to 0.077
+     - 0.002 to 0.015
+   * - default path, bfloat16
+     - 0.064 to 0.505
+     - 0.010 to 0.105
+
+**How fast it is.** On the same models, all edits of a sequence took 38 to 50
+ms on the fast path, depending on the output, against 130 to 136 ms on the
+default path in float32 and 105 to 114 ms in float16, both at a batch size of
+512. The fast path's peak memory was 0.4 GB. The first call on a machine
+compiles the Triton kernels, which took about 5 seconds.
+
+**When it is used.** The fast path applies to a Cherimoya model with float32
+parameters, no hooks and no replaced modules, and to sequences without unknown
+characters. ``dtype`` applies to the default path only. The first sequence and
+63 of its edits are also predicted with the model, and when the two disagree
+by more than the model's rounding explains, or the fast path raises, a
+``RuntimeWarning`` gives the reason and the default path is used. Pass
+``fast=False`` to get tangermeme's result.
 
 
 Identifying seqlets

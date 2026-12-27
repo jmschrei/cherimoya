@@ -24,6 +24,8 @@ Repository layout
    │   ├── _deep_lift_shap_engine.py  # The fast DeepLIFT/SHAP path
    │   ├── pisa.py                 # pisa, PISA of the profile logits
    │   ├── _pisa_engine.py         # The fast PISA path
+   │   ├── saturation_mutagenesis.py  # Saturation mutagenesis
+   │   ├── _saturation_mutagenesis_engine.py  # Its fast path
    │   └── performance.py          # Evaluation metrics
    ├── cherimoya_cli/              # The CLI entry-point package
    │   ├── __main__.py             # Argparse driver and subcommand registry
@@ -77,6 +79,7 @@ Explicitly:
   its component metrics, :func:`~cherimoya.deep_lift_shap.deep_lift_shap`,
   :func:`~cherimoya.deep_lift_shap.attribution_ops`,
   :func:`~cherimoya.pisa.pisa`,
+  :func:`~cherimoya.saturation_mutagenesis.saturation_mutagenesis`,
   :func:`~cherimoya.losses._mixture_loss`
   (despite the underscore — it is the trainer's loss function and
   the API is stable).
@@ -244,6 +247,21 @@ the ``cherimoya`` CLI:
        a run at the default model's size, for what compiles, the host
        synchronizations and the memory; recovery from running out of
        memory.
+   * - ``tests/test_saturation_mutagenesis_engine.py``
+     - The fast saturation mutagenesis engine against small models in
+       float64: exact with the whole sequence as the window, and close
+       with the window an edit reaches; the heads at any trimming; which
+       edits run again in full; and the models it does not take.
+   * - ``tests/test_saturation_mutagenesis.py``
+     - :func:`~cherimoya.saturation_mutagenesis.saturation_mutagenesis`:
+       ``fast=False`` against tangermeme bit for bit, the fast path
+       against it for every output, signal group and span, what takes
+       tangermeme's path, and the fallback when the predictions are
+       wrong or not finite.
+   * - ``tests/test_saturation_mutagenesis_cuda.py``
+     - The engine's Triton kernels against float64, over filter counts,
+       numbers of blocks and tile sizes; the fallback to a smaller tile;
+       and that ``dtype`` does not change the fast path.
    * - ``tests/test_utils.py``
      - JSON merge and default-handling helpers.
    * - ``tests/commands/test_fit.py``

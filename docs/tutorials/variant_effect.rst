@@ -76,32 +76,28 @@ Exhaustive ISM (Python)
 -----------------------
 
 For an in-silico saturation mutagenesis sweep over a region, use
-``tangermeme.saturation_mutagenesis.saturation_mutagenesis``:
+:func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis`:
 
 .. code-block:: python
 
    import torch
    from cherimoya import Cherimoya
-   from cherimoya import ControlWrapper
-   from cherimoya import LogCountWrapper
-   from tangermeme.saturation_mutagenesis import saturation_mutagenesis
+   from cherimoya.saturation_mutagenesis import saturation_mutagenesis
 
    model = Cherimoya.load("my_model.torch", device="cuda")
-   # ControlWrapper passes control-free models straight through, so it is
-   # safe to apply unconditionally.
-   model = ControlWrapper(model)
-   wrapper = LogCountWrapper(model)
 
    mid = X.shape[-1] // 2
    X_attr = saturation_mutagenesis(
-       wrapper, X,
-       batch_size=512,
+       model, X,
+       output="logcounts",
        device="cuda",
        hypothetical=True,
        start=mid - 200, end=mid + 200,
    )
 
-This is what the ``attribute`` CLI subcommand calls internally.
+It takes a fast path by default; see :doc:`attribution`. The ``attribute``
+CLI subcommand calls tangermeme's ``saturation_mutagenesis``, which is what
+``fast=False`` runs.
 
 
 Variant effect helpers (Python)

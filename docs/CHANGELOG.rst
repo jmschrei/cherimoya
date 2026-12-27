@@ -14,6 +14,15 @@ Documentation
 Attribution
 ~~~~~~~~~~~
 
+* :func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis` predicts
+  every single-base substitution of each sequence, for the log-counts, the
+  profile or its negative entropy. By default it takes a fast path that runs
+  the model once per sequence and computes only what each edit changes, about
+  3 times faster on an H200 than running a trained 128-filter model on
+  every edited sequence in float32. The fast path is an approximation. On
+  six trained models, the relative L2 distance of its effects from float64's
+  was lower than that of the model's own in float32, float16 or bfloat16. ``fast=False`` gives the result of tangermeme's
+  ``saturation_mutagenesis``, which ``cherimoya attribute`` still calls.
 * :func:`cherimoya.pisa.pisa` computes PISA attributions of a Cherimoya
   model's profile logits for one channel: for every output position, the
   DeepLIFT/SHAP attributions of the logit there to every input
