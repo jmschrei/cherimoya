@@ -471,8 +471,10 @@ def _head_products(x, w, b, start, end):
 		max(last - L, 0))
 	columns = w.to(x.dtype).transpose(1, 2).reshape(O*K, C)
 	products = _product(u.reshape(N*P, C), columns.t())
-	y = products.as_strided((N, O, end - start, K), (P*O*K, K, O*K, O*K + 1))
-	y = y.sum(dim=3) + b.to(torch.float32)[None, :, None]
+	# torch.compile can pad the rows of `products` in memory, so the diagonals
+	# are taken with views, which follow its strides.
+	y = products.view(N, P, O, K).unfold(1, K, 1).diagonal(dim1=3, dim2=4)
+	y = y.sum(dim=3).transpose(1, 2) + b.to(torch.float32)[None, :, None]
 	return y.to(x.dtype)
 
 

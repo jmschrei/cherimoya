@@ -314,6 +314,18 @@ def test_replaced_head_runs_as_a_module():
 		device="cuda"), None)
 
 
+def _run_compiled(script):
+	"""Run a script in another process, in which torch.compile is enabled."""
+
+	env = {k: v for k, v in os.environ.items()
+		if k not in ("TORCH_COMPILE_DISABLE", "TORCHDYNAMO_DISABLE")}
+	root = os.path.dirname(os.path.dirname(cheri.__file__))
+	env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
+
+	return subprocess.run([sys.executable, "-c", script], env=env,
+		capture_output=True, text=True)
+
+
 TRACE_MODEL = """
 import torch
 from cherimoya import Cherimoya
@@ -330,13 +342,41 @@ def test_model_traces_as_one_graph():
 
 	Compiling is disabled in this process, so another one traces the model."""
 
-	env = {k: v for k, v in os.environ.items()
-		if k not in ("TORCH_COMPILE_DISABLE", "TORCHDYNAMO_DISABLE")}
-	root = os.path.dirname(os.path.dirname(cheri.__file__))
-	env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
-
-	result = subprocess.run([sys.executable, "-c", TRACE_MODEL], env=env,
-		capture_output=True, text=True)
+	result = _run_compiled(TRACE_MODEL)
 
 	assert result.returncode == 0, result.stderr
 	assert result.stdout.split()[-4:] == ["1", "0", "1", "0"]
+
+
+COMPARE_COMPILED = """
+import torch
+from cherimoya import Cherimoya
+
+X = torch.nn.functional.one_hot(torch.randint(0, 4, (128, 2114),
+	device="cuda"), 4).float().transpose(1, 2)
+for n_outputs, n_filters, batch_size, training in ((2, 32, 64, True),
+	(3, 32, 64, True), (1, 128, 128, True), (1, 128, 128, False),
+	(2, 128, 128, False)):
+	outputs = []
+	for compiled in (False, True):
+		model = Cherimoya(n_filters=n_filters, n_layers=1,
+			signal_groups=[n_outputs], trimming=557, compile=compiled,
+			compile_mode="default", random_state=0, verbose=False).cuda()
+		with torch.set_grad_enabled(training):
+			y = model.train(training)(X[:batch_size])[0]
+		outputs.append(y.detach().double())
+	error = (outputs[1] - outputs[0]).norm() / outputs[0].norm()
+	print(error.item())
+"""
+
+
+def test_compiled_profile_matches_eager():
+	"""At sizes for which the compiler pads the rows of the head's product.
+
+	Compiling is disabled in this process, so another one runs the models."""
+
+	result = _run_compiled(COMPARE_COMPILED)
+
+	assert result.returncode == 0, result.stderr
+	errors = [float(x) for x in result.stdout.split()[-5:]]
+	assert max(errors) < 2e-3
