@@ -168,8 +168,9 @@ the ``cherimoya`` CLI:
        or replaced module would be skipped.
    * - ``tests/test_inference_kernels.py``
      - Predictions without gradients match the module path's, the stem
-       has float32's precision, hooks are called, and changing batch
-       sizes reuse one compiled graph.
+       has float32's precision, hooks are called, a batch of one matches
+       a larger one, long outputs are averaged without a large buffer,
+       and changing batch sizes reuse one compiled graph.
    * - ``tests/test_model.py``
      - Full Cherimoya forward/backward parity, no_grad ==
        grad-enabled equivalence, and save/load round trips.

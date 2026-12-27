@@ -37,49 +37,49 @@ training mode but called under ``torch.no_grad()``.
      - megakernel, no ``.eval()``
    * - N=16
      - fp32
-     - 0.110
+     - 0.108
      - **0.047**
-     - 0.063 (+34%)
+     - 0.062 (+33%)
    * -
      - bf16
-     - 0.130
-     - **0.045**
-     - 0.052 (+16%)
+     - 0.129
+     - **0.046**
+     - 0.050 (+9%)
    * -
      - fp16
-     - 0.126
-     - **0.043**
-     - 0.048 (+12%)
+     - 0.132
+     - **0.047**
+     - 0.051 (+9%)
    * - N=64
      - fp32
-     - 0.132
-     - **0.075**
-     - 0.084 (+12%)
+     - 0.131
+     - **0.073**
+     - 0.081 (+10%)
    * -
      - bf16
-     - 0.169
-     - **0.055**
-     - 0.058 (+5%)
+     - 0.137
+     - **0.051**
+     - 0.054 (+6%)
    * -
      - fp16
-     - 0.168
-     - **0.055**
-     - 0.057 (+4%)
+     - 0.136
+     - **0.051**
+     - 0.053 (+5%)
    * - N=512
      - fp32
-     - 0.742
-     - **0.474**
-     - 0.483 (+2%)
+     - 0.740
+     - **0.449**
+     - 0.457 (+2%)
    * -
      - bf16
      - 0.712
-     - **0.369**
-     - 0.372 (+1%)
+     - **0.343**
+     - 0.346 (+1%)
    * -
      - fp16
      - 0.713
-     - **0.367**
-     - 0.371 (+1%)
+     - **0.339**
+     - 0.345 (+2%)
 
 The megakernel is dispatched automatically whenever
 ``torch.is_grad_enabled()`` is ``False`` and the MLP hidden width
@@ -89,7 +89,7 @@ megakernel path, also call ``.eval()`` on the model: this
 materializes the bf16 weight cast as a non-persistent buffer once,
 outside the compiled forward, so the cast is reused across calls
 instead of being recomputed every call. At small batch (N≤64) the
-no-eval inline-cast path adds 4-34%; at production batch (N=512)
+no-eval inline-cast path adds 5-33%; at production batch (N=512)
 the overhead is ~1-2% because the per-call cast cost is a fixed
 3 to 16 μs while the megakernel runtime scales with the batch. Training
 is unaffected by the eval cache — it only fires under no_grad.
@@ -126,11 +126,11 @@ on an H200, after ``.eval()``, under ``torch.no_grad()``, with
      - MiB
    * - 1
      - fp32
-     - 0.22
+     - 0.20
      - 33
    * -
      - bf16
-     - 0.30
+     - 0.23
      - 33
    * -
      - fp16
@@ -138,39 +138,39 @@ on an H200, after ``.eval()``, under ``torch.no_grad()``, with
      - 33
    * - 8
      - fp32
-     - 0.30
-     - 40
+     - 0.29
+     - 41
    * -
      - bf16
-     - 0.34
+     - 0.27
      - 37
    * -
      - fp16
-     - 0.32
+     - 0.30
      - 37
    * - 64
      - fp32
-     - 1.43
+     - 1.37
      - 166
    * -
      - bf16
-     - 1.26
+     - 1.16
      - 69
    * -
      - fp16
-     - 1.20
+     - 1.15
      - 69
    * - 512
      - fp32
-     - 9.72
+     - 9.40
      - 1,321
    * -
      - bf16
-     - 7.99
+     - 7.65
      - 529
    * -
      - fp16
-     - 7.88
+     - 7.52
      - 529
 
 

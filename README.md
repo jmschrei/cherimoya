@@ -70,9 +70,9 @@ Per-call latency (ms) on an NVIDIA H200 for a single Cheri Block at `N=512, L=10
 
 | dtype | training-fwd | megakernel |
 |---|---|---|
-| fp32 | 0.742 | **0.474** |
-| bf16 | 0.712 | **0.369** |
-| fp16 | 0.713 | **0.367** |
+| fp32 | 0.740 | **0.449** |
+| bf16 | 0.712 | **0.343** |
+| fp16 | 0.713 | **0.339** |
 
 On the default model at fp32, the CPU, training-kernel and prediction paths agree on the profile logits to within 1.1e-4 max-abs, where the largest logit has a magnitude of 0.36, so a trained checkpoint gives the same predictions to that bound through any of them — they are not bitwise identical. A pure-PyTorch CPU fallback is also available for development and one-off evaluation on a laptop. See [the benchmarks page](https://cherimoya.readthedocs.io/en/latest/benchmarks.html) for small-batch breakdowns and full methodology.
 

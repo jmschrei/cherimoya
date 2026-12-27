@@ -195,7 +195,9 @@ width tile) in 16, 32, 64, ``num_warps`` in 4, 8 and ``num_stages`` in
 ``prune_configs_by={'early_config_prune': ...}`` callback keeping the
 hidden tile a divisor of ``expansion * n_filters``. On an H200 both
 kernels take fixed settings instead, from ``_FWD_INF_H200_SETTINGS`` for
-the second, when it has an entry for the width. They run at the speed of
+the second, when it has an entry for the width, and from
+``_FWD_INF_H200_SINGLE_SETTINGS`` for a batch of one with more than 128
+filters. They run at the speed of
 the autotuned settings without the autotuning: the first call of the
 default model took 5 seconds rather than 47 with an empty Triton cache.
 
