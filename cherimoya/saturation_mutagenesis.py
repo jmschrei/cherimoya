@@ -42,21 +42,25 @@ _WRAPPERS = {
 	"negative_entropy": NegativeEntropyWrapper,
 }
 
-_DTYPES = {
-	None: torch.float32, "float32": torch.float32, "float16": torch.float16,
-	"bfloat16": torch.bfloat16,
-}
+_DTYPES = (None, "float32", "float16", "bfloat16", torch.float32,
+	torch.float16, torch.bfloat16)
+"""The values of `dtype` for which the fast path is used."""
 
-_CHECK_EDITS = 63
-"""How many edits of the first sequence, spread over the edited span, are
-predicted with the model as well to check the fast path."""
+_CHECK_SPREAD = 63
+_CHECK_LARGEST = 32
+"""How many edits of the first sequence are predicted with the model as well to
+check the fast path: some spread over the edited span, and those with the
+largest effects, which stand out the most from the model's rounding."""
 
-_CHECK_TOLERANCE = {
-	torch.float32: 3e-2, torch.float16: 3e-2, torch.bfloat16: 1e-1,
-}
-"""The largest difference between the two paths' predictions that the check
-accepts, relative to the largest prediction or to 1, by the dtype the model
-runs in. It allows for the rounding of the model's own forward pass."""
+_CHECK_Y0 = 3e-2
+"""The largest error the check accepts in the prediction for the unedited
+sequence, relative to that prediction or to 1."""
+
+_CHECK_EFFECTS = 1e-1
+_CHECK_ROUNDING = 6e-3
+"""The largest root mean square error the check accepts in the effects of the
+edits: the first times the root mean square of the effects, plus the second,
+which allows for the rounding of the model's own predictions."""
 
 
 class _Predictions(torch.nn.Module):
@@ -118,9 +122,65 @@ def _fast(model, X, output, group, start, end, device, verbose, check):
 		y0.append(y0_i.cpu())
 		y_hat.append(y_hat_i.cpu())
 		if i == 0:
-			check(y0[0], y_hat[0])
+			check(y0_i[0].cpu(), y_hat[0])
 
 	return torch.cat(y0), torch.stack(y_hat)
+
+
+def _check(wrapper, X, y0, y_hat, start, batch_size, device):
+	"""Raise unless the model predicts the same for a sequence and for some of
+	its edits.
+
+	The effects of the edits are compared rather than their predictions, so
+	that the bound follows how much the model responds to edits. The model runs
+	in float32 whatever dtype was asked for, as the fast path does not use it
+	and the rounding of the others can be larger than the effects.
+
+
+	Parameters
+	----------
+	X: torch.Tensor, shape=(1, 4, length)
+		The sequence.
+
+	y0: torch.Tensor, shape=(n_targets,)
+		The fast path's predictions for it.
+
+	y_hat: torch.Tensor, shape=(4, width, n_targets)
+		The fast path's predictions for the edits of `width` positions from
+		`start` on.
+	"""
+
+	n, width = 4 * y_hat.shape[1], y_hat.shape[1]
+	largest = (y_hat - y0).abs().amax(dim=-1).flatten().topk(min(n,
+		_CHECK_LARGEST)).indices
+	edits = torch.cat([torch.linspace(0, n - 1, _CHECK_SPREAD).long(),
+		largest]).unique()
+	characters, positions = edits // width, edits % width
+
+	X = X.cpu().repeat(len(edits) + 1, 1, 1)
+	rows = torch.arange(len(edits))
+	X[rows, :, start + positions] = 0
+	X[rows, characters, start + positions] = 1
+	theirs = predict(wrapper, X, batch_size=batch_size, device=device).double()
+	theirs, theirs0 = theirs[:-1], theirs[-1]
+
+	y0 = y0.double()
+	error = float((y0 - theirs0).abs().max())
+	bound = _CHECK_Y0 * max(1.0, float(theirs0.abs().max()))
+	if not error <= bound:
+		raise ValueError("its prediction for the unedited sequence differed "
+			"from the model's by {:.3g}, more than the {:.3g} allowed".format(
+			error, bound))
+
+	rms = lambda x: x.square().mean(dim=0).sqrt()
+	effects = theirs - theirs0
+	error = rms(y_hat[characters, positions].double() - y0 - effects)
+	bound = _CHECK_EFFECTS * rms(effects) + _CHECK_ROUNDING
+	if not bool((error <= bound).all()):
+		worst = int((error / bound).argmax())
+		raise ValueError("the effects of its edits differed from the model's "
+			"by a root mean square of {:.3g}, more than the {:.3g} "
+			"allowed".format(float(error[worst]), float(bound[worst])))
 
 
 def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
@@ -155,10 +215,12 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 
 	The fast path is used when `fast` is True, `model` is a `Cherimoya` with
 	float32 parameters, no hooks and no replaced modules, and `X` has no unknown
-	characters. Its predictions for the first sequence and 63 of that
-	sequence's edits are compared with the model's. When they differ by more
-	than the model's rounding explains, or when the fast path raises, a
-	`RuntimeWarning` gives the reason and the default path is used.
+	characters. The first sequence and up to 95 of its edits, 63 spread over the
+	edited span and the 32 with the largest effects, are also predicted with
+	the model in float32. When the effects of those edits differ by more than a
+	tenth of their size and what the model's rounding explains, or when the
+	fast path raises, a `RuntimeWarning` gives the reason and the default path
+	is used.
 
 
 	Parameters
@@ -240,31 +302,9 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 		device = "cuda" if torch.cuda.is_available() else "cpu"
 
 	def check(y0, y_hat):
-		"""Raise unless the model predicts the same for the first sequence and
-		some of its edits."""
+		_check(wrapper, X[:1], y0, y_hat, start, batch_size, device)
 
-		width = y_hat.shape[1]
-		edits = torch.linspace(0, 4*width - 1, _CHECK_EDITS).long().unique()
-		characters, positions = edits // width, edits % width
-		rows = torch.arange(len(edits))
-
-		X_ = X[:1].cpu().repeat(len(edits) + 1, 1, 1)
-		X_[rows, :, start + positions] = 0
-		X_[rows, characters, start + positions] = 1
-		theirs = predict(wrapper, X_, batch_size=batch_size, dtype=dtype,
-			device=device).double()
-		ours = torch.cat([y_hat[characters, positions], y0]).double()
-
-		error = float((ours - theirs).abs().max())
-		tolerance = _CHECK_TOLERANCE[precision] * max(1.0,
-			float(theirs.abs().max()))
-		if not error <= tolerance:
-			raise ValueError("its predictions differed from the model's by up "
-				"to {:.3g}, more than the tolerance of {:.3g}".format(error,
-				tolerance))
-
-	precision = _DTYPES.get(dtype, dtype)
-	if (fast and supports(model) is None and precision in _CHECK_TOLERANCE
+	if (fast and supports(model) is None and dtype in _DTYPES
 			and all(p.dtype == torch.float32 for p in model.parameters())
 			and _is_one_hot(X)):
 		stop = _check_span(start, end, X.shape[-1])

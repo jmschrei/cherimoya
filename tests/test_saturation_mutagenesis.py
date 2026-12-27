@@ -144,17 +144,54 @@ def test_a_hook_takes_the_default_path(X, engines):
 	assert engines == [] and calls
 
 
-def test_wrong_predictions_take_the_default_path(model, X, monkeypatch):
-	class Wrong(Engine):
-		def run(self, *args):
-			for characters, positions, profile, logcounts in super().run(*args):
-				yield characters, positions, profile, logcounts + 1
+def _off(change):
+	"""An engine whose predictions are `change` of the first and of them."""
 
-	monkeypatch.setattr(module, "Engine", Wrong)
-	with pytest.warns(RuntimeWarning, match="differed from the model's"):
+	class Off(Engine):
+		def run(self, *args):
+			first = None
+			for characters, positions, profile, y in super().run(*args):
+				first = y if first is None else first
+				yield characters, positions, profile, change(first, y)
+
+	return Off
+
+
+@pytest.mark.parametrize("change, match", [
+	(lambda y0, y: y + 1, "unedited sequence differed from the model's"),
+	(lambda y0, y: y0 + 0*y, "effects of its edits differed"),
+	(lambda y0, y: y0 + (y - y0) / 2, "effects of its edits differed")])
+def test_wrong_predictions_take_the_default_path(model, X, monkeypatch, change,
+	match):
+	monkeypatch.setattr(module, "Engine", _off(change))
+	with pytest.warns(RuntimeWarning, match=match):
 		ours = saturation_mutagenesis(model, X, start=100, end=130,
 			device="cpu")
 	assert torch.equal(ours, _stock(model, X))
+
+
+def test_the_check_follows_the_size_of_the_effects(X, monkeypatch):
+	"""Effects well under the error allowed in a prediction are checked."""
+
+	model = tiny.tiny_model("A")
+	y0, y_hat = _stock(model, X[:1], raw_outputs=True)
+	with torch.no_grad():
+		model.linear.weight *= 0.029 / float((y_hat - y0).abs().max())
+
+	y0, y_hat = _stock(model, X[:1], raw_outputs=True)
+	assert float((y_hat - y0).abs().max()) < module._CHECK_Y0
+	_ours(model, X[:1])
+
+	monkeypatch.setattr(module, "Engine", _off(lambda y0, y: y0 + 0*y))
+	with pytest.warns(RuntimeWarning, match="effects of its edits differed"):
+		saturation_mutagenesis(model, X[:1], start=100, end=130, device="cpu")
+
+
+def test_a_model_that_does_not_respond_stays_on_the_fast_path(X, engines):
+	model = tiny.tiny_model("A")
+	torch.nn.init.zeros_(model.linear.weight)
+	assert torch.equal(_ours(model, X), torch.zeros(2, 4, 30))
+	assert len(engines) == 1
 
 
 def test_predictions_that_are_not_finite_take_the_default_path(model, X,

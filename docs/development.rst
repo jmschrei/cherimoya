@@ -257,7 +257,8 @@ the ``cherimoya`` CLI:
        ``fast=False`` against tangermeme bit for bit, the fast path
        against it for every output, signal group and span, what takes
        tangermeme's path, and the fallback when the predictions are
-       wrong or not finite.
+       wrong or not finite, also for a model that barely responds to
+       edits.
    * - ``tests/test_saturation_mutagenesis_cuda.py``
      - The engine's Triton kernels against float64, over filter counts,
        numbers of blocks and tile sizes; the fallback to a smaller tile;

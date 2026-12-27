@@ -478,19 +478,57 @@ of a single edit as a fraction of the largest effect:
      - 0.064 to 0.505
      - 0.010 to 0.105
 
-**How fast it is.** On the same models, all edits of a sequence took 38 to 50
+The same comparison on six CATv1 models (128 filters, DNase-seq and ATAC-seq)
+and six BATv1 models (32 filters, ChIP-seq, stranded, with control tracks set
+to zero), with 24 peaks and 24 nonpeaks each, gave these relative L2 distances,
+as the median and the largest over the sequences and the three outputs:
+
+.. list-table::
+   :header-rows: 1
+
+   * - sequences
+     - fast path
+     - default, float32
+     - default, float16
+     - default, bfloat16
+   * - CATv1, peaks
+     - 0.0005, 0.006
+     - 0.027, 0.10
+     - 0.022, 0.35
+     - 0.16, 2.2
+   * - CATv1, nonpeaks
+     - 0.0006, 0.007
+     - 0.028, 0.08
+     - 0.027, 0.31
+     - 0.22, 1.7
+   * - BATv1, peaks
+     - 0.0004, 0.002
+     - 0.030, 0.17
+     - 0.009, 0.10
+     - 0.06, 0.94
+   * - BATv1, nonpeaks
+     - 0.0006, 0.003
+     - 0.029, 0.13
+     - 0.009, 0.17
+     - 0.06, 1.2
+
+**How fast it is.** On the six ATAC-seq models, all edits of a sequence took 38 to 50
 ms on the fast path, depending on the output, against 130 to 136 ms on the
 default path in float32 and 105 to 114 ms in float16, both at a batch size of
-512. The fast path's peak memory was 0.4 GB. The first call on a machine
+512. The fast path's peak memory was 0.4 GB. On the BATv1 models,
+with 32 filters, the medians were 22 to 28 ms on the fast path against 49 ms in
+float32. The first call on a machine
 compiles the Triton kernels, which took about 5 seconds.
 
 **When it is used.** The fast path applies to a Cherimoya model with float32
 parameters, no hooks and no replaced modules, and to sequences without unknown
 characters. ``dtype`` applies to the default path only. The first sequence and
-63 of its edits are also predicted with the model, and when the two disagree
-by more than the model's rounding explains, or the fast path raises, a
-``RuntimeWarning`` gives the reason and the default path is used. Pass
-``fast=False`` to get tangermeme's result.
+up to 95 of its edits, 63 spread over the edited span and the 32 with the
+largest effects, are also predicted with the model in float32. When the effects
+of those edits differ by more than a tenth of their size and what the model's
+rounding explains, or the fast path raises, a ``RuntimeWarning`` gives the
+reason and the default path is used. The check is for failures: an error of a
+few percent passes it. Pass ``fast=False`` to get tangermeme's result.
 
 
 Identifying seqlets
