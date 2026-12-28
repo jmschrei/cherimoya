@@ -131,6 +131,8 @@ def _cheri_conv_norm_cpu(x, w, dilation, eps=CONV_NORM_EPS):
 
 
 if HAS_TRITON:
+	from . import _conv_norm_kernels
+
 	###
 	# FWD-BWD KERNELS FOR TRAINING AND GRADIENTS
 	###
@@ -418,16 +420,24 @@ if HAS_TRITON:
 		reduction, and normalization steps into a small number of GPU
 		passes. Only callable on CUDA tensors.
 
-		The first call on a given (C, L) shape triggers Triton autotune,
-		which makes it slower than the calls after it but not less
-		accurate: the backward kernel declares ``restore_value`` for the
-		scratch buffer it overwrites, so the benchmark trials cannot
-		corrupt the gradient it returns. No warmup is needed before
-		reading gradients.
+		Most inputs run the kernels in `_conv_norm_kernels.py`, which are
+		not autotuned. For the others, the first call on a given (C, L)
+		shape triggers Triton autotune, which makes it slower than the
+		calls after it but not less accurate: the backward kernel declares
+		``restore_value`` for the scratch buffer it overwrites, so the
+		benchmark trials cannot corrupt the gradient it returns. No warmup
+		is needed before reading gradients.
 		"""
 
 		@staticmethod
 		def forward(ctx, x, w, dilation):
+			ctx.dilation = dilation
+			ctx.fixed_warps = _conv_norm_kernels.supports(x, w)
+			if ctx.fixed_warps:
+				y, total = _conv_norm_kernels.forward(x, w, dilation, CONV_NORM_EPS)
+				ctx.save_for_backward(x, w, total)
+				return y
+
 			N, L, C = x.shape
 			BLOCK_C = triton.next_power_of_2(C)
 			BLOCK_L = 64
@@ -464,17 +474,22 @@ if HAS_TRITON:
 			)
 
 			ctx.save_for_backward(x, w, mean, rstd)
-			ctx.dilation = dilation
 			return y
 
 		@staticmethod
 		def backward(ctx, dy):
+			dy = dy.contiguous()
+
+			if ctx.fixed_warps:
+				x, w, total = ctx.saved_tensors
+				dx, dw = _conv_norm_kernels.backward(dy, x, w, total,
+					ctx.dilation, CONV_NORM_EPS)
+				return dx, dw, None
+
 			x, w, mean, rstd = ctx.saved_tensors
 			N, L, C = x.shape
 			BLOCK_C = triton.next_power_of_2(C)
 			BLOCK_L = 64
-
-			dy = dy.contiguous()
 
 			NUM_CHUNKS = triton.cdiv(L, BLOCK_L)
 

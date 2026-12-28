@@ -87,8 +87,40 @@ interacts with it through :func:`fused_dilated_conv_norm`,
 :class:`FusedDilatedConvNorm` and :class:`CheriBlock`.
 
 
-Forward kernels
-~~~~~~~~~~~~~~~
+It has two sets of Triton kernels. The fixed-warp kernels run when ``x``
+is float32, bfloat16 or float16, ``w`` is float32, the number of filters
+is a multiple of 8 from 40 to 256 and ``C * L`` is a multiple of 16. The
+autotuned kernels run for every other input, and for all of them under
+Triton 3.8.
+
+
+Fixed-warp kernels
+~~~~~~~~~~~~~~~~~~
+
+These live in ``cherimoya/_conv_norm_kernels.py``. They return the same
+bits as the autotuned kernels do at the same ``num_warps``, which decides
+the order each sum is added up in, but take it from a table, so the
+result does not depend on which configuration a process timed as fastest.
+They allocate no buffer the size of ``x`` besides the outputs.
+
+* ``_forward_sums_kernel`` — stores each chunk's sum of the convolution
+  and of its square, without storing the convolution.
+* ``_apply_kernel`` — computes the convolution again and writes the
+  normalized output, once.
+* ``_backward_sums_kernel`` — stores each chunk's part of ``sum_dy`` and
+  ``sum_dy_xhat``, defined below.
+* ``_gradient_kernel`` — reads each chunk a few rows at a time, computes
+  ``d_conv`` there and at the two neighboring taps, writes ``dx`` and
+  adds up the chunk's part of ``dw``.
+* ``_dx_rolling_kernel`` — computes ``dx`` alone, stepping along the
+  length by the dilation so that each ``d_conv`` is computed once per
+  program. It runs only on an H200, from the dilation at which it and a
+  ``_gradient_kernel`` without ``dx`` were measured to be faster than the
+  one kernel. The bits are the same either way.
+
+
+Autotuned forward kernels
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The forward pass runs three Triton kernels in sequence:
 
@@ -110,8 +142,8 @@ when ``y`` is bf16, which keeps the normalization numerically robust
 under autocast.
 
 
-Backward kernels
-~~~~~~~~~~~~~~~~
+Autotuned backward kernels
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The backward pass also runs three Triton kernels in sequence and
 **recomputes** the convolved output during the backward pass rather
@@ -144,7 +176,7 @@ buffer it overwrites, so no warmup is needed before reading gradients.
 Autotune configuration space
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The forward stats kernel and the three backward kernels
+The autotuned forward stats kernel and the three backward kernels
 (``_bwd_stats_kernel``, ``_bwd_apply_kernel``, ``_bwd_dx_kernel``)
 are autotuned over the cartesian product of:
 
