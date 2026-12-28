@@ -101,7 +101,7 @@ Explicitly:
   correct.
 * **Private** and may change: anything else, including the Triton
   kernels (``_fwd_*``, ``_bwd_*``, ``_fwd_inf_*`` and all of
-  ``_conv_norm_kernels.py``), the CPU fallback
+  ``_conv_norm_kernels.py`` and ``_block_kernels.py``), the CPU fallback
   (``_cheri_conv_norm_cpu``), the CheriBlock weight-cast buffers
   (``_w1_eval_bf16``, ``_w2_eval_bf16``, ``_w2_eval_native``), and the
   model's checkpoint-payload helper
@@ -162,6 +162,10 @@ the ``cherimoya`` CLI:
    * - ``tests/test_conv_norm_kernels.py``
      - The fixed-warp training kernels return the bits of the
        autotuned ones, and a model using them traces as one graph.
+   * - ``tests/test_block_kernels.py``
+     - The training function's error against float64 stays within a
+       bound set by the module path's, and it runs only when no hook
+       or replaced module would be skipped.
    * - ``tests/test_model.py``
      - Full Cherimoya forward/backward parity, no_grad ==
        grad-enabled equivalence, and save/load round trips.
@@ -332,7 +336,7 @@ Benchmarking
 The forward-path timings in :doc:`benchmarks` come from
 ``bench_kernels.py``, a local development script that is not tracked
 in git or shipped with the package. That page gives the measurement
-methodology and the agreement between the three paths.
+methodology and the agreement between the four paths.
 
 
 Coding conventions

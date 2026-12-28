@@ -137,6 +137,22 @@ Training
   kernels chose ``num_warps`` by timing, so two processes could round
   differently; the new ones fix it. An H200 runs an extra kernel at large
   dilations, with the same bits.
+* Training on a GPU takes about a quarter to a third less time per step
+  and about a quarter of the memory. For the default model on an H200, at
+  a batch size of 64 with ``compile_mode="default"``, a forward and
+  backward went from 12.8 ms to 8.7 ms in float32 and from 7.5 ms to 4.9
+  ms in bfloat16, and its peak memory from 3.9 GB to 1.1 GB and from 2.0
+  GB to 0.6 GB. In training mode each block now runs as one function that
+  keeps only its input for the backward, and the stem and the profile head
+  run as matrix products when there are at most 13 output channels.
+  Gradients differ from the previous ones by floating-point rounding.
+  Blocks with hooks, replaced submodules, more than 256 filters or fewer
+  than 16 run as before, as does evaluation mode, so existing models'
+  predictions and attributions do not change. A second derivative in
+  training mode now raises an error. On a GPU it was already inaccurate,
+  without a warning, because the backward of the fused convolution and
+  normalization is not itself differentiable; that is still so in
+  evaluation mode. The CPU path gives correct second derivatives.
 
 Command line
 ~~~~~~~~~~~~
