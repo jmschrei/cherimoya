@@ -54,8 +54,8 @@ class _BatchedMuon(Muon):
 
 	The hyperparameters and the state are those of `torch.optim.Muon`, so
 	either can load the other's state dict. Parameters on a CPU are stepped by
-	`torch.optim.Muon` itself. On a GPU the updates differ from its updates by
-	bfloat16 rounding.
+	`torch.optim.Muon` itself. On a GPU the operations are the same, but a
+	batched matrix product is not guaranteed to round as a single one does.
 	"""
 
 	@torch.no_grad()
