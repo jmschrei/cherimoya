@@ -125,7 +125,7 @@ Training
   precisions on an H200. Runs in
   separate processes can still differ; see :ref:`what a seed fixes
   <reproducibility>`.
-* Training steps are 3% to 7% faster with 128 and 256 filters on an H200
+* Training steps are 3% to 9% faster with 128 and 256 filters on an H200
   with ``compile`` on, from new Triton kernels for the fused convolution
   and normalization. The forward and backward of that operation alone take
   8% to 25% less time and allocate 32% to 47% less memory; the peak memory
