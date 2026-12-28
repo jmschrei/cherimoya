@@ -42,6 +42,21 @@ Attribution
   log-softmax takes the DeepLIFT rule tangermeme 1.7.0 added for
   ``torch.nn.LogSoftmax``, so the ``tangermeme`` requirement is now 1.7.0. Thanks @adamyhe!
 
+Variant effects
+~~~~~~~~~~~~~~~
+
+* :func:`cherimoya.variant_effect.variant_effect` scores the substitutions,
+  insertions and deletions of a VCF or a DataFrame by how much they change
+  the predicted log-counts. An insertion or deletion keeps both flanks, so
+  the two sequences differ in length. For at least 12,288 variants on a GPU
+  it can take a fast path, in which nearby variants share the activations of
+  the reference: 453,748 variants of chromosome 22 took 5 to 6 seconds on an
+  H200 with a trained 128-filter model, about 9 times faster than its exact
+  path. The fast path is an approximation, with a relative L2 distance from
+  float64's effects of 0.07 to 0.15 on three trained models. Each call
+  measures it on 1,024 variants and falls back to the exact path, with a
+  warning, when it is above 0.25. ``fast=False`` always takes the exact path.
+
 Training
 ~~~~~~~~
 

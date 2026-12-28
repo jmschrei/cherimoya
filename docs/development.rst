@@ -24,6 +24,8 @@ Repository layout
    │   ├── _deep_lift_shap_engine.py  # The fast DeepLIFT/SHAP path
    │   ├── pisa.py                 # pisa, PISA of the profile logits
    │   ├── _pisa_engine.py         # The fast PISA path
+   │   ├── variant_effect.py       # variant_effect, on the log-counts
+   │   ├── _variant_effect_engine.py  # Its fast path
    │   └── performance.py          # Evaluation metrics
    ├── cherimoya_cli/              # The CLI entry-point package
    │   ├── __main__.py             # Argparse driver and subcommand registry
@@ -77,6 +79,7 @@ Explicitly:
   its component metrics, :func:`~cherimoya.deep_lift_shap.deep_lift_shap`,
   :func:`~cherimoya.deep_lift_shap.attribution_ops`,
   :func:`~cherimoya.pisa.pisa`,
+  :func:`~cherimoya.variant_effect.variant_effect`,
   :func:`~cherimoya.losses._mixture_loss`
   (despite the underscore — it is the trainer's loss function and
   the API is stable).
@@ -244,6 +247,18 @@ the ``cherimoya`` CLI:
        a run at the default model's size, for what compiles, the host
        synchronizations and the memory; recovery from running out of
        memory.
+   * - ``tests/test_variant_effect.py``
+     - :func:`~cherimoya.variant_effect.variant_effect`'s exact path
+       against predictions for sequences spliced by hand, for
+       substitutions, insertions, deletions, signal groups and a control
+       track; the kinds of input; which variants are kept; and the models
+       that the fast path does not take.
+   * - ``tests/test_variant_effect_cuda.py``
+     - The variant effect engine's Triton kernels against the same method
+       in float64, over filter counts and numbers of blocks; the placing
+       of references; the fast path against the exact one; the fallback
+       when its effects are wrong or not finite or it raises; and, with
+       two GPUs, a GPU that is not the current one.
    * - ``tests/test_utils.py``
      - JSON merge and default-handling helpers.
    * - ``tests/commands/test_fit.py``
