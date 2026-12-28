@@ -173,7 +173,8 @@ the ``cherimoya`` CLI:
      - Predictions without gradients match the module path's, the stem
        has float32's precision, hooks are called, a batch of one matches
        a larger one, long outputs are averaged without a large buffer,
-       and changing batch sizes reuse one compiled graph.
+       changing batch sizes reuse one compiled graph, and one compiled
+       model takes several lengths.
    * - ``tests/test_model.py``
      - Full Cherimoya forward/backward parity, no_grad ==
        grad-enabled equivalence, and save/load round trips.
@@ -356,7 +357,7 @@ Benchmarking
 The forward-path timings in :doc:`benchmarks` come from
 ``bench_kernels.py``, a local development script that is not tracked
 in git or shipped with the package. That page gives the measurement
-methodology and the agreement between the three paths.
+methodology and the agreement between the four paths.
 
 
 Coding conventions

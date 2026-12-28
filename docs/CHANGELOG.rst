@@ -140,7 +140,7 @@ Training
   precisions on an H200. Runs in
   separate processes can still differ; see :ref:`what a seed fixes
   <reproducibility>`.
-* Training steps are 3% to 7% faster with 128 and 256 filters on an H200
+* Training steps are 3% to 9% faster with 128 and 256 filters on an H200
   with ``compile`` on, from new Triton kernels for the fused convolution
   and normalization. The forward and backward of that operation alone take
   8% to 25% less time and allocate 32% to 47% less memory; the peak memory
@@ -163,7 +163,11 @@ Training
   Gradients differ from the previous ones by floating-point rounding.
   Blocks with hooks, replaced submodules, more than 256 filters or fewer
   than 16 run as before, as does evaluation mode, so existing models'
-  predictions and attributions do not change.
+  predictions and attributions do not change. A second derivative in
+  training mode now raises an error. On a GPU it was already inaccurate,
+  without a warning, because the backward of the fused convolution and
+  normalization is not itself differentiable; that is still so in
+  evaluation mode. The CPU path gives correct second derivatives.
 
 Prediction
 ~~~~~~~~~~
@@ -173,13 +177,14 @@ Prediction
   went from 2.65 to 1.37 ms in float32 and from 1.90 to 1.16 ms in
   bfloat16, and a batch of 512 from 17.8 to 9.4 ms and from 12.9 to 7.7
   ms. Peak memory in float32 fell from 232 to 166 MiB at a batch of 64;
-  in bfloat16 it is about the same. Above 128 filters, the blocks add the
-  MLP's output to the residual rather than holding both. The stem and its GELU are one kernel,
+  in bfloat16 it is about the same. The stem and its GELU are one kernel,
   the profile head is a matrix product over the positions the model
   returns when there are at most 13 output channels, the last block
   computes only the rows the heads read, and each block makes two passes
-  over the GPU rather than three. An H200 skips the autotuning of the
-  blocks' kernels, which took most of the first call.
+  over the GPU rather than three. Above 128 filters, the blocks add the
+  MLP's output to the residual rather than holding both. An H200 skips
+  the autotuning of the blocks' kernels, which took most of the first
+  call.
 * The predictions of existing models change by floating-point rounding.
   Over 50 trained models in float32, the error against float64 is 1.00
   times the previous one in the median for the profile logits and 1.01

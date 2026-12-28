@@ -16,6 +16,8 @@ between them. The stem and the profile head are convolutions with few input or
 output channels, which are faster as one matrix product.
 """
 
+import operator
+
 import torch
 import triton
 import triton.language as tl
@@ -599,6 +601,10 @@ def stem(x, w, b):
 	N, A, L = x.shape
 	C, _, K = w.shape
 	x, w = x.contiguous(), w.contiguous()
+	# The kernel is compiled for one length. When torch.compile traces the
+	# length as a symbol, an output allocated before it is fixed keeps symbolic
+	# strides, which the blocks cannot read.
+	L = operator.index(L)
 	y = torch.empty((N, L, C), dtype=x.dtype, device=x.device)
 	BLOCK_L, BLOCK_W = (128, 32) if C <= 128 else (64, 16)
 	if N == 1:
