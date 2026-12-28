@@ -95,10 +95,9 @@ the overhead is ~1-2% because the per-call cast cost is a fixed
 is unaffected by the eval cache — it only fires under no_grad.
 
 On the default 9-layer, 128-filter model over a batch of 4 sequences
-of 2114 bp, the CPU, training-kernel and prediction paths differ by at
-most **1.1e-04 max-abs** on the profile logits at fp32, whose largest
-magnitude is 0.36 -- 3.0e-04 under fp16 autocast and 2.2e-03 under bf16
-autocast. A trained
+of 2114 bp, the four paths differ by at most **1.2e-04 max-abs** on
+the profile logits at fp32, whose largest magnitude is 0.36 -- 3.0e-04
+under fp16 autocast and 2.2e-03 under bf16 autocast. A trained
 checkpoint runs through any path and gives predictions that agree to
 those bounds; they are not bitwise identical. :doc:`architecture` has
 the full table. Running the megakernel with bf16 or fp16 inputs

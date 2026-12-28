@@ -190,7 +190,9 @@ reduction order and, at reduced precision, a different rounding.
 
 Measured on the default 9-layer, 128-filter model over a batch of 4
 random one-hot sequences of 2114 bp, worst of three seeds. The largest
-profile logit has a magnitude of 0.36. Low precision is exercised with ``torch.autocast``
+profile logit has a magnitude of 0.36. The training function differs from
+each of the other three by at most 1.2e-04 in fp32, 3.0e-04 in fp16 and
+2.1e-03 in bf16. Low precision is exercised with ``torch.autocast``
 rather than by casting the model, since the count head casts its input
 to fp32. Against a float64 reference, over 50 trained
 models in float32 at a batch size of 2, the median relative error of the
@@ -375,7 +377,8 @@ length in a fixed order. For most widths (see :doc:`api/cheri`) those
 kernels also use the same configuration in every process. Separate
 processes can still differ, because Triton's autotuning elsewhere,
 ``torch.compile`` and cuDNN (``torch.backends.cudnn.benchmark`` is on)
-each choose kernels by timing them, and different kernels round differently. With
+each choose kernels by timing them, and different kernels round
+differently. With
 ``compile`` on, the default, runs with the same seed start from the same
 weights, see the same examples and then diverge. A single step differs
 only in the last bits, but training compounds that difference, so the gap

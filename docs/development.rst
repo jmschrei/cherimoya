@@ -341,7 +341,7 @@ Benchmarking
 The forward-path timings in :doc:`benchmarks` come from
 ``bench_kernels.py``, a local development script that is not tracked
 in git or shipped with the package. That page gives the measurement
-methodology and the agreement between the three paths.
+methodology and the agreement between the four paths.
 
 
 Coding conventions

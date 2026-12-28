@@ -125,7 +125,7 @@ Training
   precisions on an H200. Runs in
   separate processes can still differ; see :ref:`what a seed fixes
   <reproducibility>`.
-* Training steps are 3% to 7% faster with 128 and 256 filters on an H200
+* Training steps are 3% to 9% faster with 128 and 256 filters on an H200
   with ``compile`` on, from new Triton kernels for the fused convolution
   and normalization. The forward and backward of that operation alone take
   8% to 25% less time and allocate 32% to 47% less memory; the peak memory
@@ -148,7 +148,11 @@ Training
   Gradients differ from the previous ones by floating-point rounding.
   Blocks with hooks, replaced submodules, more than 256 filters or fewer
   than 16 run as before, as does evaluation mode, so existing models'
-  predictions and attributions do not change.
+  predictions and attributions do not change. A second derivative in
+  training mode now raises an error. On a GPU it was already inaccurate,
+  without a warning, because the backward of the fused convolution and
+  normalization is not itself differentiable; that is still so in
+  evaluation mode. The CPU path gives correct second derivatives.
 
 Prediction
 ~~~~~~~~~~
