@@ -9,11 +9,27 @@ architecture for predicting genomic modalities from sequence alone.
 import torch
 
 from .cheri import CheriBlock
+from .cheri import HAS_TRITON
+from .cheri import _has_hooks
 from .io import _validate_signal_groups
+
+if HAS_TRITON:
+	from . import _block_kernels
 
 
 torch.backends.cudnn.benchmark = True
 torch.set_float32_matmul_precision('high')
+
+
+def _is_same_padded(module):
+	"""Whether a module is a plain convolution that keeps the length."""
+
+	return (type(module) is torch.nn.Conv1d
+		and module.kernel_size[0] % 2 == 1
+		and module.padding == (module.kernel_size[0] // 2,)
+		and module.stride == (1,) and module.dilation == (1,)
+		and module.groups == 1 and module.padding_mode == 'zeros'
+		and module.bias is not None)
 
 
 class EMA:
@@ -414,6 +430,84 @@ class Cherimoya(torch.nn.Module):
 
 		return self._forward_fn(X, X_ctl)
 
+	def _can_use_products(self, X, X_ctl):
+		"""Return True iff the stem and the profile head run as products.
+
+		This is for training mode, and for passes without gradients. The stem,
+		its GELU, the head and the last block are not called as modules, so
+		none of them can have a hook. Control tracks of another length than
+		the sequence are left to the modules, which raise an error.
+		`_block_kernels.supports_ends` decides the rest from the input and the
+		size of the head."""
+
+		return (HAS_TRITON
+			and (self.training or not torch.is_grad_enabled())
+			and _is_same_padded(self.iconv)
+			and _is_same_padded(self.fconv)
+			and type(self.igelu) is torch.nn.GELU
+			and self.igelu.approximate == 'tanh'
+			and not _has_hooks([self.iconv, self.igelu, self.fconv,
+				*list(self.blocks)[-1:]])
+			and self.trimming >= 0
+			and (torch.is_autocast_enabled('cuda')
+				or X.dtype == self.iconv.weight.dtype)
+			and (X_ctl is None or (not X_ctl.requires_grad
+				and X_ctl.shape[2] == X.shape[2]))
+			and _block_kernels.supports_ends(X, self.fconv.weight))
+
+	def _forward_products(self, X, X_ctl, start, end):
+		"""`_forward_impl` on (N, L, C) tensors throughout.
+
+		The stem and the profile head are matrix products, and the head is
+		only computed over [start, end). The last block only computes the
+		rows of its output that the two outputs read."""
+
+		if torch.is_autocast_enabled('cuda'):
+			X = X.to(torch.get_autocast_dtype('cuda'))
+
+		inference = not torch.is_grad_enabled()
+		head = _block_kernels.head if inference else _block_kernels.HeadFunc.apply
+
+		L, reach = X.shape[2], self.fconv.weight.shape[2] // 2
+		if inference:
+			X = _block_kernels.stem(X, self.iconv.weight, self.iconv.bias)
+		else:
+			X = self.igelu(_block_kernels.StemFunc.apply(X, self.iconv.weight,
+				self.iconv.bias))
+
+		# Position `offset` of the sequence is the first one X holds.
+		offset = 0
+		for i in range(self.n_layers):
+			block = self.blocks[i]
+			if i == self.n_layers - 1 and type(block) is CheriBlock:
+				first, last = max(start - reach, 0), min(end + reach, L)
+				if block._can_use_inference_path(X):
+					X = block._forward_inference(X, first, last)
+					offset = first
+					break
+				if block._can_use_training_path(X):
+					X = block._forward_training(X, first, last)
+					break
+			X = block(X)
+
+		X_w_ctl = X
+		if X_ctl is not None:
+			X_ctl_ = X_ctl[:, :, offset:offset + X.shape[1]].transpose(1, 2)
+			X_w_ctl = torch.cat([X, X_ctl_.to(X.dtype)], dim=2)
+		y_profile = head(X_w_ctl, self.fconv.weight, self.fconv.bias,
+			start - offset, end - offset)
+
+		X = X[:, start - offset:end - offset]
+		if inference:
+			X = _block_kernels.mean_positions(X)
+		else:
+			X = torch.mean(X, dim=1, dtype=torch.float32)
+		if X_ctl is not None:
+			X_ctl = torch.sum(X_ctl[:, :, start:end].float(), dim=(1, 2))
+			X = torch.cat([X, torch.log(X_ctl.unsqueeze(-1) + 1)], dim=-1)
+
+		return y_profile, self.linear(X)
+
 	def _forward_impl(self, X, X_ctl=None):
 		"""A forward pass of the model.
 
@@ -444,6 +538,9 @@ class Cherimoya(torch.nn.Module):
 		"""
 
 		start, end = self.trimming, X.shape[2] - self.trimming
+
+		if self._can_use_products(X, X_ctl):
+			return self._forward_products(X, X_ctl, start, end)
 
 		X = self.igelu(self.iconv(X))
 		X = X.transpose(1, 2).contiguous()

@@ -87,8 +87,40 @@ interacts with it through :func:`fused_dilated_conv_norm`,
 :class:`FusedDilatedConvNorm` and :class:`CheriBlock`.
 
 
-Forward kernels
-~~~~~~~~~~~~~~~
+It has two sets of Triton kernels. The fixed-warp kernels run when ``x``
+is float32, bfloat16 or float16, ``w`` is float32, the number of filters
+is a multiple of 8 from 40 to 256 and ``C * L`` is a multiple of 16. The
+autotuned kernels run for every other input, and for all of them under
+Triton 3.8.
+
+
+Fixed-warp kernels
+~~~~~~~~~~~~~~~~~~
+
+These live in ``cherimoya/_conv_norm_kernels.py``. They return the same
+bits as the autotuned kernels do at the same ``num_warps``, which decides
+the order each sum is added up in, but take it from a table, so the
+result does not depend on which configuration a process timed as fastest.
+They allocate no buffer the size of ``x`` besides the outputs.
+
+* ``_forward_sums_kernel`` — stores each chunk's sum of the convolution
+  and of its square, without storing the convolution.
+* ``_apply_kernel`` — computes the convolution again and writes the
+  normalized output, once.
+* ``_backward_sums_kernel`` — stores each chunk's part of ``sum_dy`` and
+  ``sum_dy_xhat``, defined below.
+* ``_gradient_kernel`` — reads each chunk a few rows at a time, computes
+  ``d_conv`` there and at the two neighboring taps, writes ``dx`` and
+  adds up the chunk's part of ``dw``.
+* ``_dx_rolling_kernel`` — computes ``dx`` alone, stepping along the
+  length by the dilation so that each ``d_conv`` is computed once per
+  program. It runs only on an H200, from the dilation at which it and a
+  ``_gradient_kernel`` without ``dx`` were measured to be faster than the
+  one kernel. The bits are the same either way.
+
+
+Autotuned forward kernels
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The forward pass runs three Triton kernels in sequence:
 
@@ -110,8 +142,8 @@ when ``y`` is bf16, which keeps the normalization numerically robust
 under autocast.
 
 
-Backward kernels
-~~~~~~~~~~~~~~~~
+Autotuned backward kernels
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The backward pass also runs three Triton kernels in sequence and
 **recomputes** the convolved output during the backward pass rather
@@ -144,7 +176,7 @@ buffer it overwrites, so no warmup is needed before reading gradients.
 Autotune configuration space
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The forward stats kernel and the three backward kernels
+The autotuned forward stats kernel and the three backward kernels
 (``_bwd_stats_kernel``, ``_bwd_apply_kernel``, ``_bwd_dx_kernel``)
 are autotuned over the cartesian product of:
 
@@ -156,12 +188,60 @@ with the autotune key set to ``(C, L)``. ``BLOCK_C`` is set to
 actual channel width); ``BLOCK_L`` is fixed at 64.
 
 The inference megakernel's stats kernel uses the same warp/stage grid,
-keyed on ``(C, L, N, WRITE_Y)``. Its normalization-plus-MLP kernel
+keyed on ``(C, L, WRITE_Y)``. Its normalization-plus-MLP kernel
 autotunes over ``BLOCK_M`` in 32, 64, 128, ``BLOCK_HK`` (the hidden
 width tile) in 16, 32, 64, ``num_warps`` in 4, 8 and ``num_stages`` in
-2, 3, 4, keyed on ``(M, C, H, RECOMPUTE_CONV)``, with the
+2, 3, 4, keyed on ``(C, H, RECOMPUTE_CONV)``, with the
 ``prune_configs_by={'early_config_prune': ...}`` callback keeping the
-hidden tile a divisor of ``expansion * n_filters``.
+hidden tile a divisor of ``expansion * n_filters``. On an H200 both
+kernels take fixed settings instead, from ``_FWD_INF_H200_SETTINGS`` for
+the second, when it has an entry for the width, and from
+``_FWD_INF_H200_SINGLE_SETTINGS`` for a batch of one with more than 128
+filters. They run at the speed of the autotuned settings without the
+autotuning: the first call of the default model took 5 seconds rather
+than 47 with an empty Triton cache.
+
+
+Training function
+-----------------
+
+In training mode on a CUDA GPU, with gradients enabled, a block runs as
+one differentiable function instead of through its submodules. The
+functions live in ``cherimoya/_block_kernels.py`` and are not part of the
+public API, but the behavior is observable:
+
+* It keeps the block's input and two sums per example for the backward,
+  and computes everything else again. The module path keeps six tensors
+  the size of the input.
+* It runs for float32, bfloat16 and float16 inputs with 16 to 256
+  filters and an ``expansion`` of 1 to 4, on NVIDIA GPUs of compute
+  capability 8.0 (Ampere) or newer. Other blocks use the module path.
+* Hooks need the submodules, so a block with a hook on any of them, or
+  with one replaced by another type, uses the module path. So does
+  evaluation mode, which attributions run in.
+* It adds up the same terms as the module path in another order, so the
+  two differ by floating-point rounding. :doc:`/architecture` gives the
+  error of each against float64.
+* A second derivative through it raises an error.
+
+:class:`~cherimoya.Cherimoya` runs its stem and its profile head as
+matrix products under the same conditions, when no module of the model
+has a hook, the input needs no gradient and the output channels times the
+75 taps are at most 1,024. The head is only computed at the positions the
+model returns, and the last block's output only where the two heads read
+it.
+
+* ``_block_forward_kernel`` — the normalized convolution, both linear
+  layers, the GELU and the residual, without writing the hidden layer to
+  memory. Above 128 filters it runs out of registers, and separate
+  products are used.
+* ``_hidden_kernel`` — in the backward, the GELU and its gradient, in
+  place, and the two sums the normalization's backward needs, taken over
+  the hidden layer.
+* ``_block_gradient_kernel`` — ``dx``, with the residual's gradient
+  added, and ``dw``, stepping along the length by the dilation.
+
+The matrix products of the backward run in cuBLAS.
 
 
 Inference megakernel
@@ -197,7 +277,7 @@ behavior is observable:
   just recomputes the bf16 cast inline per call. See
   :doc:`/benchmarks` for the per-call cost.
 * The path produces outputs that differ from the training Triton
-  path by at most ~1.4e-04 max-abs on the default model's profile
-  logits at fp32 (logit scale 0.73), ~4.9e-04 under fp16 autocast and
-  ~3.9e-03 under bf16 autocast. See :doc:`/architecture` for the
+  path by at most 1.1e-04 max-abs on the default model's profile
+  logits at fp32 (largest magnitude 0.36), 2.4e-04 under fp16 autocast and
+  2.0e-03 under bf16 autocast. See :doc:`/architecture` for the
   measurement.
