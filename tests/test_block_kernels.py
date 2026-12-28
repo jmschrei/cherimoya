@@ -199,7 +199,7 @@ def test_model_matches_the_module_path(signal_groups, n_control_tracks, dtype,
 	X_ctl = (torch.rand(4, n_control_tracks, 600, device="cuda")
 		if n_control_tracks else None)
 
-	assert model._can_use_training_path(X, X_ctl)
+	assert model._can_use_products(X, X_ctl)
 	p0, c0, g0 = _model_gradients(model, X, X_ctl, dtype)
 	p1, c1, g1 = _model_gradients(model.eval(), X, X_ctl, dtype)
 
@@ -277,12 +277,12 @@ def test_dispatch():
 
 	model = _model()
 	X = torch.rand(2, 4, 400, device="cuda")
-	assert model._can_use_training_path(X, None)
-	assert not model._can_use_training_path(X.clone().requires_grad_(), None)
-	handle = model.blocks[1].register_forward_hook(lambda *args: None)
-	assert not model._can_use_training_path(X, None)
+	assert model._can_use_products(X, None)
+	assert not model._can_use_products(X.clone().requires_grad_(), None)
+	handle = model.blocks[-1].register_forward_hook(lambda *args: None)
+	assert not model._can_use_products(X, None)
 	handle.remove()
-	assert not _model(signal_groups=[1] * 20)._can_use_training_path(X, None)
+	assert not _model(signal_groups=[1] * 20)._can_use_products(X, None)
 
 
 class _Scale(torch.nn.Module):
@@ -300,7 +300,7 @@ def test_replaced_blocks_are_called(index):
 	for block in model.blocks:
 		for module in block.modules():
 			module.register_forward_hook(lambda *args: None)
-	assert not model._can_use_training_path(X, None)
+	assert not model._can_use_products(X, None)
 	p1, c1, _ = _model_gradients(model, X, None)
 	assert _error(p0, p1.double()) < 2e-3
 	assert _error(c0, c1.double()) < 2e-3
@@ -310,7 +310,7 @@ def test_replaced_head_runs_as_a_module():
 	model = _model()
 	model.fconv = torch.nn.Conv1d(64, 2, 75, padding=37, padding_mode="circular"
 		).cuda()
-	assert not model._can_use_training_path(torch.rand(2, 4, 400,
+	assert not model._can_use_products(torch.rand(2, 4, 400,
 		device="cuda"), None)
 
 
@@ -354,13 +354,17 @@ from cherimoya import Cherimoya
 
 X = torch.nn.functional.one_hot(torch.randint(0, 4, (128, 2114),
 	device="cuda"), 4).float().transpose(1, 2)
-for n_outputs, n_filters, batch_size in (2, 32, 64), (3, 32, 64), (1, 128, 128):
+for n_outputs, n_filters, batch_size, training in ((2, 32, 64, True),
+	(3, 32, 64, True), (1, 128, 128, True), (1, 128, 128, False),
+	(2, 128, 128, False)):
 	outputs = []
 	for compiled in (False, True):
 		model = Cherimoya(n_filters=n_filters, n_layers=1,
 			signal_groups=[n_outputs], trimming=557, compile=compiled,
 			compile_mode="default", random_state=0, verbose=False).cuda()
-		outputs.append(model(X[:batch_size])[0].detach().double())
+		with torch.set_grad_enabled(training):
+			y = model.train(training)(X[:batch_size])[0]
+		outputs.append(y.detach().double())
 	error = (outputs[1] - outputs[0]).norm() / outputs[0].norm()
 	print(error.item())
 """
@@ -374,5 +378,5 @@ def test_compiled_profile_matches_eager():
 	result = _run_compiled(COMPARE_COMPILED)
 
 	assert result.returncode == 0, result.stderr
-	errors = [float(x) for x in result.stdout.split()[-3:]]
+	errors = [float(x) for x in result.stdout.split()[-5:]]
 	assert max(errors) < 2e-3

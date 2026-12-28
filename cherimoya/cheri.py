@@ -136,6 +136,7 @@ def _cheri_conv_norm_cpu(x, w, dilation, eps=CONV_NORM_EPS):
 
 if HAS_TRITON:
 	from . import _conv_norm_kernels
+	from ._conv_norm_kernels import _is_h200
 	from . import _block_kernels
 
 	###
@@ -536,16 +537,18 @@ if HAS_TRITON:
 
 	@triton.jit
 	def _fwd_inf_gelu(x):
-		# gelu(x) = 0.5*x*(1+tanh(u)); 1+tanh(u) = 2*sigmoid(2u);
-		# 2u = 2*sqrt(2/pi)*x*(1+0.044715*x^2). The sigmoid form is
-		# numerically stable (no manual exp(+/-inf) traps).
-		return x * tl.sigmoid(1.5957691216057308 * x * (1.0 + 0.044715 * x * x))
+		# gelu(x) = 0.5*x*(1+tanh(u)); 1+tanh(u) = 2/(1+exp(-2u));
+		# 2u = 2*sqrt(2/pi)*x*(1+0.044715*x^2). The constants include the
+		# log2(e) of an exp2. The square of a reciprocal square root takes
+		# fewer instructions than a division, and is 0 where exp2 is inf.
+		r = tl.rsqrt(1.0 + tl.exp2(-2.3022082 * x * (1.0 + 0.044715 * x * x)))
+		return x * r * r
 
 
 	@triton.autotune(
 		configs=[triton.Config({}, num_warps=nw, num_stages=ns)
 		         for nw, ns in itertools.product([4, 8, 16], [2, 3, 4, 5])],
-		key=['C', 'L', 'N', 'WRITE_Y'],
+		key=['C', 'L', 'WRITE_Y'],
 	)
 	@triton.jit
 	def _fwd_inf_stats_kernel(
@@ -558,8 +561,8 @@ if HAS_TRITON:
 		BLOCK_L: tl.constexpr,
 		WRITE_Y: tl.constexpr,
 	):
-		pid_n = tl.program_id(0)
-		pid_l = tl.program_id(1)
+		pid_l = tl.program_id(0)
+		pid_n = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
 
@@ -591,31 +594,6 @@ if HAS_TRITON:
 		tl.store(Sq_ptr  + pid_n * NUM_PARTIALS + pid_l, tl.sum(conv * conv))
 
 
-	@triton.jit
-	def _fwd_inf_finalize_kernel(
-		Sum_ptr, Sq_ptr, Mean_ptr, Rstd_ptr,
-		eps,
-		L: tl.constexpr,
-		C: tl.constexpr,
-		NUM_PARTIALS: tl.constexpr,
-		BLOCK_P: tl.constexpr,
-	):
-		pid_n = tl.program_id(0)
-		offs = tl.arange(0, BLOCK_P)
-		mask = offs < NUM_PARTIALS
-
-		base = pid_n * NUM_PARTIALS
-		s = tl.sum(tl.load(Sum_ptr + base + offs, mask=mask, other=0.0))
-		q = tl.sum(tl.load(Sq_ptr  + base + offs, mask=mask, other=0.0))
-
-		count = L * C
-		mean = s / count
-		rstd = 1.0 / tl.sqrt(q / count - mean * mean + eps)
-
-		tl.store(Mean_ptr + pid_n, mean)
-		tl.store(Rstd_ptr + pid_n, rstd)
-
-
 	# Mega-kernel: layer-norm + MLP + residual fused into one M-tile pass.
 	# BLOCK_HK must divide H, enforced by a static_assert inside the kernel.
 	# We prune the autotune config list per call to drop any BLOCK_HK that
@@ -632,17 +610,18 @@ if HAS_TRITON:
 			for bm, bhk, nw, ns in itertools.product(
 				[32, 64, 128], [16, 32, 64], [4, 8], [2, 3, 4])
 		],
-		key=['M', 'C', 'H', 'RECOMPUTE_CONV'],
+		key=['C', 'H', 'RECOMPUTE_CONV'],
 		prune_configs_by={'early_config_prune': _fwd_inf_prune_norm_mlp_configs},
 	)
 	@triton.jit
 	def _fwd_inf_norm_mlp_kernel(
-		Y_ptr, Mean_ptr, Rstd_ptr, W1_ptr, W2_ptr, Res_ptr, Out_ptr,
-		M, L,
-		stride_xm, stride_rm, stride_om,
-		dilation, ConvW_ptr,
+		Y_ptr, Sum_ptr, Sq_ptr, W1_ptr, W2_ptr, Res_ptr, Out_ptr,
+		M, start, n_rows,
+		dilation, ConvW_ptr, eps,
+		L, NUM_PARTIALS,
 		C: tl.constexpr,
 		H: tl.constexpr,
+		BLOCK_P: tl.constexpr,
 		BLOCK_C: tl.constexpr,
 		BLOCK_M: tl.constexpr,
 		BLOCK_HK: tl.constexpr,
@@ -650,17 +629,31 @@ if HAS_TRITON:
 	):
 		pid_m = tl.program_id(0)
 
-		offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
-		mask_m = offs_m < M
+		# Row m of the output is row `start + m % n_rows` of example
+		# `m // n_rows`. A tile's rows can come from several examples.
+		offs_o = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+		mask_m = offs_o < M
+		n_idx = offs_o // n_rows
+		l_idx = start + offs_o - n_idx * n_rows
+		offs_m = n_idx * L + l_idx
 
 		offs_c = tl.arange(0, BLOCK_C)
 		mask_c = offs_c < C
 		offs_hk = tl.arange(0, BLOCK_HK)
 
-		n_idx = offs_m // L
-		l_idx = offs_m - n_idx * L
-		mean = tl.load(Mean_ptr + n_idx, mask=mask_m, other=0.0)
-		rstd = tl.load(Rstd_ptr + n_idx, mask=mask_m, other=0.0)
+		offs_p = tl.arange(0, BLOCK_P)
+		mask_p = offs_p < NUM_PARTIALS
+		mean = tl.zeros((BLOCK_M,), dtype=tl.float32)
+		rstd = tl.zeros((BLOCK_M,), dtype=tl.float32)
+		first = pid_m * BLOCK_M // n_rows
+		last = (pid_m * BLOCK_M + BLOCK_M - 1) // n_rows
+		for n in range(first, last + 1):
+			mask_n = mask_p & (n * n_rows < M)
+			base = n * NUM_PARTIALS + offs_p
+			mu = tl.sum(tl.load(Sum_ptr + base, mask=mask_n, other=0.0)) / (L * C)
+			sq = tl.sum(tl.load(Sq_ptr + base, mask=mask_n, other=0.0)) / (L * C)
+			mean = tl.where(n_idx == n, mu, mean)
+			rstd = tl.where(n_idx == n, 1.0 / tl.sqrt(sq - mu * mu + eps), rstd)
 
 		mask_lc = mask_m[:, None] & mask_c[None, :]
 		if RECOMPUTE_CONV:
@@ -682,14 +675,21 @@ if HAS_TRITON:
 			conv += (x_l * cw0[None, :]).to(tl.float32)
 			x_r = tl.load(x_base + (offs_m[:, None] + dilation) * C, mask=mask_right, other=0.0)
 			conv += (x_r * cw2[None, :]).to(tl.float32)
-			x_norm = (conv - mean[:, None]) * rstd[:, None]
 		else:
-			y_raw = tl.load(Y_ptr + offs_m[:, None] * stride_xm + offs_c[None, :],
+			conv = tl.load(Y_ptr + offs_m[:, None] * C + offs_c[None, :],
 			                mask=mask_lc, other=0.0).to(tl.float32)
-			x_norm = (y_raw - mean[:, None]) * rstd[:, None]
 
+		x_norm = (conv - mean[:, None]) * rstd[:, None]
 		x_dot = x_norm.to(W1_ptr.dtype.element_ty)
-		acc = tl.zeros((BLOCK_M, BLOCK_C), dtype=tl.float32)
+
+		# Above 128 filters, the residual and the MLP's output together do not
+		# fit in the registers, so the MLP's output is added to the residual.
+		res_ptr = (Y_ptr if RECOMPUTE_CONV else Res_ptr) + offs_m[:, None] * C
+		if BLOCK_C > 128:
+			acc = tl.load(res_ptr + offs_c[None, :], mask=mask_lc,
+			              other=0.0).to(tl.float32)
+		else:
+			acc = tl.zeros((BLOCK_M, BLOCK_C), dtype=tl.float32)
 
 		tl.static_assert(H % BLOCK_HK == 0)
 		for h_start in range(0, H, BLOCK_HK):
@@ -700,19 +700,37 @@ if HAS_TRITON:
 			             mask=mask_c[None, :], other=0.0)
 			z = tl.dot(x_dot, w1, out_dtype=tl.float32)
 			h_post = _fwd_inf_gelu(z).to(W1_ptr.dtype.element_ty)
-			acc += tl.dot(h_post, w2, out_dtype=tl.float32)
+			acc = tl.dot(h_post, w2, acc, out_dtype=tl.float32)
 
-		res_ptr_base = Y_ptr if RECOMPUTE_CONV else Res_ptr
-		res_stride   = stride_xm if RECOMPUTE_CONV else stride_rm
-		res = tl.load(res_ptr_base + offs_m[:, None] * res_stride + offs_c[None, :],
-		              mask=mask_lc, other=0.0)
-
-		out = res + acc.to(Out_ptr.dtype.element_ty)
-		tl.store(Out_ptr + offs_m[:, None] * stride_om + offs_c[None, :],
+		out = acc.to(Out_ptr.dtype.element_ty)
+		if BLOCK_C <= 128:
+			out += tl.load(res_ptr + offs_c[None, :], mask=mask_lc, other=0.0)
+		tl.store(Out_ptr + offs_o[:, None] * C + offs_c[None, :],
 		         out.to(Out_ptr.dtype.element_ty), mask=mask_lc)
 
 
 	# --- Host launch helpers for the inference path ---
+
+	# BLOCK_M, BLOCK_HK, num_warps and num_stages of `_fwd_inf_norm_mlp_kernel`
+	# on an H200, by RECOMPUTE_CONV and BLOCK_C: the fastest of a sweep, so
+	# that the first call does not have to compile and time every setting.
+	_FWD_INF_H200_SETTINGS = {
+		(False, 64): (64, 64, 4, 2),
+		(False, 128): (64, 32, 4, 3),
+		(False, 256): (128, 32, 8, 3),
+		(True, 64): (64, 64, 4, 2),
+		(True, 128): (64, 32, 4, 3),
+		(True, 256): (64, 32, 4, 2),
+	}
+
+	# The same for a batch of one with more than 128 filters. Its tiles are
+	# smaller, since one example does not fill the GPU.
+	_FWD_INF_H200_SINGLE_SETTINGS = (32, 64, 4, 3)
+
+	# The kernels without the autotuner. torch.compile cannot trace the
+	# attribute lookup.
+	_fwd_inf_stats_kernel_fixed = _fwd_inf_stats_kernel.fn
+	_fwd_inf_norm_mlp_kernel_fixed = _fwd_inf_norm_mlp_kernel.fn
 
 	def _fwd_inf_run_stats(x, w, dilation, write_y):
 		"""3-tap conv + per-N stats. write_y=False skips the y_unnorm
@@ -724,8 +742,6 @@ if HAS_TRITON:
 
 		sum_buf = torch.empty((N, NUM_PARTIALS), dtype=torch.float32, device=x.device)
 		sq_buf  = torch.empty((N, NUM_PARTIALS), dtype=torch.float32, device=x.device)
-		mean    = torch.empty((N,), dtype=torch.float32, device=x.device)
-		rstd    = torch.empty((N,), dtype=torch.float32, device=x.device)
 
 		if write_y:
 			y_dtype = torch.bfloat16 if x.dtype == torch.float32 else x.dtype
@@ -734,52 +750,66 @@ if HAS_TRITON:
 		else:
 			y, y_arg = None, x
 
-		_fwd_inf_stats_kernel[(N, NUM_PARTIALS)](
+		BLOCK_C = triton.next_power_of_2(C)
+		kernel, settings = _fwd_inf_stats_kernel, {}
+		if BLOCK_C in (64, 128, 256) and _is_h200(x.device.index):
+			kernel = _fwd_inf_stats_kernel_fixed
+			settings = dict(num_stages=2,
+				num_warps=8 if write_y and BLOCK_C == 256 else 4)
+
+		kernel[(NUM_PARTIALS, N)](
 			x, w, y_arg, sum_buf, sq_buf,
 			x.stride(0), dilation,
 			NUM_PARTIALS, N,
 			L, C,
-			BLOCK_C=triton.next_power_of_2(C), BLOCK_L=BLOCK_L,
-			WRITE_Y=write_y,
+			BLOCK_C=BLOCK_C, BLOCK_L=BLOCK_L,
+			WRITE_Y=write_y, **settings
 		)
-		_fwd_inf_finalize_kernel[(N,)](
-			sum_buf, sq_buf, mean, rstd, CONV_NORM_EPS,
-			L, C,
-			NUM_PARTIALS=NUM_PARTIALS,
-			BLOCK_P=triton.next_power_of_2(NUM_PARTIALS),
-		)
-		return y, mean, rstd
+		return y, sum_buf, sq_buf
 
 
-	def _fwd_inf_run_norm_mlp(y, mean, rstd, x_res, w1, w2, conv_w, dilation,
-		recompute_conv):
-		"""Fused (norm + MLP + residual) flat-M kernel. Autotunes BLOCK_M,
-		BLOCK_HK, num_warps, num_stages on (M, C, H, RECOMPUTE_CONV)."""
+	def _fwd_inf_run_norm_mlp(y, sums, squares, x_res, w1, w2, conv_w, dilation,
+		recompute_conv, start, end):
+		"""Fused (norm + MLP + residual) kernel over the rows
+		[start, end) of each example. Autotunes BLOCK_M, BLOCK_HK, num_warps
+		and num_stages on (C, H, RECOMPUTE_CONV), except where
+		`_FWD_INF_H200_SETTINGS` gives them."""
 
 		N, L, C = x_res.shape
-		M = N * L
 		H = w1.shape[0]
-		out = torch.empty_like(x_res)
+		n_rows = end - start
+		NUM_PARTIALS = sums.shape[1]
+		out = torch.empty((N, n_rows, C), dtype=x_res.dtype, device=x_res.device)
 
-		r = x_res.reshape(M, C)
-		o = out.reshape(M, C)
-		y_flat = r if recompute_conv else y.reshape(M, C)
+		BLOCK_C = triton.next_power_of_2(C)
+		kernel, settings = _fwd_inf_norm_mlp_kernel, {}
+		if _is_h200(x_res.device.index):
+			names = 'BLOCK_M', 'BLOCK_HK', 'num_warps', 'num_stages'
+			values = _FWD_INF_H200_SETTINGS.get((recompute_conv, BLOCK_C))
+			if N == 1 and BLOCK_C == 256:
+				values = _FWD_INF_H200_SINGLE_SETTINGS
+			if values is not None and H % values[1] == 0:
+				kernel = _fwd_inf_norm_mlp_kernel_fixed
+				settings = dict(zip(names, values))
 
-		grid = lambda meta: (triton.cdiv(M, meta['BLOCK_M']),)
-		_fwd_inf_norm_mlp_kernel[grid](
-			y_flat, mean, rstd, w1, w2, r, o,
-			M, L,
-			y_flat.stride(0), r.stride(0), o.stride(0),
-			dilation, conv_w,
+		grid = lambda meta: (triton.cdiv(N * n_rows, meta['BLOCK_M']),)
+		if settings:
+			grid = grid(settings)
+		kernel[grid](
+			x_res if recompute_conv else y, sums, squares, w1, w2, x_res, out,
+			N * n_rows, start, n_rows,
+			dilation, conv_w, CONV_NORM_EPS,
+			L, NUM_PARTIALS,
 			C=C, H=H,
-			BLOCK_C=triton.next_power_of_2(C),
-			RECOMPUTE_CONV=recompute_conv,
+			BLOCK_P=triton.next_power_of_2(NUM_PARTIALS),
+			BLOCK_C=BLOCK_C, RECOMPUTE_CONV=recompute_conv, **settings
 		)
 		return out
 
 
-	def _fwd_inf_forward(X, conv_w, dilation, w1, w2):
-		"""Full fused inference forward. Caller must pre-cast w1/w2 to the
+	def _fwd_inf_forward(X, conv_w, dilation, w1, w2, start, end):
+		"""Full fused inference forward, of which rows [start, end) of the
+		output are computed and returned. Caller must pre-cast w1/w2 to the
 		dot dtype and fold residual_scale into w2.
 
 		fp16/bf16: skip y_unnorm materialization (mega kernel recomputes
@@ -789,10 +819,10 @@ if HAS_TRITON:
 
 		X = X.contiguous()
 		recompute_conv = (X.dtype != torch.float32)
-		y, mean, rstd = _fwd_inf_run_stats(X, conv_w, dilation,
+		y, sums, squares = _fwd_inf_run_stats(X, conv_w, dilation,
 			write_y=not recompute_conv)
-		return _fwd_inf_run_norm_mlp(y, mean, rstd, X, w1, w2, conv_w,
-			dilation, recompute_conv)
+		return _fwd_inf_run_norm_mlp(y, sums, squares, X, w1, w2, conv_w,
+			dilation, recompute_conv, start, end)
 
 
 def fused_dilated_conv_norm(x, w, dilation):
@@ -1012,7 +1042,8 @@ class CheriBlock(torch.nn.Module):
 		# region), avoiding the cudagraph cache-overwrite pattern that an
 		# in-graph cache would trigger.
 		#   _w1_eval_bf16, _w2_eval_bf16: bf16 casts, used when X is fp32
-		#       (megakernel downcasts the MLP dot to bf16 for fp32 input).
+		#       (megakernel downcasts the MLP dot to bf16 for fp32 input)
+		#       or bf16.
 		#   _w2_eval_native: linear2.weight * residual_scale at the param's
 		#       native dtype, used when X.dtype matches the parameters
 		#       (X stays in the native dtype through the MLP). Avoids the
@@ -1160,6 +1191,13 @@ class CheriBlock(torch.nn.Module):
 			self.conv.conv_weight, self.linear1.weight, self.linear2.weight,
 			self.dilation, self.residual_scale, CONV_NORM_EPS, start, end)
 
+	def _forward_inference(self, X, start, end):
+		"""Rows [start, end) of the output, from the inference kernels."""
+
+		w1, w2 = self._cast_weights(X)
+		return _fwd_inf_forward(X, self.conv.conv_weight, self.dilation, w1, w2,
+			start, end)
+
 	def _cast_weights(self, X):
 		"""Return the MLP weights cast to the dot dtype, with
 		residual_scale folded into the second weight.
@@ -1169,7 +1207,7 @@ class CheriBlock(torch.nn.Module):
 		compiled region so they survive cudagraph replays. Two cache
 		entries cover the common cases:
 
-		- fp32 input (params fp32 → bf16 dot): returns the bf16 casts.
+		- fp32 or bf16 input (bf16 dot): returns the bf16 casts.
 		- input dtype matches param dtype (e.g. bf16 model + bf16 input):
 		  returns the parameter directly for w1 and the precomputed
 		  residual-folded buffer for w2.
@@ -1199,7 +1237,8 @@ class CheriBlock(torch.nn.Module):
 			self._eval_cache_version is not None
 			and self._eval_cache_version == self._weight_versions())
 
-		if X.dtype == torch.float32 and self._w1_eval_bf16 is not None and fresh:
+		if (X.dtype in (torch.float32, torch.bfloat16) and fresh
+			and self._w1_eval_bf16 is not None):
 			return self._w1_eval_bf16, self._w2_eval_bf16
 
 		if (self._w2_eval_native is not None and fresh
@@ -1215,9 +1254,7 @@ class CheriBlock(torch.nn.Module):
 		"""Run the block on an input of shape (N, L, C)."""
 
 		if self._can_use_inference_path(X):
-			w1, w2 = self._cast_weights(X)
-			return _fwd_inf_forward(X, self.conv.conv_weight, self.dilation,
-				w1, w2)
+			return self._forward_inference(X, 0, X.shape[1])
 
 		if self._can_use_training_path(X):
 			return self._forward_training(X, 0, X.shape[1])

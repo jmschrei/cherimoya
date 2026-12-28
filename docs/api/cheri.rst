@@ -188,12 +188,18 @@ with the autotune key set to ``(C, L)``. ``BLOCK_C`` is set to
 actual channel width); ``BLOCK_L`` is fixed at 64.
 
 The inference megakernel's stats kernel uses the same warp/stage grid,
-keyed on ``(C, L, N, WRITE_Y)``. Its normalization-plus-MLP kernel
+keyed on ``(C, L, WRITE_Y)``. Its normalization-plus-MLP kernel
 autotunes over ``BLOCK_M`` in 32, 64, 128, ``BLOCK_HK`` (the hidden
 width tile) in 16, 32, 64, ``num_warps`` in 4, 8 and ``num_stages`` in
-2, 3, 4, keyed on ``(M, C, H, RECOMPUTE_CONV)``, with the
+2, 3, 4, keyed on ``(C, H, RECOMPUTE_CONV)``, with the
 ``prune_configs_by={'early_config_prune': ...}`` callback keeping the
-hidden tile a divisor of ``expansion * n_filters``.
+hidden tile a divisor of ``expansion * n_filters``. On an H200 both
+kernels take fixed settings instead, from ``_FWD_INF_H200_SETTINGS`` for
+the second, when it has an entry for the width, and from
+``_FWD_INF_H200_SINGLE_SETTINGS`` for a batch of one with more than 128
+filters. They run at the speed of the autotuned settings without the
+autotuning: the first call of the default model took 5 seconds rather
+than 47 with an empty Triton cache.
 
 
 Training function
@@ -271,7 +277,7 @@ behavior is observable:
   just recomputes the bf16 cast inline per call. See
   :doc:`/benchmarks` for the per-call cost.
 * The path produces outputs that differ from the training Triton
-  path by at most ~1.4e-04 max-abs on the default model's profile
-  logits at fp32 (logit scale 0.73), ~4.9e-04 under fp16 autocast and
-  ~3.9e-03 under bf16 autocast. See :doc:`/architecture` for the
+  path by at most 1.1e-04 max-abs on the default model's profile
+  logits at fp32 (largest magnitude 0.36), 2.4e-04 under fp16 autocast and
+  2.0e-03 under bf16 autocast. See :doc:`/architecture` for the
   measurement.

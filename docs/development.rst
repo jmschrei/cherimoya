@@ -166,6 +166,12 @@ the ``cherimoya`` CLI:
      - The training function's error against float64 stays within a
        bound set by the module path's, and it runs only when no hook
        or replaced module would be skipped.
+   * - ``tests/test_inference_kernels.py``
+     - Predictions without gradients match the module path's, the stem
+       has float32's precision, hooks are called, a batch of one matches
+       a larger one, long outputs are averaged without a large buffer,
+       changing batch sizes reuse one compiled graph, and one compiled
+       model takes several lengths.
    * - ``tests/test_model.py``
      - Full Cherimoya forward/backward parity, no_grad ==
        grad-enabled equivalence, and save/load round trips.
@@ -352,8 +358,9 @@ Coding conventions
   shouldn't be changed casually.
 * **Triton autotune keys.** The autotuned training kernels are keyed by
   ``(C, L)`` so the same configuration is reused across batches with
-  the same shapes; the inference kernels add ``N`` and ``WRITE_Y``
-  (stats) or ``M``, ``H`` and ``RECOMPUTE_CONV`` (norm and MLP).
+  the same shapes; the inference kernels are keyed by ``C`` and ``L``
+  with ``WRITE_Y`` (stats), or by ``C``, ``H`` and ``RECOMPUTE_CONV``
+  (norm and MLP).
   Adding a new kernel that depends on a new shape parameter should
   add that parameter to the key.
 * **No public bias terms inside Cheri Blocks.** The input stem,

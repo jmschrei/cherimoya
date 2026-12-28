@@ -159,7 +159,9 @@ numerically equivalent output, dispatched automatically per-call:
   standard PyTorch ops).
 * **Inference megakernel** on CUDA when ``torch.is_grad_enabled() ==
   False`` and ``expansion * n_filters % 16 == 0`` (fuses
-  conv + norm + MLP + residual; bf16 dot products in the MLP).
+  conv + norm + MLP + residual; bf16 dot products in the MLP). Around the
+  blocks, the stem and its GELU are one kernel and the profile head is a
+  matrix product; see :doc:`api/cheri`.
 
 All of them compute the same function, and a trained checkpoint runs
 through any of them, but they do not agree bitwise -- the differences
@@ -174,21 +176,23 @@ reduction order and, at reduced precision, a different rounding.
      - CPU vs megakernel
      - training kernel vs megakernel
    * - fp32
-     - 2.5e-04
-     - 2.1e-04
-     - 1.4e-04
+     - 1.1e-04
+     - 2.7e-05
+     - 1.1e-04
    * - fp16 (autocast)
-     - 5.9e-04
-     - 5.9e-04
-     - 4.9e-04
+     - 3.0e-04
+     - 2.9e-04
+     - 2.4e-04
    * - bf16 (autocast)
-     - 5.0e-03
-     - 5.0e-03
-     - 3.9e-03
+     - 2.1e-03
+     - 2.2e-03
+     - 2.0e-03
 
 Measured on the default 9-layer, 128-filter model over a batch of 4
-sequences of 2114 bp, worst of three seeds, against a profile-logit
-scale of 0.73. Low precision is exercised with ``torch.autocast``
+random one-hot sequences of 2114 bp, worst of three seeds. The largest
+profile logit has a magnitude of 0.36. The training function differs from
+each of the other three by at most 1.2e-04 in fp32, 3.0e-04 in fp16 and
+2.1e-03 in bf16. Low precision is exercised with ``torch.autocast``
 rather than by casting the model, since the count head casts its input
 to fp32. Against a float64 reference, over 50 trained
 models in float32 at a batch size of 2, the median relative error of the

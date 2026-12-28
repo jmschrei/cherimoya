@@ -66,15 +66,15 @@ Each block performs a 3-tap dilated depthwise convolution, a per-example layer n
 
 ### Performance
 
-Per-call latency (ms) on an NVIDIA H200 for a single Cheri Block at `N=512, L=1024, C=128, dilation=4`, in `.eval()` mode. The inference megakernel is automatically dispatched under `torch.no_grad()`; calling `.eval()` first lets it reuse a precomputed bf16 weight cast across calls instead of recomputing every call, which matters more at small batches (see the benchmarks page).
+Per-call latency (ms) on an NVIDIA H200 for a single Cheri Block at `N=512, L=1024, C=128, dilation=4`. `training-fwd` is the forward in training mode, and `megakernel` is a prediction in `.eval()` mode. The inference megakernel is automatically dispatched under `torch.no_grad()`; calling `.eval()` first lets it reuse a precomputed bf16 weight cast across calls instead of recomputing every call, which matters more at small batches (see the benchmarks page).
 
 | dtype | training-fwd | megakernel |
 |---|---|---|
-| fp32 | 1.337 | **0.498** |
-| bf16 | 0.707 | **0.347** |
-| fp16 | 0.706 | **0.347** |
+| fp32 | 0.740 | **0.449** |
+| bf16 | 0.712 | **0.343** |
+| fp16 | 0.713 | **0.339** |
 
-On the default model at fp32, the four paths agree on the profile logits to within 2.5e-4 max-abs against a logit scale of 0.73, so a trained checkpoint gives the same predictions to that bound through any of them — they are not bitwise identical. A pure-PyTorch CPU fallback is also available for development and one-off evaluation on a laptop. See [the benchmarks page](https://cherimoya.readthedocs.io/en/latest/benchmarks.html) for small-batch breakdowns and full methodology.
+On the default model at fp32, the four paths agree on the profile logits to within 1.2e-4 max-abs, where the largest logit has a magnitude of 0.36, so a trained checkpoint gives the same predictions to that bound through any of them — they are not bitwise identical. A pure-PyTorch CPU fallback is also available for development and one-off evaluation on a laptop. See [the benchmarks page](https://cherimoya.readthedocs.io/en/latest/benchmarks.html) for small-batch breakdowns and full methodology.
 
 ### Multi-GPU training
 

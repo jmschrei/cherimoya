@@ -16,6 +16,8 @@ between them. The stem and the profile head are convolutions with few input or
 output channels, which are faster as one matrix product.
 """
 
+import operator
+
 import torch
 import triton
 import triton.language as tl
@@ -459,6 +461,25 @@ class BlockFunc(torch.autograd.Function):
 		return (*grads, None, None, None, None, None)
 
 
+def _head_products(x, w, b, start, end):
+	"""Positions [start, end) of a same-padded convolution of (N, L, C) input."""
+
+	N, L, C = x.shape
+	O, _, K = w.shape
+	first, last = start - K//2, end + K//2
+	P = last - first
+
+	u = _pad_rows(x[:, max(first, 0):min(last, L)], max(-first, 0),
+		max(last - L, 0))
+	columns = w.to(x.dtype).transpose(1, 2).reshape(O*K, C)
+	products = _product(u.reshape(N*P, C), columns.t())
+	# torch.compile can pad the rows of `products` in memory, so the diagonals
+	# are taken with views, which follow its strides.
+	y = products.view(N, P, O, K).unfold(1, K, 1).diagonal(dim1=3, dim2=4)
+	y = y.sum(dim=3).transpose(1, 2) + b.to(torch.float32)[None, :, None]
+	return y.to(x.dtype)
+
+
 class HeadFunc(torch.autograd.Function):
 	"""Positions [start, end) of a same-padded convolution of (N, L, C) input.
 
@@ -468,23 +489,10 @@ class HeadFunc(torch.autograd.Function):
 
 	@staticmethod
 	def forward(ctx, x, w, b, start, end):
-		N, L, C = x.shape
-		O, _, K = w.shape
-		first, last = start - K//2, end + K//2
-		P = last - first
-
-		u = _pad_rows(x[:, max(first, 0):min(last, L)], max(-first, 0),
-			max(last - L, 0))
-		columns = w.to(x.dtype).transpose(1, 2).reshape(O*K, C)
-		products = _product(u.reshape(N*P, C), columns.t())
-		# torch.compile can pad the rows of `products` in memory, so the diagonals
-		# are taken with views, which follow its strides.
-		y = products.view(N, P, O, K).unfold(1, K, 1).diagonal(dim1=3, dim2=4)
-		y = y.sum(dim=3).transpose(1, 2) + b.to(torch.float32)[None, :, None]
-
+		y = _head_products(x, w, b, start, end)
 		ctx.save_for_backward(x, w, b)
 		ctx.start, ctx.end = start, end
-		return y.to(x.dtype)
+		return y
 
 	@staticmethod
 	@once_differentiable
@@ -530,6 +538,121 @@ def supports_ends(x, w):
 
 	return (torch.version.cuda is not None and x.is_cuda
 		and not x.requires_grad and w.shape[0] * w.shape[2] <= _MAX_HEAD_COLUMNS)
+
+
+@triton.jit
+def _stem_kernel(
+	X_ptr, W_ptr, B_ptr, Y_ptr,
+	stride_xn,
+	L: tl.constexpr,
+	A: tl.constexpr,
+	K: tl.constexpr,
+	C: tl.constexpr,
+	BLOCK_L: tl.constexpr,
+	BLOCK_W: tl.constexpr,
+	BLOCK_C: tl.constexpr,
+	TF32: tl.constexpr
+):
+	"""The GELU of a same-padded convolution of (N, A, L) input, as (N, L, C)."""
+	pid_l = tl.program_id(0)
+	pid_n = tl.program_id(1)
+	offs = pid_l * BLOCK_L + tl.arange(0, BLOCK_L)[:, None]
+	offs_c = tl.arange(0, BLOCK_C)[None, :]
+
+	b = tl.load(B_ptr + offs_c, mask=offs_c < C, other=0.0).to(tl.float32)
+	z = tl.zeros((BLOCK_L, BLOCK_C), dtype=tl.float32) + b
+
+	# Column j of a window is channel j // K at tap j % K.
+	for j in range(0, A*K, BLOCK_W):
+		offs_w = j + tl.arange(0, BLOCK_W)
+		channel = (offs_w // K)[None, :]
+		position = offs + (offs_w % K)[None, :] - K // 2
+		mask = (offs < L) & (channel < A) & (position >= 0) & (position < L)
+		windows = tl.load(X_ptr + pid_n * stride_xn + channel*L + position,
+			mask=mask, other=0.0).to(tl.float32)
+
+		rows_w = offs_w[:, None]
+		w = tl.load(W_ptr + offs_c*A*K + rows_w,
+			mask=(rows_w < A*K) & (offs_c < C), other=0.0).to(tl.float32)
+
+		# What TF32 leaves of each operand is a product of its own. One-hot
+		# input leaves nothing.
+		if TF32:
+			high = _round_tf32(w)
+			windows_high = _round_tf32(windows)
+			z = tl.dot(windows_high, high, z, input_precision="tf32")
+			z = tl.dot(windows_high, w - high, z, input_precision="tf32")
+			z = tl.dot(windows - windows_high, high, z, input_precision="tf32")
+		else:
+			z = tl.dot(windows, w, z, input_precision="ieee")
+
+	y = z * _gelu_gate(z)
+	tl.store(Y_ptr + (pid_n * L + offs)*C + offs_c, y.to(Y_ptr.dtype.element_ty),
+		mask=(offs < L) & (offs_c < C))
+
+
+def stem(x, w, b):
+	"""The tanh GELU of the output of :class:`StemFunc`, without gradients.
+
+	One kernel, so that nothing but the output is allocated. The product has
+	the precision of float32.
+	"""
+
+	N, A, L = x.shape
+	C, _, K = w.shape
+	x, w = x.contiguous(), w.contiguous()
+	# The kernel is compiled for one length. When torch.compile traces the
+	# length as a symbol, an output allocated before it is fixed keeps symbolic
+	# strides, which the blocks cannot read.
+	L = operator.index(L)
+	y = torch.empty((N, L, C), dtype=x.dtype, device=x.device)
+	BLOCK_L, BLOCK_W = (128, 32) if C <= 128 else (64, 16)
+	if N == 1:
+		# One example does not fill the GPU with larger tiles.
+		BLOCK_L, BLOCK_W = 16, 32
+	_stem_kernel[(triton.cdiv(L, BLOCK_L), N)](
+		x, w, b, y,
+		A * L, L, A, K, C,
+		BLOCK_L=BLOCK_L, BLOCK_W=BLOCK_W,
+		BLOCK_C=max(16, triton.next_power_of_2(C)),
+		TF32=_has_tf32(x.device.index), num_warps=4
+	)
+	return y
+
+
+def head(x, w, b, start, end):
+	"""The output of :class:`HeadFunc`, for a pass without gradients.
+
+	The outputs are computed a few at a time, so that their products take no
+	more than 1.5 times the memory of a float32 `x`, or twice that of a
+	16-bit one, unless one output alone takes more. The split does not depend
+	on the batch size, for which torch.compile would compile again.
+	"""
+
+	O, C, K = w.shape
+	size = max(1, (3 * C // 2 if x.dtype == torch.float32 else C) // K)
+	y = [_head_products(x, w[i:i+size], b[i:i+size], start, end)
+		for i in range(0, O, size)]
+	return torch.cat(y, dim=1) if len(y) > 1 else y[0]
+
+
+def mean_positions(x):
+	"""The mean of a (N, L, C) input over its positions, in float32.
+
+	PyTorch allocates a buffer about the size of the input to reduce 1,024
+	positions or more on a GPU, so a longer input is summed in pieces.
+	"""
+
+	L, size = x.shape[1], 256
+	if L < 1024:
+		return torch.mean(x, dim=1, dtype=torch.float32)
+
+	n = L // size
+	pieces = x[:, :n*size].unflatten(1, (n, size))
+	y = pieces.sum(dim=2, dtype=torch.float32).sum(dim=1)
+	if L % size:
+		y = y + x[:, n*size:].sum(dim=1, dtype=torch.float32)
+	return y / L
 
 
 def _windows(x, K):
