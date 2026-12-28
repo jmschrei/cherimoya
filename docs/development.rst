@@ -172,6 +172,9 @@ the ``cherimoya`` CLI:
        a larger one, long outputs are averaged without a large buffer,
        changing batch sizes reuse one compiled graph, and one compiled
        model takes several lengths.
+   * - ``tests/test_muon.py``
+     - The batched Muon step's error against float64, its state dict,
+       and the grouped update of the weight average.
    * - ``tests/test_model.py``
      - Full Cherimoya forward/backward parity, no_grad ==
        grad-enabled equivalence, and save/load round trips.

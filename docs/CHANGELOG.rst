@@ -153,6 +153,14 @@ Training
   without a warning, because the backward of the fused convolution and
   normalization is not itself differentiable; that is still so in
   evaluation mode. The CPU path gives correct second derivatives.
+* On a GPU, ``cherimoya fit`` orthogonalizes the projection matrices of
+  one shape together in its Muon step, rather than one at a time. A step
+  of the default model at a batch size of 64 on an H200 went from 10.5 to
+  8.9 ms in float32 and from 6.9 to 5.3 ms in bfloat16, with
+  ``compile_mode="default"``. The weights after 40 steps had the same bits
+  as before on an H200; other GPUs could round differently. Checkpoints of
+  either version resume in the other, and training on a CPU gives the same
+  bits as before.
 
 Prediction
 ~~~~~~~~~~
