@@ -156,11 +156,11 @@ The table gives the relative L2 distance between the effects:
    * - fast path
      - 0.07 to 0.13
      - 0.08 to 0.15
-     - 10 to 11 µs
+     - 7 to 8 µs
    * - exact path
      - 0.003
      - 0.004 to 0.005
-     - 50 µs
+     - 48 µs
 
 The time is for the whole call, including reading and checking the variants, with
 the default ``batch_size``. The exact path takes about 40 µs at 512. The
