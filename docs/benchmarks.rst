@@ -96,7 +96,7 @@ the overhead is ~1-2% because the per-call cast cost is a fixed
 is unaffected by the eval cache — it only fires under no_grad.
 
 On the default 9-layer, 128-filter model over a batch of 4 sequences
-of 2114 bp, the three paths differ by at most **2.5e-04 max-abs** on
+of 2114 bp, the four paths differ by at most **2.5e-04 max-abs** on
 the profile logits at fp32, against a logit scale of 0.73 -- 5.9e-04
 under fp16 autocast and 5.0e-03 under bf16 autocast. A trained
 checkpoint runs through any path and gives predictions that agree to

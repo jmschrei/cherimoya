@@ -148,7 +148,11 @@ Training
   Gradients differ from the previous ones by floating-point rounding.
   Blocks with hooks, replaced submodules, more than 256 filters or fewer
   than 16 run as before, as does evaluation mode, so existing models'
-  predictions and attributions do not change.
+  predictions and attributions do not change. A second derivative in
+  training mode now raises an error. On a GPU it was already inaccurate,
+  without a warning, because the backward of the fused convolution and
+  normalization is not itself differentiable; that is still so in
+  evaluation mode. The CPU path gives correct second derivatives.
 
 Command line
 ~~~~~~~~~~~~

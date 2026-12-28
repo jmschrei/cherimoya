@@ -6,8 +6,8 @@ The Cheri block — Cherimoya's adaptation of the ConvNeXt block to genomics.
 
 Each block performs a 3-tap dilated depthwise convolution fused with a
 per-example layer normalization, followed by an MLP expansion path with a
-fixed scalar residual scale. The block has three forward implementations,
-selected automatically based on input device and grad state:
+fixed scalar residual scale. The block has four forward implementations,
+selected automatically based on input device, mode and grad state:
 
   1. CPU fallback — pure PyTorch, used whenever the input is on CPU or
      Triton is unavailable. Used in both grad-enabled and no_grad modes
