@@ -156,19 +156,28 @@ The table gives the relative L2 distance between the effects:
    * - fast path
      - 0.07 to 0.13
      - 0.08 to 0.15
-     - 12 to 13 µs
+     - 10 to 11 µs
    * - exact path
-     - 0.016 to 0.022
-     - below 0.0005
-     - 111 to 114 µs
+     - 0.003
+     - 0.004 to 0.005
+     - 50 µs
 
-The time is for the whole call, including reading and checking the variants. The
+The time is for the whole call, including reading and checking the variants, with
+the default ``batch_size``. The exact path takes about 40 µs at 512. The
 fewer variants there are, and the further apart, the smaller the gain. Both
 paths are timed on a sample, and the faster one is used. The fast path's error
 is then measured on 1,024 variants that are scored exactly, and when it is above
 0.25, a ``RuntimeWarning`` says so and the exact path is used. ``fast=False``
 always takes the exact path. Use it, or score the strongest variants again with
 it, when the exact value of an effect matters.
+
+**The exact path.** It predicts the log-counts for both alleles of every
+variant. On a GPU with Triton, for a model with float32 parameters, no replaced
+modules and a power of two of at least 16 filters, it does so in kernels that
+take sequences of any length, so insertions and deletions cost the same as
+substitutions. They multiply in float16, and are closer to the model in float64
+than its own predictions on a GPU, which multiply in bfloat16. Other models are
+run as they are.
 
 
 Variant effect helpers (Python)

@@ -133,7 +133,7 @@ def supports(model, in_window, device):
 		return "a parameter is not float32"
 
 	C, H = model.n_filters, model.blocks[0].linear1.weight.shape[0]
-	if C & (C - 1) or H % HIDDEN_ROWS:
+	if C < 16 or C & (C - 1) or H % HIDDEN_ROWS:
 		return "the numbers of filters and hidden units are not supported"
 
 	# A variant's window has to lie within the exact path's, and the deltas that

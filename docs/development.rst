@@ -26,6 +26,7 @@ Repository layout
    │   ├── _pisa_engine.py         # The fast PISA path
    │   ├── variant_effect.py       # variant_effect, on the log-counts
    │   ├── _variant_effect_engine.py  # Its fast path
+   │   ├── _variant_effect_exact.py  # Its exact path's kernels
    │   └── performance.py          # Evaluation metrics
    ├── cherimoya_cli/              # The CLI entry-point package
    │   ├── __main__.py             # Argparse driver and subcommand registry
@@ -256,7 +257,9 @@ the ``cherimoya`` CLI:
        that the fast path does not take.
    * - ``tests/test_variant_effect_cuda.py``
      - The variant effect engine's Triton kernels against the same method
-       in float64, over filter counts and numbers of blocks; the placing
+       in float64, over filter counts and numbers of blocks; the exact
+       path's kernels against the model in float64, and the models and
+       weights they are not used for; the placing
        of references; the fast path against the exact one; the fallback
        when its effects are wrong or not finite or it raises; and, with
        two GPUs, a GPU that is not the current one.

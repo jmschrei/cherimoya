@@ -31,7 +31,6 @@ import torch
 from tangermeme._compat import _preserve_model_state
 from tangermeme.io import extract_variants
 from tangermeme.io import read_vcf
-from torch.autograd.graph import saved_tensors_hooks
 from tqdm import tqdm
 
 from ._variant_effect_engine import LENGTHS
@@ -41,6 +40,8 @@ from ._variant_effect_engine import Engine
 from ._variant_effect_engine import logcounts
 from ._variant_effect_engine import not_standard
 from ._variant_effect_engine import supports
+from ._variant_effect_exact import LogCounts
+from ._variant_effect_exact import supports as exact_supports
 from .wrappers import _check_group
 
 
@@ -62,7 +63,7 @@ _RIDGE = 0.1
 _TRIAL_BATCHES = 4
 """How many batches the exact path is timed on."""
 
-_EXACT_BATCH = 64
+_EXACT_BATCH = 256
 """The batch size of the variants scored exactly for the fast path."""
 
 _FILTER_CHUNK = 2**18
@@ -161,14 +162,9 @@ def _kept_variants(variants, sequences, lengths, in_window, n_jobs):
 	return kept[inside].astype(dtypes)
 
 
-def _logcounts(model, codes, group, precise=False, in_torch=False):
+def _logcounts(model, codes, group, in_torch=False):
 	"""The model's log-count predictions for (N, length) codes, with all-zero
 	control tracks.
-
-	On a GPU, without gradients, the blocks multiply float32 activations in
-	bfloat16, whose rounding is large next to the effects of many variants. With
-	gradients they do not, so `precise` enables them although none are used, and
-	what autograd saves for a backward pass is dropped.
 
 	`in_torch` runs a model that `not_standard` returns None for in PyTorch
 	operations, which do not have to be compiled for a new length."""
@@ -176,19 +172,13 @@ def _logcounts(model, codes, group, precise=False, in_torch=False):
 	device = codes.device
 	X = (codes[:, None] == torch.arange(4, device=device, dtype=torch.uint8
 		)[None, :, None]).to(model.iconv.weight.dtype)
-	X_ctl = None
-	if model.n_control_tracks > 0:
-		X_ctl = X.new_zeros(len(X), model.n_control_tracks, X.shape[-1])
-
-	if in_torch:
-		with torch.no_grad():
+	with torch.no_grad():
+		if in_torch:
 			y = logcounts(model, X)
-	elif precise:
-		with torch.enable_grad(), saved_tensors_hooks(lambda t: None,
-				lambda t: None):
-			y = model._forward_impl(X, X_ctl)[1].detach()
-	else:
-		with torch.no_grad():
+		else:
+			X_ctl = None
+			if model.n_control_tracks > 0:
+				X_ctl = X.new_zeros(len(X), model.n_control_tracks, X.shape[-1])
 			y = model(X, X_ctl)[1]
 	return y.mean(dim=1) if group is None else y[:, group]
 
@@ -207,48 +197,102 @@ def _without_tf32():
 
 
 def _exact(model, table, which, group, in_window, batch_size, device,
-	precise=False, progress=None):
+	progress=None):
 	"""The effects of some variants of a chromosome, each from predictions for
 	its two alleles.
 
-	The two are predicted in the same precision, so that rounding they share
-	cancels: that of the model without gradients, or full float32 for insertions
-	and deletions and when `precise` is True."""
+	The two are predicted by the same operations, so that rounding they share
+	cancels. Kernels that take sequences of any length are used for the models
+	they support, unless a value overflows float16."""
+
+	args = model, table, which, group, in_window, batch_size, device
+	if exact_supports(model, device) is None:
+		effects = _exact_in_kernels(*args, progress=progress)
+		if bool(torch.isfinite(effects).all()):
+			return effects
+		if progress is not None:
+			progress.update(-len(which))
+	return _exact_by_length(*args, progress=progress)
+
+
+def _on_device(table, which, device):
+	"""The positions, changes in length, alternate alleles and their lengths
+	of some variants, and the codes of their chromosome."""
 
 	starts, n_ref, n_alt, codes = (torch.from_numpy(a).to(device) for a in
 		(table.starts[which], table.n_ref[which], table.n_alt[which],
 		table.codes))
-	longest = int(n_alt.max())
-	alts = torch.from_numpy(table.genome.encode(table.alts[which], longest)
-		).to(device)
-	left, shifts = in_window // 2, n_alt - n_ref
+	alts = torch.from_numpy(table.genome.encode(table.alts[which],
+		int(n_alt.max()))).to(device)
+	return starts, n_alt - n_ref, alts, n_alt, codes
+
+
+def _alternates(starts, shifts, alts, n_alt, codes, position):
+	"""The characters at positions relative to each variant, with its alternate
+	allele in place."""
+
+	end = n_alt[:, None]
+	allele = alts.gather(1, position.clamp(0, alts.shape[1] - 1).expand(
+		len(starts), -1))
+	X = codes[(starts[:, None] + torch.where(position < end, position,
+		position - shifts[:, None])).clamp(0, len(codes) - 1)]
+	return torch.where((position >= 0) & (position < end), allele, X)
+
+
+def _exact_in_kernels(model, table, which, group, in_window, batch_size,
+	device, progress=None):
+	"""`_exact` with alternates of all lengths in the same batches."""
+
+	predict = LogCounts(model, group, device)
+	*variants, codes = _on_device(table, which, device)
+	starts, shifts = variants[:2]
+	position = torch.arange(in_window, device=device) - in_window // 2
+
+	# Alleles at the same position share a reference.
+	unique, rows = starts.unique(return_inverse=True)
+	y_ref = torch.cat([predict(codes[some[:, None] + position],
+		torch.full_like(some, in_window)) for some in unique.split(batch_size)
+		])[rows]
+
+	# In order of length, so that there is little to pad.
+	y_alt = torch.empty_like(y_ref)
+	for idxs in shifts.argsort(stable=True).split(batch_size):
+		lengths = in_window + shifts[idxs]
+		row = torch.arange(int(lengths[-1]), device=device)
+		X = _alternates(*(v[idxs] for v in variants), codes,
+			row - in_window // 2)
+		X = torch.where(row < lengths[:, None], X, 4).to(torch.uint8)
+		y_alt[idxs] = predict(X, lengths)
+		if progress is not None:
+			progress.update(len(idxs))
+	return (y_alt - y_ref).cpu()
+
+
+def _exact_by_length(model, table, which, group, in_window, batch_size, device,
+	progress=None):
+	"""`_exact` with alternates of one length in a batch.
+
+	On a GPU, the model's kernels would be compiled for each length, so a model
+	that `not_standard` returns None for predicts both alleles of an insertion
+	or deletion in PyTorch operations."""
+
+	*variants, codes = _on_device(table, which, device)
+	starts, shifts = variants[:2]
 	in_torch = device.type == "cuda" and not_standard(model) is None
 
-	y_ref = torch.zeros(len(which), dtype=torch.float32, device=device)
-	y_alt = torch.zeros_like(y_ref)
-	position = torch.arange(in_window, device=device) - left
-	for some, full in (shifts == 0, precise), (shifts != 0, precise or in_torch):
-		if not some.any():
-			continue
-		for idxs in torch.where(some)[0].split(batch_size):
-			y_ref[idxs] = _logcounts(model, codes[starts[idxs, None] + position],
-				group, full).float()
-
-	# Alternates of one length are predicted together.
+	effects = torch.zeros(len(which), dtype=torch.float32, device=device)
+	reference = torch.arange(in_window, device=device) - in_window // 2
 	for shift in shifts.unique().tolist():
-		position = torch.arange(in_window + shift, device=device) - left
+		position = torch.arange(in_window + shift, device=device
+			) - in_window // 2
 		for idxs in torch.where(shifts == shift)[0].split(batch_size):
-			end = n_alt[idxs, None]
-			allele = alts[idxs].gather(1, position.clamp(0, longest - 1).expand(
-				len(idxs), -1))
-			X = codes[(starts[idxs, None] + torch.where(position < end, position,
-				position - shift)).clamp(max=len(codes) - 1)]
-			X = torch.where((position >= 0) & (position < end), allele, X)
-			y_alt[idxs] = _logcounts(model, X, group, precise,
-				in_torch and shift != 0).float()
+			X = _alternates(*(v[idxs] for v in variants), codes, position)
+			y_alt, y_ref = (_logcounts(model, x, group, in_torch and shift != 0)
+				for x in (X, codes[starts[idxs, None] + reference]))
+			effects[idxs] = (y_alt - y_ref).float()
 			if progress is not None:
 				progress.update(len(idxs))
-	return (y_alt - y_ref).cpu()
+	return effects.cpu()
 
 
 def _batches(engine, table, which):
@@ -376,7 +420,7 @@ def _fast(model, tables, group, in_window, batch_size, device, progress):
 		return None
 
 	truth = torch.cat([_exact(model, table, which[is_sampled[a:b]], group,
-		in_window, _EXACT_BATCH, device, precise=True)
+		in_window, _EXACT_BATCH, device)
 		for table, which, a, b in zip(tables, scored, offsets, offsets[1:])
 		if is_sampled[a:b].any()]).double()
 
@@ -454,6 +498,13 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 	also scores the variants that the fast path cannot: those with an allele
 	above 50 bp or an unknown first base, and those near the end of a
 	chromosome.
+
+	On a GPU with Triton, the exact path has kernels of its own, which predict
+	alternate sequences of different lengths in one batch and multiply in
+	float16. They are used for a `Cherimoya` with float32 parameters, no hooks
+	and no replaced modules, when its number of filters is a power of two from
+	16 up and its number of hidden units a multiple of 32. Other models make
+	the predictions themselves.
 
 
 	Parameters

@@ -1,6 +1,6 @@
-"""Tests of the fast path of `cherimoya.variant_effect` on a GPU: its Triton
-kernels against the same method in float64, one variant at a time, and the
-function around them against the exact path.
+"""Tests of `cherimoya.variant_effect` on a GPU: the Triton kernels of the fast
+path against the same method in float64, one variant at a time, those of the
+exact path against the model in float64, and the function around them.
 """
 
 import warnings
@@ -13,6 +13,7 @@ import torch.nn.functional as F
 
 from cherimoya import Cherimoya
 from cherimoya import _variant_effect_engine as engine
+from cherimoya import _variant_effect_exact as exact_kernels
 from cherimoya import variant_effect as module
 from cherimoya.cheri import CONV_NORM_EPS
 from cherimoya.variant_effect import variant_effect
@@ -301,6 +302,83 @@ def test_the_exact_path_is_used_when_it_is_faster(data, few_variants,
 		fast=False, **kwargs)[0])
 
 
+def _exact_errors(model, group=0):
+	"""The errors of the exact path's kernels and of the model's own on a GPU, on
+	the log-counts of sequences of mixed lengths, against float64 on the CPU."""
+
+	device = torch.device("cuda")
+	assert exact_kernels.supports(model, device) is None
+	lengths = torch.tensor([512, 500, 561, 512, 463, 528])
+	codes = torch.from_numpy(numpy.random.RandomState(0).randint(0, 5,
+		(len(lengths), int(lengths.max())))).to(torch.uint8)
+	codes[torch.arange(codes.shape[1]) >= lengths[:, None]] = 4
+	ours = exact_kernels.LogCounts(model, group, device)(codes.to(device),
+		lengths.to(device)).double().cpu()
+
+	def predict(model, dtype):
+		y = []
+		for row, n in zip(codes, lengths):
+			X = (row[None, :n] == torch.arange(4)[:, None])[None].to(
+				model.iconv.weight.device, dtype)
+			X_ctl = (X.new_zeros(1, model.n_control_tracks, int(n))
+				if model.n_control_tracks else None)
+			with torch.no_grad():
+				y.append(model(X, X_ctl)[1][0].double().cpu())
+		y = torch.stack(y)
+		return y.mean(dim=1) if group is None else y[:, group]
+
+	models = predict(model.cuda().eval(), torch.float32)
+
+	# The model averages over positions in float32 before the count head.
+	model = model.cpu().double()
+	model.linear.float()
+	theirs = predict(model, torch.float64)
+	return [_relative(y - theirs.mean(), theirs - theirs.mean())
+		for y in (ours, models)]
+
+
+@pytest.mark.parametrize("n_filters, expansion, n_layers", [(16, 2, 3),
+	(32, 1, 3), (64, 2, 1), (128, 2, 4), (256, 2, 3)])
+def test_the_exact_kernels_match_float64(n_filters, expansion, n_layers):
+	ours, models = _exact_errors(_model(n_filters, n_layers, expansion))
+	assert ours <= min(models, 1e-2)
+
+
+@pytest.mark.parametrize("group", [0, 1, None])
+def test_the_exact_kernels_with_groups_and_control_tracks(group):
+	ours, models = _exact_errors(_model(signal_groups=[1, 2],
+		n_control_tracks=2), group)
+	assert ours <= min(models, 1e-2)
+
+
+@pytest.mark.parametrize("why", ["filters", "hook", "overflow"])
+def test_the_exact_path_without_its_kernels(data, monkeypatch, why):
+	"""A model that the kernels do not take, or whose activations overflow
+	float16, is scored by its own operations."""
+
+	model, variants, genome = data
+	some, taken = variants.iloc[:60], []
+	by_length = module._exact_by_length
+	monkeypatch.setattr(module, "_exact_by_length",
+		lambda *args, **kwargs: taken.append(1) or by_length(*args, **kwargs))
+	if why == "filters":
+		model = _model(n_filters=48)
+	else:
+		model = _model()
+	if why == "hook":
+		model.blocks[0].register_forward_hook(lambda *args: None)
+	if why == "overflow":
+		with torch.no_grad():
+			model.blocks[0].linear1.weight.mul_(1e6)
+			model.blocks[0].linear2.weight.mul_(1e-6)
+
+	ours, theirs = (variant_effect(model, some, genome, in_window=WINDOW,
+		device=device)[0] for device in ("cuda", "cpu"))
+	assert len(taken) > 0
+	assert torch.isfinite(ours).all()
+	assert _relative(ours, theirs) <= 0.05
+
+
 def test_the_exact_path_matches_the_cpu(data):
 	"""Autocasting is turned off."""
 
@@ -311,7 +389,7 @@ def test_the_exact_path_matches_the_cpu(data):
 			device="cuda", fast=False)[0]
 	theirs = variant_effect(model, some, genome, in_window=WINDOW,
 		device="cpu")[0]
-	assert _relative(ours, theirs) <= 0.05
+	assert _relative(ours, theirs) <= 0.01
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
