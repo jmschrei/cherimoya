@@ -431,8 +431,10 @@ class Cherimoya(torch.nn.Module):
 
 		This is for training mode, and for passes without gradients. The stem,
 		its GELU, the head and the last block are not called as modules, so
-		none of them can have a hook. `_block_kernels.supports_ends` decides
-		the rest from the input and the size of the head."""
+		none of them can have a hook. Control tracks of another length than
+		the sequence are left to the modules, which raise an error.
+		`_block_kernels.supports_ends` decides the rest from the input and the
+		size of the head."""
 
 		return (HAS_TRITON
 			and (self.training or not torch.is_grad_enabled())
@@ -445,7 +447,8 @@ class Cherimoya(torch.nn.Module):
 			and self.trimming >= 0
 			and (torch.is_autocast_enabled('cuda')
 				or X.dtype == self.iconv.weight.dtype)
-			and (X_ctl is None or not X_ctl.requires_grad)
+			and (X_ctl is None or (not X_ctl.requires_grad
+				and X_ctl.shape[2] == X.shape[2]))
 			and _block_kernels.supports_ends(X, self.fconv.weight))
 
 	def _forward_products(self, X, X_ctl, start, end):

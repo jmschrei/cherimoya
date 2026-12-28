@@ -199,6 +199,18 @@ def test_replaced_gelu_and_long_heads_run_as_modules():
 		assert not many._can_use_products(X, None)
 
 
+@pytest.mark.parametrize("training, grad", [(False, False), (True, False),
+	(True, True)])
+@pytest.mark.parametrize("difference", [-300, -1, 1, 50])
+def test_control_tracks_of_another_length_raise(difference, training, grad):
+	model = _model(n_control_tracks=2).train(training)
+	X = _sequences(2, 1500).cuda()
+	X_ctl = torch.rand(2, 2, 1500 + difference, device="cuda")
+	with torch.set_grad_enabled(grad):
+		with pytest.raises(RuntimeError, match="Sizes of tensors must match"):
+			model(X, X_ctl)
+
+
 def test_gradients_in_evaluation_mode_use_the_module_path():
 	model = _model()
 	X = _sequences(2, 400).cuda()
