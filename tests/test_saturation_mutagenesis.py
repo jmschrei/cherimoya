@@ -36,6 +36,14 @@ def X():
 	return tiny.sequences("A")[:2]
 
 
+@pytest.fixture(autouse=True)
+def whichever_is_faster(monkeypatch):
+	"""The fast path is used where it applies, whatever the paths' speed."""
+
+	monkeypatch.setattr(module, "_FAST_MIN_SECONDS", 0)
+	monkeypatch.setattr(module, "_FAST_MAX_RELATIVE_TIME", float("inf"))
+
+
 @pytest.fixture
 def engines(monkeypatch):
 	"""The engines that `saturation_mutagenesis` builds, in order."""
@@ -158,8 +166,8 @@ def _off(change):
 
 
 @pytest.mark.parametrize("change, match", [
-	(lambda y0, y: y + 1, "unedited sequence differed from the model's"),
-	(lambda y0, y: y0 + 0*y, "effects of its edits differed"),
+	(lambda y0, y: y + 1, "differed from the default path's"),
+	(lambda y0, y: y0 + 0*y, "differed from the default path's"),
 	(lambda y0, y: y0 + (y - y0) / 2, "effects of its edits differed")])
 def test_wrong_predictions_take_the_default_path(model, X, monkeypatch, change,
 	match):
@@ -168,6 +176,41 @@ def test_wrong_predictions_take_the_default_path(model, X, monkeypatch, change,
 		ours = saturation_mutagenesis(model, X, start=100, end=130,
 			device="cpu")
 	assert torch.equal(ours, _stock(model, X))
+
+
+def test_a_wrong_prediction_for_the_unedited_sequence(model, X, monkeypatch):
+	"""An error too small for the comparison with the default path."""
+
+	monkeypatch.setattr(module, "Engine", _off(lambda y0, y: y + 0.01))
+	with pytest.warns(RuntimeWarning, match="unedited sequence differed"):
+		ours = saturation_mutagenesis(model, X, start=100, end=130,
+			device="cpu")
+	assert torch.equal(ours, _stock(model, X))
+
+
+def test_a_short_job_does_not_try_the_fast_path(model, X, engines,
+	monkeypatch):
+	monkeypatch.setattr(module, "_FAST_MIN_SECONDS", float("inf"))
+	assert torch.equal(_ours(model, X), _stock(model, X))
+	assert engines == []
+
+
+@pytest.mark.parametrize("slow", ["default", "fast"])
+def test_the_slower_path_is_not_used(model, X, monkeypatch, slow):
+	monkeypatch.setattr(module, "_FAST_MAX_RELATIVE_TIME", 1.0)
+	original, calls = module._timed, []
+
+	def timed(function, device):
+		"""The default path is timed first, `_TRIAL_RUNS` times."""
+
+		calls.append(function)
+		default = len(calls) <= module._TRIAL_RUNS
+		return original(function, device)[0], 100.0 if default == (
+			slow == "default") else 0.001
+
+	monkeypatch.setattr(module, "_timed", timed)
+	ours, theirs = _ours(model, X), _stock(model, X)
+	assert torch.equal(ours, theirs) == (slow == "fast")
 
 
 def _model_with_effects_of(size, X):

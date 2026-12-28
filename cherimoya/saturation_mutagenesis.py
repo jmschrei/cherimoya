@@ -18,12 +18,14 @@ the profile's negative entropy::
 from __future__ import annotations
 
 import contextlib
+import time
 import warnings
 
 import torch
 import tangermeme.saturation_mutagenesis
 
 from tangermeme._compat import _preserve_model_state
+from tangermeme.predict import predict
 from tangermeme.saturation_mutagenesis import SaturationMutagenesisRawResult
 from tangermeme.saturation_mutagenesis import _attribution_score
 from tangermeme.saturation_mutagenesis import _check_span
@@ -45,9 +47,29 @@ _WRAPPERS = {
 	"negative_entropy": NegativeEntropyWrapper,
 }
 
-_DTYPES = (None, "float32", "float16", "bfloat16", torch.float32,
-	torch.float16, torch.bfloat16)
-"""The values of `dtype` for which the fast path is used."""
+_FAST_MIN_SECONDS = 0.1
+"""The fast path is not tried for a job that would take the default path less
+than this many seconds, which is about what trying it takes."""
+
+_FAST_MAX_RELATIVE_TIME = 1.0
+"""The fast path is used only when it takes at most this fraction of the time
+the default path takes on the same sequence."""
+
+_TRIAL_BATCHES = 2
+_TRIAL_RUNS = 2
+_TRIAL_FAST_RUNS = 3
+"""How the paths are timed on the first sequence: the default path on this many
+batches of edits, this many times, and the fast path on every edit, at most
+this many times on a GPU, where the first run can compile kernels."""
+
+_TOLERANCES = {
+	None: 3e-2, "float32": 3e-2, "float16": 1e-2, "bfloat16": 5e-2,
+	torch.float32: 3e-2, torch.float16: 1e-2, torch.bfloat16: 5e-2,
+}
+"""The largest difference accepted between the two paths' predictions, relative
+to the largest prediction or to 1, by `dtype`. It allows for the rounding of
+the default path, where the blocks multiply float32 activations in bfloat16 on
+a GPU. The fast path is used for these dtypes only."""
 
 _CHECK_SPREAD = 31
 _CHECK_LARGEST = 16
@@ -83,6 +105,28 @@ def _is_one_hot(X):
 		and len(X) > 0
 		and bool(((X == 0) | (X == 1)).all())
 		and bool((X.sum(dim=1) == 1).all()))
+
+
+def _edited(X, characters, positions):
+	"""Copies of a (1, 4, length) sequence with one edit each, on the CPU."""
+
+	X = X.cpu().repeat(len(characters), 1, 1)
+	rows = torch.arange(len(characters))
+	X[rows, :, positions] = 0
+	X[rows, characters, positions] = 1
+	return X
+
+
+def _timed(function, device):
+	"""The result of a function and the seconds that it took."""
+
+	if device.type == "cuda":
+		torch.cuda.synchronize(device)
+	began = time.perf_counter()
+	y = function()
+	if device.type == "cuda":
+		torch.cuda.synchronize(device)
+	return y, time.perf_counter() - began
 
 
 def _forward(model, X, device):
@@ -146,11 +190,8 @@ def _check(predictions, X, y0, y_hat, start):
 	edits = torch.cat([spread, largest])
 	characters, positions = edits // width, edits % width
 
-	X = X.cpu().repeat(len(edits) + 1, 1, 1)
-	rows = torch.arange(len(edits))
-	X[rows, :, start + positions] = 0
-	X[rows, characters, start + positions] = 1
-	theirs = predictions(X).cpu().double()
+	theirs = predictions(torch.cat([_edited(X, characters, start + positions),
+		X.cpu()])).cpu().double()
 	theirs, theirs0 = theirs[:-1], theirs[-1]
 
 	y0 = y0.double()
@@ -174,19 +215,41 @@ def _check(predictions, X, y0, y_hat, start):
 				"allowed".format(float(error[worst]), float(bound[worst])))
 
 
-def _fast(model, X, output, group, start, end, device, verbose):
-	"""`saturation_mutagenesis` on the fast path. Raises when the check fails.
+def _fast(model, wrapper, X, output, group, start, end, batch_size, dtype,
+	device, verbose):
+	"""`saturation_mutagenesis` on the fast path, when it is the faster one.
+
+	Both paths are run on the first sequence, the default path on a few batches
+	of its edits. Raises when the two disagree or the check fails.
 
 
 	Returns
 	-------
-	y0: torch.Tensor, shape=(n, n_targets)
-		The predictions for the sequences.
-
-	y_hat: torch.Tensor, shape=(n, 4, end - start, n_targets)
-		The predictions for their edits, with `y0` where an edit is to the
-		character that is there already.
+	result: tuple or None
+		None when the default path is faster, and otherwise two tensors. The
+		first, of shape (n, n_targets), has the predictions for the sequences.
+		The second, of shape (n, 4, end - start, n_targets), has those for their
+		edits, with the first where an edit is to the character that is there
+		already.
 	"""
+
+	characters, positions = torch.where(X[0, :, start:end].cpu() == 0)
+	n_edits = len(characters)
+	some = torch.linspace(0, n_edits - 1, min(n_edits,
+		_TRIAL_BATCHES * batch_size)).long()
+	characters, positions = characters[some], positions[some]
+
+	def default(n):
+		return predict(wrapper, _edited(X[:1], characters[:n],
+			start + positions[:n]), batch_size=batch_size, dtype=dtype,
+			device=device)
+
+	default(batch_size)
+	runs = [_timed(lambda: default(None), device) for _ in range(_TRIAL_RUNS)]
+	theirs = runs[0][0].double()
+	seconds = min(run[1] for run in runs) * n_edits / len(some)
+	if seconds * len(X) < _FAST_MIN_SECONDS:
+		return None
 
 	profile = output != "logcounts"
 	channels = groups = slice(None)
@@ -202,24 +265,37 @@ def _fast(model, X, output, group, start, end, device, verbose):
 		profiles, logcounts = _forward(model, X, device)
 		return objective((profiles[:, channels], logcounts[:, groups]))
 
-	y0, y_hat = [], []
-	for i in tqdm(range(len(X)), disable=not verbose):
-		for characters, positions, *y in engine.run(X[i], start, end):
+	def run(x):
+		for characters, positions, *y in engine.run(x, start, end):
 			y = objective(y)
 			if characters is None:
-				y0_i = y
-				y_hat_i = y.repeat(4, end - start, 1)
+				y0 = y
+				y_hat = y.repeat(4, end - start, 1)
 			else:
-				y_hat_i[characters, positions - start] = y
+				y_hat[characters, positions - start] = y
 
-		if not bool(torch.isfinite(y_hat_i).all()):
+		if not bool(torch.isfinite(y_hat).all()):
 			raise FloatingPointError("a prediction is not finite")
+		return y0.cpu(), y_hat.cpu()
 
-		y0.append(y0_i.cpu())
-		y_hat.append(y_hat_i.cpu())
-		if i == 0:
-			_check(predictions, X[:1], y0[0][0], y_hat[0], start)
+	for _ in range(_TRIAL_FAST_RUNS if device.type == "cuda" else 1):
+		first, fast_seconds = _timed(lambda: run(X[0]), device)
+		if fast_seconds <= seconds * _FAST_MAX_RELATIVE_TIME:
+			break
+	else:
+		return None
 
+	y0, y_hat = first
+	error = float((y_hat[characters, positions] - theirs).abs().max())
+	bound = _TOLERANCES[dtype] * max(1.0, float(theirs.abs().max()))
+	if not error <= bound:
+		raise ValueError("its predictions differed from the default path's by "
+			"up to {:.3g}, more than the {:.3g} allowed".format(error, bound))
+
+	_check(predictions, X[:1], y0[0], y_hat, start)
+	rest = [run(x) for x in tqdm(X[1:], disable=not verbose, initial=1,
+		total=len(X))]
+	y0, y_hat = zip(first, *rest)
 	return torch.cat(y0), torch.stack(y_hat)
 
 
@@ -253,17 +329,23 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 	to the effect. It computes in the same precision whatever `dtype` is: with
 	float16 differences on a GPU, and in float32 on the CPU.
 
-	The fast path is used when `fast` is True, `model` is a `Cherimoya` with
+	The fast path can be used when `fast` is True, `model` is a `Cherimoya` with
 	float32 parameters, no hooks and no replaced modules, and `X` has no unknown
-	characters. The first sequence and 47 of its edits, 31 spread over the
-	edited span and the 16 with the largest effects, are also predicted with
-	the model. When the effects of either set differ by more than five percent
-	of their size and what rounding explains, or when the fast path raises, a
-	`RuntimeWarning` gives the reason and the default path is used.
+	characters. Both paths are then timed on the first sequence, the default
+	path on a few batches of its edits, and the faster one is used. The default
+	path tends to be faster when few positions are edited, and is used without
+	timing the fast path when the whole job would take it less than a tenth of
+	a second. As the choice depends on the timing, two calls near the point
+	where the paths are equally fast can take different ones; `fast=False`
+	always takes the default path.
 
-	The fast path has a cost for each sequence that does not depend on how many
-	positions are edited, so on a GPU the default path is faster for a span of
-	fewer than about 100 positions, or a few hundred at a large `batch_size`.
+	The fast path must also agree with the model on the first sequence. Its
+	predictions are compared with the default path's on those batches, allowing
+	for the rounding of `dtype`. Then 47 edits, 31 spread over the edited span
+	and the 16 with the largest effects, are predicted with the model in float32
+	throughout, and their effects must agree to within five percent of their
+	size and what rounding explains. When the fast path disagrees or raises, a
+	`RuntimeWarning` gives the reason and the default path is used.
 
 
 	Parameters
@@ -293,8 +375,9 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 		the end, so that -1 includes the last position. Default is -1.
 
 	batch_size: int, optional
-		The number of edited sequences per batch on the default path. The
-		fast path sizes its own batches. Default is 32.
+		The number of edited sequences per batch on the default path, whose
+		speed depends on it. The fast path sizes its own batches. Default is
+		32.
 
 	hypothetical: bool, optional
 		Whether to return the scores of every character at every position,
@@ -306,7 +389,8 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 
 	dtype: str or torch.dtype or None, optional
 		The dtype to run the model in, with autocasting, or None for the
-		model's. The fast path does not use it. Default is None.
+		model's. The fast path computes in the same precision whatever it is.
+		Default is None.
 
 	device: str or torch.device or None, optional
 		The device to compute on. None means "cuda" when CUDA is available and
@@ -316,8 +400,8 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 		Whether to show a progress bar. Default is False.
 
 	fast: bool, optional
-		Whether to use the fast path where it applies. False always uses
-		tangermeme's `saturation_mutagenesis`. Default is True.
+		Whether to use the fast path where it applies and is faster. False
+		always uses tangermeme's `saturation_mutagenesis`. Default is True.
 
 
 	Returns
@@ -350,21 +434,21 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 		else contextlib.nullcontext())
 
 	with current:
-		if (fast and supports(model) is None and dtype in _DTYPES
+		if (fast and supports(model) is None and dtype in _TOLERANCES
 				and all(p.dtype == torch.float32 for p in model.parameters())
 				and _is_one_hot(X)):
 			stop = _check_span(start, end, X.shape[-1])
 			try:
 				with torch.autocast(device.type, enabled=False):
-					y0, y_hat = _fast(model, X, output, group, start, stop,
-						device, verbose)
+					y = _fast(model, wrapper, X, output, group, start, stop,
+						batch_size, dtype, device, verbose)
 
-				if raw_outputs:
-					return SaturationMutagenesisRawResult(y0=y0, y_hat=y_hat)
-
-				attributions = _attribution_score(y0, y_hat, None)
-				return (attributions if hypothetical
-					else attributions * X[:, :, start:stop].cpu())
+				if y is not None and raw_outputs:
+					return SaturationMutagenesisRawResult(*y)
+				if y is not None:
+					attributions = _attribution_score(*y, None)
+					return (attributions if hypothetical
+						else attributions * X[:, :, start:stop].cpu())
 			except Exception as exc:
 				warnings.warn("saturation_mutagenesis is using the default path "
 					"because the fast path raised {}: {}. Pass fast=False to "

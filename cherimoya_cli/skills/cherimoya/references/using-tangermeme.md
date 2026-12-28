@@ -86,8 +86,9 @@ X_pisa = pisa(model, X, channel=0, random_state=0)
 For saturation mutagenesis (ISM), call
 `cherimoya.saturation_mutagenesis.saturation_mutagenesis`, which also takes the
 model itself. Its fast path runs the model once per sequence and approximates
-part of what each edit changes; `fast=False` runs tangermeme's function, as
-`cherimoya attribute` does:
+part of what each edit changes. It is used when it is faster than the default
+path on the first sequence and agrees with it. `fast=False` always runs
+tangermeme's function, as `cherimoya attribute` does:
 
 ```python
 from cherimoya.saturation_mutagenesis import saturation_mutagenesis

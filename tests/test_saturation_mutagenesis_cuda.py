@@ -12,6 +12,7 @@ import torch
 
 from cherimoya import Cherimoya
 from cherimoya import _saturation_mutagenesis_engine as engine
+from cherimoya import saturation_mutagenesis as module
 from cherimoya.saturation_mutagenesis import saturation_mutagenesis
 
 from . import deep_lift_shap_engine_helpers as tiny
@@ -20,6 +21,14 @@ from . import deep_lift_shap_engine_helpers as tiny
 pytestmark = [pytest.mark.cuda, pytest.mark.triton]
 
 ERROR_MAX = 3e-3
+
+
+@pytest.fixture(autouse=True)
+def whichever_is_faster(monkeypatch):
+	"""The fast path is used where it applies, whatever the paths' speed."""
+
+	monkeypatch.setattr(module, "_FAST_MIN_SECONDS", 0)
+	monkeypatch.setattr(module, "_FAST_MAX_RELATIVE_TIME", float("inf"))
 
 
 def _model(n_filters, n_layers=3, expansion=2, signal_groups=None,
