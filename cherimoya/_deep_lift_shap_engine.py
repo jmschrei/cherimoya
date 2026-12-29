@@ -44,6 +44,7 @@ tangermeme's `deep_lift_shap` on every call that uses it.
 
 import collections
 import contextlib
+import functools
 import gc
 import inspect
 import logging
@@ -88,8 +89,9 @@ FREE_MEMORY_FRACTION = 0.6
 of the device memory the process can use."""
 
 RECOMPILE_LIMIT = 8
-"""Compiles allowed per compiled pass of one engine: one per step size, and
-the step size halves at most 5 times from 32."""
+"""Compiles allowed per compiled pass of one engine, where torch.compile
+takes `isolate_recompiles`: one per step size, and the step size halves at
+most 5 times from 32."""
 
 RELATIVE_DELTA_MAX = 0.01
 """`Engine.run` warns when the mean convergence delta exceeds this fraction
@@ -388,6 +390,47 @@ def _joint_rows(X, references, S, pin_memory):
 	return rows
 
 
+def compile_pass(fn):
+	"""fn under torch.compile, as an engine runs its passes on CUDA.
+
+	Dynamo stops compiling a function after `recompile_limit` compiles, 8 by
+	default, and raises under fullgraph. Where torch.compile takes
+	`isolate_recompiles` (torch 2.13 and later), the compiled fn has its own
+	count. Before that, every compile of fn in the process counts towards
+	one limit, so the limit is raised to Dynamo's
+	`accumulated_recompile_limit` while fn runs, and engines of the same
+	shapes share their compiled code.
+
+
+	Parameters
+	----------
+	fn: callable
+		The pass, a module-level function of tensors.
+
+
+	Returns
+	-------
+	compiled: callable
+		The compiled fn.
+	"""
+
+	kwargs = {"fullgraph": True, "dynamic": False, "mode": "default"}
+	parameters = inspect.signature(torch.compile).parameters
+	if {"recompile_limit", "isolate_recompiles"} <= set(parameters):
+		return torch.compile(fn, recompile_limit=RECOMPILE_LIMIT,
+			isolate_recompiles=True, **kwargs)
+
+	compiled = torch.compile(fn, **kwargs)
+
+	@functools.wraps(fn)
+	def run(*args, **kwargs):
+		config = torch._dynamo.config
+		with config.patch(recompile_limit=config.accumulated_recompile_limit):
+			return compiled(*args, **kwargs)
+
+	return run
+
+
 class Engine:
 	"""DeepLIFT/DeepSHAP attributions of a Cherimoya model's count head or
 	profile: what ``deep_lift_shap(Wrapper(ControlWrapper(model), group), X,
@@ -412,9 +455,9 @@ class Engine:
 	  an extern cuBLAS call. iconv, its input gradient and the count head run
 	  eagerly, with the default path's operations. Where torch.compile takes
 	  `isolate_recompiles` (torch 2.13 and later), each engine keeps its
-	  compiled code apart from other engines'. Compiling leaves the traced
-	  step's tensors in reference cycles, so a gc.collect() follows every
-	  step that compiled.
+	  compiled code apart from other engines'; before that, engines share
+	  it (`compile_pass`). Compiling leaves the traced step's tensors in
+	  reference cycles, so a gc.collect() follows every step that compiled.
 	* Steps are pipelined. A step's inputs are copied from pinned memory,
 	  the step is queued, and its results are copied back into pinned
 	  memory, all without waiting; the host then waits for the previous step,
@@ -500,13 +543,7 @@ class Engine:
 
 		passes = (forward_save, backward_pass, epilogue)
 		if self.device.type == "cuda":
-			kwargs = {"fullgraph": True, "dynamic": False, "mode": "default"}
-			parameters = inspect.signature(torch.compile).parameters
-			if {"recompile_limit", "isolate_recompiles"} <= set(parameters):
-				kwargs.update(recompile_limit=RECOMPILE_LIMIT,
-					isolate_recompiles=True)
-
-			passes = tuple(torch.compile(fn, **kwargs) for fn in passes)
+			passes = tuple(compile_pass(fn) for fn in passes)
 
 		self.forward, self.backward, self.epilogue = passes
 
