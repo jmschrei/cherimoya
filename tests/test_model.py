@@ -911,3 +911,111 @@ def test_load_and_eval_inside_inference_mode(tmp_path):
 	with torch.no_grad():
 		expected = model.eval()(X)
 	assert torch.allclose(y_counts, expected[1], atol=1e-6)
+
+
+@pytest.mark.parametrize("trimming", [0, 37, 38, 60])
+@pytest.mark.parametrize("n_control_tracks", [0, 2])
+@pytest.mark.parametrize("signal_groups", [[1, 2], [1] * 16])
+@pytest.mark.parametrize("training", [True, False])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda",
+	marks=pytest.mark.cuda)])
+def test_profile_convolution_only_covers_what_the_output_reads(trimming,
+	n_control_tracks, signal_groups, device, training):
+	"""In training on a GPU the profile convolution runs over the output window
+	and the 37 positions on each side of it, or up to the ends of the
+	sequence, and otherwise over every position. The profile and its gradients
+	are those of convolving every position."""
+
+	model = Cherimoya(n_filters=8, n_layers=2, signal_groups=signal_groups,
+		n_control_tracks=n_control_tracks, trimming=trimming, compile=False,
+		random_state=0).double().to(device)
+	model.train(training)
+
+	g = torch.Generator().manual_seed(0)
+	L = 160
+	X = torch.randn(3, 4, L, generator=g, dtype=torch.float64).to(device)
+	X_ctl = (torch.rand(3, n_control_tracks, L, generator=g,
+		dtype=torch.float64).to(device) if n_control_tracks else None)
+
+	lengths, results = [], []
+	hook = model.fconv.register_forward_pre_hook(
+		lambda module, args: lengths.append(args[0].shape[-1]))
+	start, end = trimming, L - trimming
+
+	for whole in (False, True):
+		x = X.clone().requires_grad_()
+		if whole:
+			h = model.igelu(model.iconv(x)).transpose(1, 2)
+			for block in model.blocks:
+				h = block(h)
+			h = h.transpose(1, 2)
+			if X_ctl is not None:
+				h = torch.cat([h, X_ctl], dim=1)
+			y = model.fconv(h)[:, :, start:end]
+		else:
+			# The count head averages in float32, so it stays in float32.
+			model.linear.float()
+			y = model(x, X_ctl)[0]
+		model.zero_grad()
+		(y ** 2).sum().backward()
+		results.append((y.detach(), x.grad, model.fconv.weight.grad.clone(),
+			model.iconv.weight.grad.clone()))
+	hook.remove()
+
+	read = min(end + 37, L) - max(start - 37, 0)
+	cropped = training and device == "cuda"
+	assert lengths == [read if cropped else L, L]
+	for value, expected in zip(*results):
+		assert value.shape == expected.shape
+		assert torch.allclose(value, expected, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("head", [
+	lambda: torch.nn.Conv1d(8, 16, 75, padding=74, dilation=2),
+	lambda: torch.nn.Conv1d(8, 16, 75, padding=60),
+	lambda: torch.nn.Conv1d(8, 16, 75),
+	lambda: torch.nn.Sequential(torch.nn.Conv1d(8, 8, 21, padding=10),
+		torch.nn.Conv1d(8, 16, 75, padding=37)),
+], ids=["dilated", "wide padding", "no padding", "two layers"])
+def test_a_replaced_profile_head_trains_on_the_whole_sequence_cuda(head):
+	"""The profile and gradients are those of evaluation mode, which always
+	convolves every position."""
+
+	torch.manual_seed(0)
+	model = Cherimoya(n_filters=8, n_layers=2, signal_groups=[1] * 16,
+		trimming=60, compile=False, random_state=0)
+	model.fconv = head()
+	model.double().cuda()
+	model.linear.float()
+	X = torch.randn(3, 4, 300, dtype=torch.float64).cuda()
+
+	results = []
+	for training in (True, False):
+		model.train(training).zero_grad()
+		y = model(X)[0]
+		(y ** 2).sum().backward()
+		results.append([y.detach()] + [w.grad.clone() for w in
+			[model.iconv.weight, *model.fconv.parameters()]])
+
+	for value, expected in zip(*results):
+		assert value.shape == expected.shape
+		assert torch.allclose(value, expected, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_a_pass_without_gradients_convolves_every_position_cuda():
+	"""A loaded model is in training mode until ``eval()`` is called, and its
+	predictions are the same either way."""
+
+	model = Cherimoya(n_filters=8, n_layers=2, signal_groups=[1] * 16,
+		trimming=60, compile=False, random_state=0).cuda()
+	lengths = []
+	model.fconv.register_forward_pre_hook(
+		lambda module, args: lengths.append(args[0].shape[-1]))
+
+	with torch.no_grad():
+		model.train()(torch.randn(3, 4, 300).cuda())
+	assert lengths == [300]
