@@ -73,7 +73,10 @@ def test_predictions_on_both_sides_of_the_limit(n, dtype):
 		y = model(X)
 		expected = model(X[-64:])
 
-	assert bool((before == 1).all())
+	# Not inside the assert: to explain a failed `before == 1`, pytest iterates
+	# over `before`, which makes a Python object of each of its values.
+	unchanged = bool((before == 1).all())
+	assert unchanged
 	for y_, expected_ in zip(y, expected):
 		assert _error(y_[-64:], expected_) < 1e-5
 
