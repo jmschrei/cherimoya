@@ -1351,8 +1351,6 @@ def test_validation_scores_on_the_gpu(monkeypatch, signal_groups, precision,
 
 	(pearson, logcounts, observed, terms), = module._valid_outputs
 	profile_terms, count_terms = terms
-	if isinstance(profile_terms, list):
-		profile_terms = torch.stack(profile_terms, dim=1)
 	assert all(x.device.type == "cpu" for x in (pearson, logcounts, observed,
 		profile_terms, count_terms))
 

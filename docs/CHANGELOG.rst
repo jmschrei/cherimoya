@@ -136,6 +136,12 @@ Training
   measures are taken in float32, as the training loss is, so
   ``Validation MNLL`` and ``Validation Profile Pearson`` are not
   comparable with earlier logs.
+* When any signal group has more than one channel, the loss scores all
+  groups of one size together, rather than one group at a time, and no
+  longer makes the CPU wait for the GPU at each step. On an H200, the loss
+  and its backward for a batch of 64 take 0.32 ms rather than 1.29 with 8
+  stranded pairs and 0.48 ms rather than 20.1 with 128. The values differ
+  by floating-point rounding.
 * ``signal_dtype`` and ``control_dtype``, in
   :func:`~cherimoya.io.PeakGenerator`, ``fit_parameters`` and the
   ``cherimoya evaluate`` JSON, set the dtype the signals and controls are
