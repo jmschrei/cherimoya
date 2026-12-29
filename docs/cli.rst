@@ -157,7 +157,9 @@ JSON schema (top-level keys, with defaults from
      - ``"max-autotune"``
      - The ``mode`` passed to ``torch.compile``. Useful alternatives are
        ``"max-autotune-no-cudagraphs"`` (same kernel autotuning, no
-       CUDA-graph capture) and ``"reduce-overhead"``. Ignored when
+       CUDA-graph capture), ``"reduce-overhead"``, and ``"default"``,
+       with which training runs can be repeated on a GPU; see
+       :ref:`what a seed fixes <reproducibility>`. Ignored when
        ``compile`` is ``false``.
    * - ``batch_size``
      - 512

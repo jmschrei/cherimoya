@@ -10,6 +10,8 @@ Documentation
 * The DNase-seq recipe and the bundled skill now recommend
   ``-ps 0 -ns 1``, replacing ``+1 / 0``, which had the strands swapped.
   The CLI tutorial's ATAC command no longer passes ``-f`` with ``-pe``.
+* :ref:`What a seed fixes <reproducibility>` now describes how to repeat a
+  training run on a GPU, with ``"compile_mode": "default"``.
 
 Attribution
 ~~~~~~~~~~~
