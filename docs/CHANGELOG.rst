@@ -152,6 +152,10 @@ Training
   channel. The ``figwig`` requirement is now 0.4.0. ``cherimoya
   pipeline`` checks that each named track is in its file before it starts.
 
+* A model that was made inside ``torch.inference_mode()`` and then moved to
+  another device, or converted to another dtype, outside of it works like
+  any other. Switching it to evaluation mode raised ``RuntimeError:
+  Inference tensors do not track version counter``.
 * Predictions and training steps on a GPU work for batches with more than
   2\ :sup:`31` values per tensor, the number of sequences times the
   length times the number of filters: more than 7,936 sequences of 2,114

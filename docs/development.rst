@@ -162,7 +162,8 @@ the ``cherimoya`` CLI:
    * - ``tests/test_cheri.py``
      - Cheri Block forward parity (CPU vs training Triton vs
        inference megakernel), backward parity against CPU
-       autograd, weight-cache invalidation, dtype matrix.
+       autograd, weight-cache invalidation, models made in
+       inference mode, dtype matrix.
    * - ``tests/test_cheri_autotune.py``
      - The first backward at a shape no earlier test has used, which
        is the only way the autotune path can be exercised.

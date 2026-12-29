@@ -949,6 +949,27 @@ def _rename_conv_key(module, destination, prefix, _local_metadata):
 	destination.update(items)
 
 
+def _renew_converted_weights(module):
+	"""Replace the parameters that a conversion left without a version counter.
+
+	A parameter made under ``torch.inference_mode()`` has no version counter.
+	Moving or converting it outside of that mode gives it new memory, after
+	which it reports that it is not an inference tensor but still has no
+	counter, and views of it raise. A new parameter over the same memory has
+	one.
+	"""
+
+	for child in module.modules():
+		for name, w in child._parameters.items():
+			if w is None or w.is_inference():
+				continue
+			try:
+				w._version
+			except RuntimeError:
+				child._parameters[name] = torch.nn.Parameter(w.data,
+					requires_grad=w.requires_grad)
+
+
 class CheriBlock(torch.nn.Module):
 	"""A single Cheri Block.
 
@@ -1116,6 +1137,13 @@ class CheriBlock(torch.nn.Module):
 			state_dict[new_key] = state_dict.pop(old_key)
 
 		super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
+	def _apply(self, fn, recurse=True):
+		"""What ``.to()``, ``.cuda()`` and the like call to convert a module."""
+
+		super()._apply(fn, recurse)
+		_renew_converted_weights(self)
+		return self
 
 	def train(self, mode=True):
 		"""Set training mode and (un)populate the eval-time bf16 cache.
