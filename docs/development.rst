@@ -224,8 +224,8 @@ the ``cherimoya`` CLI:
        compiled passes against eager ones, both against float64, for
        every output; a run
        at the default model's size, for what compiles, the host
-       synchronizations and the memory; recovery from running out of
-       memory.
+       synchronizations and the memory; more sequence lengths than
+       Dynamo's recompile limit; recovery from running out of memory.
    * - ``tests/test_pisa_engine.py``
      - The fast PISA engine against tangermeme's ``pisa`` on small
        models, with five kinds of references, one of them drawn by each
@@ -246,8 +246,8 @@ the ``cherimoya`` CLI:
        at the filter counts the tiny models miss; the fallback to PyTorch
        where a kernel does not fit the GPU; when the kernels run in TF32;
        a run at the default model's size, for what compiles, the host
-       synchronizations and the memory; recovery from running out of
-       memory.
+       synchronizations and the memory; more sequence lengths than
+       Dynamo's recompile limit; recovery from running out of memory.
    * - ``tests/test_utils.py``
      - JSON merge and default-handling helpers.
    * - ``tests/commands/test_fit.py``

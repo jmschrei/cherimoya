@@ -116,6 +116,7 @@ def test_the_cuda_passes_are_as_accurate_as_the_cpu(config, output,
 		R).attr
 	cpu = _engine(config, device="cpu", output=output).run(X, R).attr
 	eager = _engine(config, eager=True, output=output).run(X, R).attr
+	torch._dynamo.reset()
 	counters.clear()
 	compiled = _engine(config, output=output).run(X, R).attr
 	assert counters["stats"]["unique_graphs"] >= 2
@@ -193,6 +194,26 @@ def test_a_run_at_the_default_size(dynamo_enabled):
 
 	assert float(tiny.rows_rel_l2(second.attr, first.attr).max()) <= RERUN_MAX
 	assert bool(torch.isfinite(first.attr).all())
+
+
+def test_more_shapes_than_the_recompile_limit(dynamo_enabled):
+	"""Engines on more sequence lengths than Dynamo's `recompile_limit` all
+	run compiled in one process, where torch.compile keeps one count per
+	engine and where the engines share one."""
+
+	from torch._dynamo.utils import counters
+
+	model = tiny.redraw_weights(Cherimoya(n_filters=16, n_layers=1,
+		compile=False, random_state=0, verbose=False), 0)
+	torch._dynamo.reset()
+	for i in range(torch._dynamo.config.recompile_limit + 2):
+		X = tiny.random_onehot(1, model.trimming * 2 + 8 + 2 * i, seed=i)
+		engine = fdls.Engine(model, device="cuda", n_shuffles=2,
+			warning_threshold=None)
+		counters.clear()
+		attr = engine.run(X).attr
+		assert counters["stats"]["unique_graphs"] >= 1
+		assert bool(torch.isfinite(attr).all())
 
 
 @pytest.mark.parametrize("at_call, calls", [(1, [4] + [2] * 7),

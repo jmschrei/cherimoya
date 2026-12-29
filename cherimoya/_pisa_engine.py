@@ -50,7 +50,6 @@ every call that uses it.
 
 import contextlib
 import gc
-import inspect
 import logging
 import math
 import time
@@ -72,7 +71,7 @@ from ._deep_lift_shap_engine import BlockWeights
 from ._deep_lift_shap_engine import FREE_MEMORY_FRACTION
 from ._deep_lift_shap_engine import ICONV_PADDING
 from ._deep_lift_shap_engine import MEM_BUDGET
-from ._deep_lift_shap_engine import RECOMPILE_LIMIT
+from ._deep_lift_shap_engine import compile_pass
 from ._deep_lift_shap_engine import dw3
 from ._deep_lift_shap_engine import forward_save
 from .cheri import CONV_NORM_EPS
@@ -1450,13 +1449,7 @@ class Engine:
 		passes = (forward_save, rule_terms, backward_pass, epilogue,
 			basis_fields)
 		if self.device.type == "cuda":
-			kwargs = {"fullgraph": True, "dynamic": False, "mode": "default"}
-			parameters = inspect.signature(torch.compile).parameters
-			if {"recompile_limit", "isolate_recompiles"} <= set(parameters):
-				kwargs.update(recompile_limit=RECOMPILE_LIMIT,
-					isolate_recompiles=True)
-
-			passes = tuple(torch.compile(fn, **kwargs) for fn in passes)
+			passes = tuple(compile_pass(fn) for fn in passes)
 
 		(self.forward, self.rule_terms, self.backward, self.epilogue,
 			self.basis) = passes

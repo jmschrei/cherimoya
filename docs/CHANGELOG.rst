@@ -43,6 +43,12 @@ Attribution
   :class:`cherimoya.NegativeEntropyWrapper`, on either path. Its
   log-softmax takes the DeepLIFT rule tangermeme 1.7.0 added for
   ``torch.nn.LogSoftmax``, so the ``tangermeme`` requirement is now 1.7.0. Thanks @adamyhe!
+* With PyTorch older than 2.13, the fast paths of
+  :func:`cherimoya.deep_lift_shap.deep_lift_shap` and
+  :func:`cherimoya.pisa.pisa` keep working on a GPU after 8 combinations
+  of model size and sequence length in one process. Every later one
+  reached PyTorch's recompile limit, so the call warned and used
+  tangermeme's slower path.
 
 Training
 ~~~~~~~~

@@ -142,6 +142,7 @@ def test_the_cuda_passes_are_as_accurate_as_the_cpu(config, ieee_kernels,
 	truth = _engine(config, torch.float64, eager=True).run(X, R).attr
 	cpu = _engine(config, device="cpu").run(X, R).attr
 	eager = _engine(config, eager=True).run(X, R).attr
+	torch._dynamo.reset()
 	counters.clear()
 	compiled = _engine(config).run(X, R).attr
 	assert counters["stats"]["unique_graphs"] >= 2
@@ -223,8 +224,7 @@ def test_a_run_at_the_default_size(dynamo_enabled):
 	tf32 = torch.backends.cuda.matmul.allow_tf32
 	for code in codes:
 		assert "triton_tem" not in code
-		assert code.count("tl.dot") == 2 * code.count(
-			"async_compile.triton('_block_backward_kernel'")
+		assert code.count("tl.dot") == 2 * launches(code)
 		assert precisions(code) == ({"tf32" if tf32 else "ieee"}
 			if launches(code) else set())
 		assert not re.search(r"convolution|conv1d|cudnn", code,
@@ -353,6 +353,26 @@ def test_the_kernels_run_in_tf32_only_where_the_gpu_has_it(monkeypatch):
 			assert (settings[0] is not None) is expected
 	finally:
 		torch.backends.cuda.matmul.allow_tf32 = previous
+
+
+def test_more_shapes_than_the_recompile_limit(dynamo_enabled):
+	"""Engines on more sequence lengths than Dynamo's `recompile_limit` all
+	run compiled in one process, where torch.compile keeps one count per
+	engine and where the engines share one."""
+
+	from torch._dynamo.utils import counters
+
+	model = tiny.redraw_weights(Cherimoya(n_filters=16, n_layers=1,
+		compile=False, random_state=0, verbose=False), 0)
+	torch._dynamo.reset()
+	for i in range(torch._dynamo.config.recompile_limit + 2):
+		X = tiny.random_onehot(1, model.trimming * 2 + 8 + 2 * i, seed=i)
+		engine = fpisa.Engine(model, device="cuda", n_shuffles=2,
+			warning_threshold=None)
+		counters.clear()
+		attr = engine.run(X).attr
+		assert counters["stats"]["unique_graphs"] >= 1
+		assert bool(torch.isfinite(attr).all())
 
 
 @pytest.mark.parametrize("at_call, calls", [(1, [8, 4, 4, 4]),
