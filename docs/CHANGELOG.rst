@@ -96,6 +96,14 @@ Training
   from about 2.1 to 0.7 GB. The values it reports are unchanged, bit for
   bit, and a batch whose logits fit in 64 MB, 256 tracks or fewer with
   batches of 64, is scored as before.
+* Validation computes its measures on the device the model is on, rather
+  than on the CPU. On an H200, a batch of 64 with 256 tracks takes 6.7 ms
+  rather than 236, and one with 1,024 tracks 20 ms rather than 531. The
+  validation count Pearson, which chooses the saved checkpoint, is
+  unchanged. With ``dtype="float32"`` the profile measures and the count
+  MSE differ by floating-point rounding. With ``"bfloat16"`` on a GPU the profile
+  measures are now taken in float32, as the training loss is, so
+  ``Validation MNLL`` is not comparable with earlier logs.
 * ``signal_dtype`` and ``control_dtype``, in
   :func:`~cherimoya.io.PeakGenerator`, ``fit_parameters`` and the
   ``cherimoya evaluate`` JSON, set the dtype the signals and controls are
