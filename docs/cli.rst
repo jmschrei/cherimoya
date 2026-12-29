@@ -369,9 +369,10 @@ Unspecified keys fall back to the fit-level defaults.
      - 4
      - Threads PyTorch uses for CPU operations in each device's process,
        set before the data is loaded. A GPU fit does little CPU work
-       there, loading the data and computing the validation measures, and
-       PyTorch's default of one thread per physical core runs it slower on
-       a machine with many cores while taking those cores from other jobs.
+       there, loading the data and computing the count measures at the end
+       of validation, and PyTorch's default of one thread per physical
+       core runs it slower on a machine with many cores while taking those
+       cores from other jobs.
        Raise it when training on the CPU, or set ``null`` to keep
        PyTorch's default. PyTorch gives each loader worker one thread
        whatever this is set to.

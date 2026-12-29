@@ -16,6 +16,8 @@ from torch.optim.lr_scheduler import (LinearLR, CosineAnnealingLR, ConstantLR,
 
 from tangermeme.predict import predict
 
+from bpnetlite.losses import MNLLLoss
+
 from cherimoya import Cherimoya, EMA
 from cherimoya.cherimoya import _group_depths
 from cherimoya.io import PeakNegativeSampler, channel_permutation_from_groups
@@ -1277,8 +1279,8 @@ def test_validation_of_scattered_rows_takes_any_signal_dtype(tmp_path):
 @pytest.mark.parametrize("signal_dtype", ['uint8', 'uint16', 'float16'])
 def test_signals_become_float32_on_the_gpu(tmp_path, monkeypatch,
 	signal_dtype):
-	"""Pinned batches reach the GPU in the dtype the signals are held in and
-	become the float32 values there."""
+	"""Pinned training batches, and the validation signal, reach the GPU in
+	the dtype the signals are held in and become the float32 values there."""
 
 	data, X_valid, y_valid, _ = _data([1, 2], 200)
 	data.peak_signals = data.peak_signals.astype(signal_dtype)
@@ -1300,9 +1302,71 @@ def test_signals_become_float32_on_the_gpu(tmp_path, monkeypatch,
 		signal_dtype)), max_epochs=1, accelerator='gpu', devices=1,
 		batch_size=BATCH_SIZE, num_workers=0)
 
-	assert len(seen) == 4
+	# Four training batches and two validation batches.
+	assert len(seen) == 6
 	for held, x, dtype, out in seen:
 		assert held == getattr(torch, signal_dtype)
 		assert dtype == torch.float32
 		assert torch.equal(x.double(), out.double())
 	assert all(p.isfinite().all() for p in model.parameters())
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("signal_groups", [[1], [2, 1]])
+@pytest.mark.parametrize("precision", ['32-true', 'bf16-mixed', '16-mixed'])
+@pytest.mark.parametrize("scale", [1, 0.37129])
+def test_validation_scores_on_the_gpu(monkeypatch, signal_groups, precision,
+	scale):
+	"""The profile measures are taken on the GPU, in float32 whatever the
+	training dtype, and only each row's results come back to the host. They
+	are those of scoring the same logits in float32 on the CPU."""
+
+	import cherimoya.training
+
+	_, X_valid, y_valid, _ = _data(signal_groups, 4)
+	y_valid = y_valid * scale
+	labels = torch.tensor([1., 0., 1., 1., 0., 1., 1.])
+	module = CherimoyaModule(_model(signal_groups).cuda().eval(), None,
+		X_valid, y_valid, labels_valid=labels)
+	module._trainer = type("Trainer", (), dict(precision=precision))()
+
+	seen = []
+	original = cherimoya.training.calculate_performance_measures
+
+	def recording(logits, y, *args, **kwargs):
+		seen.append((logits.device.type, y.device.type, logits.float().cpu()))
+		return original(logits, y, *args, **kwargs)
+
+	monkeypatch.setattr(cherimoya.training, "calculate_performance_measures",
+		recording)
+
+	half = torch.float16 if precision == '16-mixed' else torch.bfloat16
+	with torch.no_grad(), torch.autocast("cuda", half,
+			enabled=precision != '32-true'):
+		module.validation_step([X_valid.cuda(), torch.arange(7).cuda()], 0)
+
+	(logits_device, y_device, logits), = seen
+	assert logits_device == y_device == "cuda"
+
+	(pearson, logcounts, observed, terms), = module._valid_outputs
+	profile_terms, count_terms = terms
+	if isinstance(profile_terms, list):
+		profile_terms = torch.stack(profile_terms, dim=1)
+	assert all(x.device.type == "cpu" for x in (pearson, logcounts, observed,
+		profile_terms, count_terms))
+
+	expected = original(logits, y_valid, logcounts.float(),
+		measures=['profile_pearson'], signal_groups=signal_groups)
+	assert torch.allclose(pearson, expected['profile_pearson'], atol=1e-5)
+	# Sums of whole numbers are exact, and others depend on their order.
+	assert torch.allclose(observed, y_valid.sum(dim=-1), atol=0,
+		rtol=0 if scale == 1 else 1e-6)
+
+	peaks, offset = labels == 1, 0
+	for i, width in enumerate(signal_groups):
+		channels = slice(offset, offset + width)
+		log_probs = torch.log_softmax(logits[peaks, channels].flatten(1), -1)
+		assert torch.allclose(profile_terms[:, i], MNLLLoss(log_probs,
+			y_valid[peaks, channels].flatten(1)), rtol=1e-4, atol=1e-4)
+		offset += width

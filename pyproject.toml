@@ -37,6 +37,7 @@ dependencies = [
     "triton>=3.5.1; sys_platform == 'linux'",
     "lightning>=2.6.1",
     "scikit-learn>=1.7.2",
+    "pyfaidx>=0.8",
 ]
 
 [project.urls]
