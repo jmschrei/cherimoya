@@ -222,7 +222,9 @@ public API, but the behavior is observable:
 * It adds up the same terms as the module path in another order, so the
   two differ by floating-point rounding. :doc:`/architecture` gives the
   error of each against float64.
-* A second derivative through it raises an error.
+* A second derivative through it raises an error, as it does through the
+  module path on a GPU. Move the model and its input to the CPU for
+  Hessians and gradient penalties.
 
 :class:`~cherimoya.Cherimoya` runs its stem and its profile head as
 matrix products under the same conditions, when no module of the model

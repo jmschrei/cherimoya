@@ -150,11 +150,12 @@ Training
   Gradients differ from the previous ones by floating-point rounding.
   Blocks with hooks, replaced submodules, more than 256 filters or fewer
   than 16 run as before, as does evaluation mode, so existing models'
-  predictions and attributions do not change. A second derivative in
-  training mode now raises an error. On a GPU it was already inaccurate,
-  without a warning, because the backward of the fused convolution and
-  normalization is not itself differentiable; that is still so in
-  evaluation mode. The CPU path gives correct second derivatives.
+  predictions and attributions do not change.
+* A second derivative through a Cheri Block on a GPU now raises an error,
+  in training and in evaluation mode. It was inaccurate before, without a
+  warning, because the backward of the fused convolution and
+  normalization is not itself differentiable. The CPU path gives correct
+  second derivatives.
 * On a GPU, ``cherimoya fit`` orthogonalizes the projection matrices of
   one shape together in its Muon step, rather than one at a time. A step
   of the default model at a batch size of 64 on an H200 went from 10.5 to
