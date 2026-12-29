@@ -562,11 +562,13 @@ class Cherimoya(torch.nn.Module):
 			X_w_ctl = torch.cat([X, X_ctl], dim=1)
 
 		# When training on a GPU, only the positions the kept outputs read.
-		# The padding reaches just the outputs that are dropped, or the ends
-		# of the sequence. A shorter input can change the last bits, so the
-		# profiles and attributions of a trained model use the whole one.
+		# The padding of a same-padded head reaches just the outputs that are
+		# dropped, or the ends of the sequence; any other head gets the whole
+		# sequence. A shorter input can change the last bits, so evaluation
+		# mode and passes without gradients use the whole one too.
 		first, last = 0, X.shape[2]
-		if self.training and X.is_cuda:
+		if (self.training and torch.is_grad_enabled() and X.is_cuda
+			and _is_same_padded(self.fconv)):
 			reach = self.fconv.kernel_size[0] // 2
 			first, last = max(start - reach, 0), min(end + reach, last)
 		y_profile = self.fconv(X_w_ctl[:, :, first:last])[:, :,
