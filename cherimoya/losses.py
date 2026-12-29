@@ -20,11 +20,14 @@ from .io import _validate_signal_groups
 
 
 @functools.lru_cache(maxsize=32)
+@torch.inference_mode(False)
 def _group_indexes(signal_groups, device):
 	"""Where each signal group's channels are, as tensors on `device`.
 
 	They are cached because the loss is computed at every training step, and
-	building them on a GPU makes the CPU wait for it.
+	building them on a GPU makes the CPU wait for it. Autograd cannot save
+	tensors made in inference mode, so they are made outside of it even when
+	the first call is in it.
 
 
 	Parameters

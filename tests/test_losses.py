@@ -5,6 +5,7 @@ import torch
 
 from bpnetlite.losses import MNLLLoss
 
+from cherimoya.losses import _group_indexes
 from cherimoya.losses import _mixture_loss
 
 
@@ -313,6 +314,23 @@ def test_mixture_loss_matches_scoring_each_group_alone(signal_groups,
 	for value, expected in zip(*results):
 		assert value.shape == expected.shape
 		assert torch.allclose(value, expected, rtol=1e-12, atol=1e-12)
+
+
+def test_mixture_loss_trains_after_a_first_call_in_inference_mode():
+	"""The cached indexes can be used by autograd wherever they were made."""
+
+	_group_indexes.cache_clear()
+	y, logits, logcounts = _toy_inputs(n_outputs=3, n_count_outputs=2)
+	with torch.inference_mode():
+		expected = _mixture_loss(y, logits, logcounts, signal_groups=[2, 1])
+
+	logits = logits.clone().requires_grad_()
+	losses = _mixture_loss(y, logits, logcounts, signal_groups=[2, 1])
+	sum(loss.sum() for loss in losses).backward()
+
+	assert logits.grad.isfinite().all()
+	for loss, loss0 in zip(losses, expected, strict=True):
+		assert torch.equal(loss, loss0)
 
 
 @pytest.mark.cuda
