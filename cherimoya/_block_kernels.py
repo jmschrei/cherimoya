@@ -22,8 +22,7 @@ import torch
 import triton
 import triton.language as tl
 
-from torch.autograd.function import once_differentiable
-
+from ._autograd import first_derivative_only
 from ._conv_norm_kernels import _apply_kernel
 from ._conv_norm_kernels import _forward_sums_kernel
 from ._conv_norm_kernels import _load_moments
@@ -453,7 +452,7 @@ class BlockFunc(torch.autograd.Function):
 		return y
 
 	@staticmethod
-	@once_differentiable
+	@first_derivative_only
 	def backward(ctx, dy):
 		x, w, w1, w2, total = ctx.saved_tensors
 		grads = _backward(dy.contiguous(), x, w, w1, w2, total, ctx.dilation,
@@ -495,7 +494,7 @@ class HeadFunc(torch.autograd.Function):
 		return y
 
 	@staticmethod
-	@once_differentiable
+	@first_derivative_only
 	def backward(ctx, dy):
 		x, w, b = ctx.saved_tensors
 		N, L, C = x.shape
@@ -678,7 +677,7 @@ class StemFunc(torch.autograd.Function):
 		return (y + b.to(torch.float32)).to(x.dtype).view(N, L, C)
 
 	@staticmethod
-	@once_differentiable
+	@first_derivative_only
 	def backward(ctx, dy):
 		x, w, b = ctx.saved_tensors
 		C, A, K = w.shape

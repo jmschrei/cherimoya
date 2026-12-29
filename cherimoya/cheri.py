@@ -43,6 +43,8 @@ import itertools
 import torch
 import torch.nn.functional as F
 
+from ._autograd import first_derivative_only
+
 
 try:
 	import triton
@@ -433,6 +435,9 @@ if HAS_TRITON:
 		``restore_value`` for the scratch buffer it overwrites, so the
 		benchmark trials cannot corrupt the gradient it returns. No warmup
 		is needed before reading gradients.
+
+		The backward kernels are not themselves differentiable, so a second
+		derivative raises an error. The CPU path supports them.
 		"""
 
 		@staticmethod
@@ -483,6 +488,7 @@ if HAS_TRITON:
 			return y
 
 		@staticmethod
+		@first_derivative_only
 		def backward(ctx, dy):
 			dy = dy.contiguous()
 
