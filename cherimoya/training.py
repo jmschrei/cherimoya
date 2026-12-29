@@ -27,6 +27,7 @@ from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.plugins.io import TorchCheckpointIO
 from lightning.pytorch.strategies import DDPStrategy
+from lightning.pytorch.utilities import move_data_to_device
 from sklearn.metrics import average_precision_score
 from sklearn.metrics import roc_auc_score
 
@@ -556,16 +557,16 @@ class CherimoyaModule(lightning.LightningModule):
 		idxs = batch[-1].cpu()
 
 		y_hat_logits, y_hat_logcounts = self.model(X, X_ctl)
-		y_hat_logits = y_hat_logits.cpu()
-		y_hat_logcounts = y_hat_logcounts.cpu()
 
-		# The measures are taken over slices of at most `_VALID_SLICE_BYTES`
-		# of logits and only what each row contributes is kept, rather than
-		# the logits of the whole validation set, which with many tracks are
-		# as large as its signal, or the measures' temporaries over a whole
-		# batch. Every measure is computed row by row and the losses are
-		# means of per-example terms, so the epoch's values are those of the
-		# whole set at once, bit for bit.
+		# The measures are computed on the model's device, to which each slice
+		# of the observed signal is moved in the dtype it is held in. They
+		# are taken over slices of at most `_VALID_SLICE_BYTES` of logits and
+		# only what each row contributes is kept, rather than the logits of
+		# the whole validation set, which with many tracks are as large as
+		# its signal, or the measures' temporaries over a whole batch. Every
+		# measure is computed row by row and the losses are means of
+		# per-example terms, so the epoch's values are those of the whole set
+		# at once.
 		signal_groups = self.model.signal_groups
 		start, stop = int(idxs[0]), int(idxs[-1]) + 1
 		if stop - start == len(idxs):
@@ -578,7 +579,7 @@ class CherimoyaModule(lightning.LightningModule):
 		row_bytes = y_hat_logits[0].numel() * y_hat_logits.element_size()
 		step = max(1, _VALID_SLICE_BYTES // row_bytes)
 		for lo in range(0, len(y), step):
-			y_ = _to_float(y[lo:lo+step])
+			y_ = _to_float(y[lo:lo+step].to(y_hat_logits.device))
 			logits_ = y_hat_logits[lo:lo+step]
 			logcounts_ = y_hat_logcounts[lo:lo+step]
 			peaks = labels[lo:lo+step] == 1
@@ -597,8 +598,8 @@ class CherimoyaModule(lightning.LightningModule):
 				logcounts_, measures=['profile_pearson'],
 				signal_groups=signal_groups)['profile_pearson']
 
-			self._valid_outputs.append((profile_pearson, logcounts_,
-				y_.sum(dim=-1), terms))
+			self._valid_outputs.append(move_data_to_device((profile_pearson,
+				logcounts_, y_.sum(dim=-1), terms), "cpu"))
 
 	def _gather_rows(self, x):
 		"""Every rank's rows of `x`, concatenated in rank order.
@@ -640,13 +641,8 @@ class CherimoyaModule(lightning.LightningModule):
 		terms = [batch for batch in terms if batch is not None]
 		if len(terms) > 0:
 			profile_terms, count_terms = zip(*terms)
-			if isinstance(profile_terms[0], list):
-				profile_terms = [torch.cat(group) for group in zip(
-					*profile_terms)]
-			else:
-				profile_terms = torch.cat(profile_terms)
-			profile_loss, count_loss = _reduce_mixture_terms(profile_terms,
-				torch.cat(count_terms))
+			profile_loss, count_loss = _reduce_mixture_terms(
+				torch.cat(profile_terms), torch.cat(count_terms))
 
 		# The losses are means over this rank's peaks, so the mean over the
 		# whole set weights each rank by its peak count.

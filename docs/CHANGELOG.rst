@@ -16,6 +16,18 @@ Documentation
 Attribution
 ~~~~~~~~~~~
 
+* :func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis` predicts
+  every single-base substitution of each sequence, for the log-counts, the
+  profile or its negative entropy. It has a fast path that runs the model
+  once per sequence and computes only what each edit changes, about 3 times
+  faster on an H200 than running a trained 128-filter model on every edited
+  sequence in float32. By default both paths are timed and compared on the
+  first sequence, and the faster one is used. The fast path is an
+  approximation. On 18 trained models, the relative L2 distance of its
+  effects from float64's was lower than that of the model's own in float32,
+  float16 or bfloat16.
+  ``fast=False`` gives the result of tangermeme's
+  ``saturation_mutagenesis``, which ``cherimoya attribute`` still calls.
 * :func:`cherimoya.pisa.pisa` computes PISA attributions of a Cherimoya
   model's profile logits for one channel: for every output position, the
   DeepLIFT/SHAP attributions of the logit there to every input
@@ -49,6 +61,23 @@ Attribution
   of model size and sequence length in one process. Every later one
   reached PyTorch's recompile limit, so the call warned and used
   tangermeme's slower path.
+
+Variant effects
+~~~~~~~~~~~~~~~
+
+* :func:`cherimoya.variant_effect.variant_effect` scores the substitutions,
+  insertions and deletions of a VCF or a DataFrame by how much they change
+  the predicted log-counts. An insertion or deletion keeps both flanks, so
+  the two sequences differ in length. For at least 12,288 variants on a GPU
+  it can take a fast path, in which nearby variants share the activations of
+  the reference: 453,748 variants of chromosome 22 took about 3.5 seconds on an
+  H200 with a trained 128-filter model, about 6 times faster than its exact
+  path. The fast path is an approximation. Its relative L2 distance from the
+  exact path's effects had a median of 0.10 and a maximum of 0.19 over 164
+  trained models. Each call
+  measures it on 1,024 variants and falls back to the exact path, with a
+  warning, when it is above 0.25. ``fast=False`` always takes the exact path,
+  whose Triton kernels predict sequences of different lengths in one batch.
 
 Training
 ~~~~~~~~
@@ -91,11 +120,28 @@ Training
   memory of a ``cherimoya fit`` run went from 31.2 to 23.7 GB, and with
   256 bigWigs and 3,600 test peaks from 17.0 to 7.4 GB.
 * Validation takes each batch's measures over slices of at most 64 MB
-  of logits, rather than over the whole batch. With 1,024 bigWigs and
-  batches of 64, the rise in host memory while a batch is scored went
-  from about 2.1 to 0.7 GB. The values it reports are unchanged, bit for
-  bit, and a batch whose logits fit in 64 MB, 256 tracks or fewer with
-  batches of 64, is scored as before.
+  of logits, rather than over the whole batch. When training on a CPU, with
+  1,024 bigWigs and batches of 64, the rise in host memory while a batch
+  is scored went from about 2.1 to 0.7 GB, and the values it reports are
+  unchanged, bit for bit.
+* Validation computes its measures on the device the model is on, rather
+  than on the CPU. On an H200, a batch of 64 with 256 tracks takes 6.7 ms
+  rather than 236, and one with 1,024 tracks 20 ms rather than 531. On a
+  GPU, the validation count Pearson, which chooses the saved checkpoint,
+  is unchanged for signals of whole numbers that sum to less than
+  2\ :sup:`24` in each track of a locus. It can differ by floating-point
+  rounding for other signals, such as normalized ones, as the count MSE
+  can for every signal and the profile measures can with
+  ``dtype="float32"``. With ``"bfloat16"`` or ``"float16"`` the profile
+  measures are taken in float32, as the training loss is, so
+  ``Validation MNLL`` and ``Validation Profile Pearson`` are not
+  comparable with earlier logs.
+* When any signal group has more than one channel, the loss scores all
+  groups of one size together, rather than one group at a time, and no
+  longer makes the CPU wait for the GPU at each step. On an H200, the loss
+  and its backward for a batch of 64 take 0.32 ms rather than 1.29 with 8
+  stranded pairs and 0.48 ms rather than 20.1 with 128. The values differ
+  by floating-point rounding.
 * When training on a GPU, a profile head that runs as a convolution, as
   it does above 13 output channels, covers only the positions the output
   reads, 1,074 of 2,114 by default. On an H200, the forward and backward
@@ -131,6 +177,10 @@ Training
   channel. The ``figwig`` requirement is now 0.4.0. ``cherimoya
   pipeline`` checks that each named track is in its file before it starts.
 
+* A model that was made inside ``torch.inference_mode()`` and then moved to
+  another device, or converted to another dtype, outside of it works like
+  any other. Switching it to evaluation mode raised ``RuntimeError:
+  Inference tensors do not track version counter``.
 * Predictions and training steps on a GPU work for batches with more than
   2\ :sup:`31` values per tensor, the number of sequences times the
   length times the number of filters: more than 7,936 sequences of 2,114

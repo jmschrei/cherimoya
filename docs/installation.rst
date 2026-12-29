@@ -89,6 +89,9 @@ checks.
        :func:`cherimoya.performance.calculate_performance_measures`.
    * - ``numpy`` (≥ 1.14), ``scipy`` (≥ 1.0), ``pandas`` (≥ 1.3.3)
      - Numerical computing and tabular data handling.
+   * - ``pyfaidx`` (≥ 0.8)
+     - Reading FASTA files in
+       :func:`cherimoya.variant_effect.variant_effect`.
    * - ``h5py`` (≥ 3.7)
      - HDF5 I/O for the TF-MoDISco results; Cherimoya itself does not
        import it.

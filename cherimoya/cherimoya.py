@@ -11,6 +11,7 @@ import torch
 from .cheri import CheriBlock
 from .cheri import HAS_TRITON
 from .cheri import _has_hooks
+from .cheri import _renew_converted_weights
 from .io import _validate_signal_groups
 
 if HAS_TRITON:
@@ -407,6 +408,13 @@ class Cherimoya(torch.nn.Module):
 			compile_mode=compile_mode)
 		model.load_state_dict(payload['state_dict'])
 		return model.to(device)
+
+	def _apply(self, fn, recurse=True):
+		"""What ``.to()``, ``.cuda()`` and the like call to convert a module."""
+
+		super()._apply(fn, recurse)
+		_renew_converted_weights(self)
+		return self
 
 	def forward(self, X, X_ctl=None):
 		"""A forward pass of the model.
