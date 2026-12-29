@@ -448,6 +448,9 @@ every other position too, but only through a mean and a standard deviation.
 There, the fast path uses the first-order effect of those two changes, which
 it computes once per sequence. The five percent of a sequence's edits that
 change the means and standard deviations the most are run again in full.
+`ContextOnce <https://arxiv.org/abs/2612.37554>`_ (Yang et al., 2026) also
+reuses the activations that edited sequences share, with an exact scheme for
+convolutional layers.
 
 **How close it is.** The fast path is an approximation. Running the model on
 every edited sequence has an error too, from rounding, because most edits
@@ -532,7 +535,8 @@ call with one whole sequence took 59 to 103 ms at a batch size of 32 and 103 to
 
 **When it is used.** The fast path applies to a Cherimoya model with float32
 parameters, no hooks and no replaced modules, and to sequences without unknown
-characters. ``dtype`` applies to the default path only. Both paths are run on
+characters. ``dtype`` applies to the default path only, and the result is in
+float32 for a 16-bit ``dtype`` unless ``fast=False``. Both paths are run on
 the first sequence, the default path on two batches of its edits, and two things
 decide which one is used:
 

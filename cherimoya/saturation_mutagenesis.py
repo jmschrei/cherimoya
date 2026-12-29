@@ -13,6 +13,12 @@ the profile's negative entropy::
 
     model = Cherimoya.load("model.torch")
     X_attr = saturation_mutagenesis(model, X, output="logcounts")
+
+Reusing the activations that edited sequences share is also the idea of
+ContextOnce (Yang et al., 2026, https://arxiv.org/abs/2612.37554), which is an
+exact scheme for convolutional layers. The normalization of a Cherimoya block
+pools over the whole sequence, so the fast path here is a different method, and
+an approximation.
 """
 
 from __future__ import annotations
@@ -139,10 +145,14 @@ def _forward(model, X, device):
 	what autograd saves for a backward pass is dropped.
 	"""
 
+	# Autograd cannot save tensors that were made in inference mode, so that
+	# mode is left, unless the model itself was made in it.
+	made_in_inference = any(p.is_inference() for p in model.parameters())
 	profiles, logcounts = [], []
-	with _preserve_model_state(model, device), _without_tf32():
+	with (torch.inference_mode(made_in_inference),
+			_preserve_model_state(model, device), _without_tf32()):
 		for X_ in X.split(_CHECK_BATCH):
-			X_, X_ctl = X_.to(device, torch.float32), None
+			X_, X_ctl = X_.to(device, torch.float32, copy=True), None
 			if model.n_control_tracks > 0:
 				X_ctl = X_.new_zeros(len(X_), model.n_control_tracks,
 					X_.shape[-1])
@@ -155,6 +165,12 @@ def _forward(model, X, device):
 			logcounts.append(y[1].detach())
 
 	return torch.cat(profiles), torch.cat(logcounts)
+
+
+def _widened(y):
+	"""16-bit floats as float32, which the fast path returns."""
+
+	return y.float() if y.dtype in (torch.float16, torch.bfloat16) else y
 
 
 def _check(predictions, X, y0, y_hat, start):
@@ -389,8 +405,9 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 
 	dtype: str or torch.dtype or None, optional
 		The dtype to run the model in, with autocasting, or None for the
-		model's. The fast path computes in the same precision whatever it is.
-		Default is None.
+		model's. The fast path computes in the same precision whatever it is,
+		and what is returned is in float32 for a 16-bit `dtype`, whichever path
+		is used, unless `fast` is False. Default is None.
 
 	device: str or torch.device or None, optional
 		The device to compute on. None means "cuda" when CUDA is available and
@@ -433,10 +450,12 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 	current = (torch.cuda.device(device) if device.type == "cuda"
 		else contextlib.nullcontext())
 
+	fast = (fast and supports(model) is None and dtype in _TOLERANCES
+		and all(p.dtype == torch.float32 for p in model.parameters())
+		and _is_one_hot(X))
+
 	with current:
-		if (fast and supports(model) is None and dtype in _TOLERANCES
-				and all(p.dtype == torch.float32 for p in model.parameters())
-				and _is_one_hot(X)):
+		if fast:
 			stop = _check_span(start, end, X.shape[-1])
 			try:
 				with torch.autocast(device.type, enabled=False):
@@ -447,8 +466,8 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 					return SaturationMutagenesisRawResult(*y)
 				if y is not None:
 					attributions = _attribution_score(*y, None)
-					return (attributions if hypothetical
-						else attributions * X[:, :, start:stop].cpu())
+					return (attributions if hypothetical else attributions
+						* X[:, :, start:stop].to("cpu", torch.int8))
 			except Exception as exc:
 				warnings.warn("saturation_mutagenesis is using the default path "
 					"because the fast path raised {}: {}. Pass fast=False to "
@@ -456,7 +475,13 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 					str(exc).strip().split("\n")[0]), RuntimeWarning,
 					stacklevel=2)
 
-		return tangermeme.saturation_mutagenesis.saturation_mutagenesis(wrapper,
+		y = tangermeme.saturation_mutagenesis.saturation_mutagenesis(wrapper,
 			X, start=start, end=end, batch_size=batch_size,
 			hypothetical=hypothetical, raw_outputs=raw_outputs, dtype=dtype,
 			device=device, verbose=verbose)
+
+	# Which path ran can depend on timing, and the dtype should not.
+	if not fast:
+		return y
+	return (SaturationMutagenesisRawResult(*map(_widened, y)) if raw_outputs
+		else _widened(y))

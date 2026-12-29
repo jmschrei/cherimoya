@@ -86,6 +86,54 @@ def test_the_number_of_blocks(n_layers):
 	_check(_model(16, n_layers=n_layers), X, 1200, 1210, False)
 
 
+def _need(gigabytes):
+	torch.cuda.empty_cache()
+	if torch.cuda.mem_get_info()[0] < gigabytes * 1e9:
+		pytest.skip("needs {} GB of free GPU memory".format(gigabytes))
+
+
+def test_activations_of_more_than_32_bits_of_values():
+	"""The last edits of a batch are predicted as they are without the rest."""
+
+	_need(40)
+	L, first, last = 2**16, 2**15, 2**15 + engine.CUDA_POSITIONS
+	model, X = _model(128, n_layers=14), tiny.random_onehot(1, L, 0)[0]
+	built = engine.Engine(model, profile=False, device="cuda")
+	with torch.no_grad():
+		reference = engine._Reference(built.weights, X.cuda(), False, True)
+		positions = torch.arange(first, last, device="cuda"
+			).repeat_interleave(3)
+		characters = (reference.base[positions] + torch.arange(1, 4,
+			device="cuda").repeat(last - first)) % 4
+		# The last block reads one dilation, 2**13, past each end of its window.
+		low, high = reference.windows(first, last, False)[-1]
+		assert len(positions) * (high - low + 2 * 2**13) * 128 > 2**31
+
+		run = lambda some: built._effects_triton(reference, positions[some],
+			characters[some], first, last, profile=False)[1:]
+		every, few = run(slice(None)), run(slice(-30, None))
+
+	effects = few[0] - reference.logcounts
+	assert float(effects.abs().min()) > 0
+	assert float((every[0][-30:] - few[0]).norm() / effects.norm()) <= 1e-4
+	assert torch.allclose(every[1][-30:], few[1], rtol=1e-4, atol=0)
+
+
+def test_fields_of_more_than_32_bits_of_values():
+	"""Field 16 begins 2**31 values into the fields."""
+
+	_need(12)
+	L, C, J = 2**20, 128, 17
+	fields = torch.zeros(J, L, C, dtype=torch.float16, device="cuda")
+	fields[-1, :2] = torch.arange(2 * C, device="cuda").view(2, C)
+	c = torch.zeros(1, 32, device="cuda")
+	c[0, J - 1] = 1
+	y = torch.empty(1, 2, C, dtype=torch.float16, device="cuda")
+	engine._fields_kernel[(1, 1)](c, fields, y, J, 1, 0, 2*C, L, 2, 0, 1.0,
+		C=C, STRIDE=32, BLOCK_J=32, BLOCK_V=32, BLOCK_X=256, num_warps=4)
+	assert torch.equal(y[0], fields[-1, :2])
+
+
 @pytest.mark.parametrize("settings", engine.MLP_SETTINGS)
 def test_every_tile_size(settings):
 	X = tiny.random_onehot(1, 700, 0)[0]

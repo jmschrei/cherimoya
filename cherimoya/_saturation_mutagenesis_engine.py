@@ -419,6 +419,9 @@ if HAS_TRITON:
 	# combinations, so the kernels name theirs as `do_not_specialize`. The
 	# exceptions are `n_values` and `M`, which are divisible by 16 in most
 	# launches and whose kernels run faster when compiled for that.
+	#
+	# Positions within a batch's activations and within the fields are computed
+	# in 64 bits. Both can hold more than 2**31 values for long sequences.
 
 	@triton.jit
 	def _kernel_gelu(x):
@@ -457,7 +460,7 @@ if HAS_TRITON:
 	):
 		"""The delta of the stem's output at rows [first, first + E)."""
 
-		n = tl.program_id(0)
+		n = tl.program_id(0).to(tl.int64)
 		position = tl.load(P_ptr + n)
 		new, old = tl.load(Char_ptr + n), tl.load(Base_ptr + position)
 
@@ -487,13 +490,14 @@ if HAS_TRITON:
 	):
 		"""Coefficients times fields, at the n_values / C rows from `row` on."""
 
-		n = tl.program_id(1)*BLOCK_V + tl.arange(0, BLOCK_V)[:, None]
+		n = (tl.program_id(1)*BLOCK_V + tl.arange(0, BLOCK_V)[:, None]).to(
+			tl.int64)
 		o = tl.program_id(0)*BLOCK_X + tl.arange(0, BLOCK_X)[None, :]
 		j = tl.arange(0, BLOCK_J)
 
 		c = tl.load(Coef_ptr + n*STRIDE + j[None, :],
 			mask=(n < V) & (j[None, :] < J), other=0.0)
-		f = tl.load(F_ptr + j[:, None]*(L*C) + row*C + o,
+		f = tl.load(F_ptr + j[:, None].to(tl.int64)*(L*C) + row*C + o,
 			mask=(j[:, None] < J) & (o < n_values), other=0.0)
 		y = tl.dot((c * scale).to(F_ptr.dtype.element_ty), f,
 			out_dtype=tl.float32)
@@ -511,7 +515,7 @@ if HAS_TRITON:
 		"""What the window adds to the sum of the convolution's output and to
 		the sum of its squared distance from the reference's mean."""
 
-		pid_l, n = tl.program_id(0), tl.program_id(1)
+		pid_l, n = tl.program_id(0), tl.program_id(1).to(tl.int64)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		i = pid_l*BLOCK_L + tl.arange(0, BLOCK_L)[:, None]
 		mask = (i < rows) & (offs_c < C)
@@ -588,7 +592,7 @@ if HAS_TRITON:
 
 		T = W1_ptr.dtype.element_ty
 		m = tl.program_id(0)*BLOCK_M + tl.arange(0, BLOCK_M)
-		n, i = (m // rows)[:, None], (m % rows)[:, None]
+		n, i = (m // rows)[:, None].to(tl.int64), (m % rows)[:, None]
 		c = tl.arange(0, BLOCK_C)
 		offs_c = c[None, :]
 		mask_m = (m < M)[:, None]

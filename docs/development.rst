@@ -270,7 +270,8 @@ the ``cherimoya`` CLI:
        edits; the choice of the faster path; autocasting.
    * - ``tests/test_saturation_mutagenesis_cuda.py``
      - The engine's Triton kernels against float64, over filter counts,
-       numbers of blocks and tile sizes; the fallback to a smaller tile;
+       numbers of blocks and tile sizes; activations and fields of more
+       than 2\ :sup:`31` values; the fallback to a smaller tile;
        that neither ``dtype`` nor autocasting changes the fast path; and,
        with two GPUs, a GPU that is not the current one.
    * - ``tests/test_utils.py``

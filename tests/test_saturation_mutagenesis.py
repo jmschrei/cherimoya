@@ -239,6 +239,30 @@ def test_autocast_does_not_change_the_fast_path(model, X, engines):
 	assert torch.equal(ours, _ours(model, X))
 
 
+@pytest.mark.parametrize("dtype", [None, torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("raw_outputs", [False, True])
+@pytest.mark.parametrize("min_seconds", [0, float("inf")])
+def test_both_paths_return_float32(model, X, engines, monkeypatch, dtype,
+	raw_outputs, min_seconds):
+	monkeypatch.setattr(module, "_FAST_MIN_SECONDS", min_seconds)
+	ours = _ours(model, X.double(), dtype=dtype, raw_outputs=raw_outputs)
+	assert len(engines) == (min_seconds == 0)
+	for y in ours if raw_outputs else [ours]:
+		assert y.dtype == torch.float32
+
+
+@pytest.mark.parametrize("made_in", [False, True])
+@pytest.mark.parametrize("run_in", [False, True])
+def test_inference_mode_does_not_change_the_fast_path(model, X, engines,
+	made_in, run_in):
+	with torch.inference_mode(made_in):
+		other = tiny.tiny_model("A")
+	with torch.inference_mode(run_in):
+		ours = _ours(other, X.clone())
+	assert len(engines) == 1
+	assert torch.equal(ours, _ours(model, X))
+
+
 def test_a_model_that_does_not_respond_stays_on_the_fast_path(X, engines):
 	model = tiny.tiny_model("A")
 	torch.nn.init.zeros_(model.linear.weight)
