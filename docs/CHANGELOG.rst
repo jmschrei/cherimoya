@@ -120,11 +120,22 @@ Training
   memory of a ``cherimoya fit`` run went from 31.2 to 23.7 GB, and with
   256 bigWigs and 3,600 test peaks from 17.0 to 7.4 GB.
 * Validation takes each batch's measures over slices of at most 64 MB
-  of logits, rather than over the whole batch. With 1,024 bigWigs and
-  batches of 64, the rise in host memory while a batch is scored went
-  from about 2.1 to 0.7 GB. The values it reports are unchanged, bit for
-  bit, and a batch whose logits fit in 64 MB, 256 tracks or fewer with
-  batches of 64, is scored as before.
+  of logits, rather than over the whole batch. When training on a CPU, with
+  1,024 bigWigs and batches of 64, the rise in host memory while a batch
+  is scored went from about 2.1 to 0.7 GB, and the values it reports are
+  unchanged, bit for bit.
+* Validation computes its measures on the device the model is on, rather
+  than on the CPU. On an H200, a batch of 64 with 256 tracks takes 6.7 ms
+  rather than 236, and one with 1,024 tracks 20 ms rather than 531. On a
+  GPU, the validation count Pearson, which chooses the saved checkpoint,
+  is unchanged for signals of whole numbers that sum to less than
+  2\ :sup:`24` in each track of a locus. It can differ by floating-point
+  rounding for other signals, such as normalized ones, as the count MSE
+  can for every signal and the profile measures can with
+  ``dtype="float32"``. With ``"bfloat16"`` or ``"float16"`` the profile
+  measures are taken in float32, as the training loss is, so
+  ``Validation MNLL`` and ``Validation Profile Pearson`` are not
+  comparable with earlier logs.
 * ``signal_dtype`` and ``control_dtype``, in
   :func:`~cherimoya.io.PeakGenerator`, ``fit_parameters`` and the
   ``cherimoya evaluate`` JSON, set the dtype the signals and controls are
