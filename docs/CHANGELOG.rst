@@ -96,6 +96,12 @@ Training
   from about 2.1 to 0.7 GB. The values it reports are unchanged, bit for
   bit, and a batch whose logits fit in 64 MB, 256 tracks or fewer with
   batches of 64, is scored as before.
+* When any signal group has more than one channel, the loss scores all
+  groups of one size together, rather than one group at a time, and no
+  longer makes the CPU wait for the GPU at each step. On an H200, the loss
+  and its backward for a batch of 64 take 0.32 ms rather than 1.29 with 8
+  stranded pairs and 0.48 ms rather than 20.1 with 128. The values differ
+  by floating-point rounding.
 * ``signal_dtype`` and ``control_dtype``, in
   :func:`~cherimoya.io.PeakGenerator`, ``fit_parameters`` and the
   ``cherimoya evaluate`` JSON, set the dtype the signals and controls are

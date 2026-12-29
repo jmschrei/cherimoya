@@ -9,12 +9,58 @@ mean-squared error component. These losses are provided independently, so
 other code can implement different ways of combining them into a single loss.
 """
 
+import functools
+
 import torch
 
 from bpnetlite.losses import MNLLLoss
 
 from .io import _to_float
 from .io import _validate_signal_groups
+
+
+@functools.lru_cache(maxsize=32)
+def _group_indexes(signal_groups, device):
+	"""Where each signal group's channels are, as tensors on `device`.
+
+	They are cached because the loss is computed at every training step, and
+	building them on a GPU makes the CPU wait for it.
+
+
+	Parameters
+	----------
+	signal_groups: tuple of int
+		The number of channels in each group, in order.
+
+	device: torch.device
+		The device to put the tensors on.
+
+
+	Returns
+	-------
+	group_of_channel: torch.LongTensor, shape=(sum(signal_groups),)
+		The group each channel belongs to.
+
+	channels: list of (int, torch.LongTensor)
+		For each distinct group size, that size and the channels of all the
+		groups of that size, group by group.
+
+	order: torch.LongTensor, shape=(len(signal_groups),)
+		The indexes that put the groups, listed size by size as in
+		`channels`, back in their original order.
+	"""
+
+	sizes = torch.tensor(signal_groups)
+	group_of_channel = torch.repeat_interleave(torch.arange(len(sizes)), sizes)
+	size_of_channel = sizes[group_of_channel]
+
+	distinct = sorted(set(signal_groups))
+	channels = [(size, torch.nonzero(size_of_channel == size).flatten()
+		.to(device)) for size in distinct]
+	order = torch.argsort(torch.cat([torch.nonzero(sizes == size).flatten()
+		for size in distinct]))
+
+	return group_of_channel.to(device), channels, order.to(device)
 
 
 def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
@@ -108,10 +154,9 @@ def _mixture_loss_terms(y, y_hat_logits, y_hat_logcounts, labels=None,
 
 	Returns
 	-------
-	profile_terms: torch.Tensor or list of torch.Tensor
-		The multinomial log likelihood of each example: a tensor of shape
-		``(n, n_outputs)`` when every group has one channel, and otherwise
-		one tensor of shape ``(n,)`` per group. Only the examples ``labels``
+	profile_terms: torch.Tensor, shape=(n, n_groups) or (n, n_outputs)
+		The multinomial log likelihood of each example, per group, or per
+		channel when ``signal_groups`` is None. Only the examples ``labels``
 		marks as peaks are included when ``labels`` is given.
 
 	count_terms: torch.Tensor, shape=(n, n_count_outputs)
@@ -135,33 +180,34 @@ def _mixture_loss_terms(y, y_hat_logits, y_hat_logcounts, labels=None,
 		y_prof = y
 		logits_prof = y_hat_logits
 
-	groups = ([1] * y_prof.shape[1] if signal_groups is None
-		else list(signal_groups))
-
-	if all(g == 1 for g in groups):
+	pooled = signal_groups is not None and any(g != 1 for g in signal_groups)
+	if not pooled:
 		log_probs = torch.nn.functional.log_softmax(logits_prof, dim=-1)
 		profile_terms = MNLLLoss(log_probs, y_prof)
 	else:
-		n = logits_prof.shape[0]
+		group_of_channel, channels, order = _group_indexes(
+			tuple(signal_groups), y.device)
+
+		# The groups of one size are scored together, each as one row.
+		n, _, length = logits_prof.shape
 		profile_terms = []
-		offset = 0
-		for g in groups:
-			logits_g = logits_prof[:, offset:offset+g].reshape(n, -1)
-			y_g = y_prof[:, offset:offset+g].reshape(n, -1)
-			log_probs_g = torch.nn.functional.log_softmax(logits_g, dim=-1)
-			profile_terms.append(MNLLLoss(log_probs_g, y_g))
-			offset += g
+		for size, idxs in channels:
+			shape = n, len(idxs) // size, size * length
+			logits_g, y_g = logits_prof, y_prof
+			if len(channels) > 1:
+				logits_g, y_g = logits_g[:, idxs], y_g[:, idxs]
+			log_probs = torch.nn.functional.log_softmax(
+				logits_g.reshape(shape), dim=-1)
+			profile_terms.append(MNLLLoss(log_probs, y_g.reshape(shape)))
 
-	if signal_groups is not None and len(signal_groups) != y_per_track.shape[-1]:
-		groups_t = torch.tensor(signal_groups, device=y_per_track.device)
-		group_idx = torch.repeat_interleave(
-			torch.arange(len(signal_groups), device=y_per_track.device),
-			groups_t)
+		profile_terms = (profile_terms[0] if len(channels) == 1
+			else torch.cat(profile_terms, dim=1)[:, order])
 
+	if pooled:
 		n = y_per_track.shape[0]
 		y_per_group = torch.zeros(n, len(signal_groups),
 			device=y_per_track.device, dtype=y_per_track.dtype)
-		y_per_group.index_add_(1, group_idx, y_per_track)
+		y_per_group.index_add_(1, group_of_channel, y_per_track)
 		y_per_track = y_per_group
 
 	count_terms = (torch.log(y_per_track + 1) - y_hat_logcounts) ** 2
@@ -172,10 +218,4 @@ def _reduce_mixture_terms(profile_terms, count_terms):
 	"""The means over examples of `_mixture_loss_terms`' terms, which are
 	`_mixture_loss`' two losses."""
 
-	if isinstance(profile_terms, list):
-		profile_loss = torch.stack([terms.mean(dim=0)
-			for terms in profile_terms])
-	else:
-		profile_loss = profile_terms.mean(dim=0)
-
-	return profile_loss, count_terms.mean(dim=0)
+	return profile_terms.mean(dim=0), count_terms.mean(dim=0)

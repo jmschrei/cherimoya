@@ -640,13 +640,8 @@ class CherimoyaModule(lightning.LightningModule):
 		terms = [batch for batch in terms if batch is not None]
 		if len(terms) > 0:
 			profile_terms, count_terms = zip(*terms)
-			if isinstance(profile_terms[0], list):
-				profile_terms = [torch.cat(group) for group in zip(
-					*profile_terms)]
-			else:
-				profile_terms = torch.cat(profile_terms)
-			profile_loss, count_loss = _reduce_mixture_terms(profile_terms,
-				torch.cat(count_terms))
+			profile_loss, count_loss = _reduce_mixture_terms(
+				torch.cat(profile_terms), torch.cat(count_terms))
 
 		# The losses are means over this rank's peaks, so the mean over the
 		# whole set weights each rank by its peak count.

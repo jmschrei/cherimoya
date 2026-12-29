@@ -262,3 +262,75 @@ def test_mixture_loss_does_not_depend_on_the_dtype_of_the_counts(dtype,
 
 	for loss, loss0 in zip(losses, expected, strict=True):
 		assert torch.equal(loss, loss0)
+
+
+# --------- Groups scored together -----------------------------------------
+
+def _loss_group_by_group(y, logits, logcounts, signal_groups):
+	"""The two losses with each group scored on its own."""
+
+	profile, count, offset = [], [], 0
+	for i, width in enumerate(signal_groups):
+		y_ = y[:, offset:offset+width].flatten(1)
+		log_probs = torch.log_softmax(
+			logits[:, offset:offset+width].flatten(1), dim=-1)
+		profile.append(MNLLLoss(log_probs, y_).mean())
+		count.append(((torch.log(y_.sum(dim=-1) + 1) - logcounts[:, i]) ** 2
+			).mean())
+		offset += width
+	return torch.stack(profile), torch.stack(count)
+
+
+@pytest.mark.parametrize("signal_groups", [[2], [2, 2, 2], [1, 2], [2, 1, 1],
+	[3, 1, 2, 1, 3, 2]])
+@pytest.mark.parametrize("with_labels", [False, True])
+def test_mixture_loss_matches_scoring_each_group_alone(signal_groups,
+	with_labels):
+	"""Groups of one size are scored together. The losses and gradients are
+	those of scoring one group at a time, in the order the groups are given,
+	whichever sizes they have."""
+
+	y, logits, logcounts = (x.double() for x in _toy_inputs(n=5,
+		n_outputs=sum(signal_groups), n_count_outputs=len(signal_groups)))
+	labels = torch.tensor([1, 0, 1, 1, 0]) if with_labels else None
+	rows = slice(None) if labels is None else labels == 1
+	weights = torch.arange(1., len(signal_groups) + 1).double()
+
+	results = []
+	for together in (True, False):
+		z = logits.clone().requires_grad_()
+		c = logcounts.clone().requires_grad_()
+		if together:
+			profile, count = _mixture_loss(y, z, c, labels=labels,
+				signal_groups=signal_groups)
+		else:
+			profile, _ = _loss_group_by_group(y[rows], z[rows], c[rows],
+				signal_groups)
+			_, count = _loss_group_by_group(y, z, c, signal_groups)
+		((profile + count) * weights).sum().backward()
+		results.append((profile.detach(), count.detach(), z.grad, c.grad))
+
+	for value, expected in zip(*results):
+		assert value.shape == expected.shape
+		assert torch.allclose(value, expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("signal_groups", [[1, 1], [2, 2], [2, 1]])
+def test_mixture_loss_does_not_wait_for_the_gpu(signal_groups):
+	"""After the first step, the loss launches its work without the CPU
+	waiting for the GPU."""
+
+	y, logits, logcounts = (x.cuda() for x in _toy_inputs(
+		n_outputs=sum(signal_groups), n_count_outputs=len(signal_groups)))
+	logits.requires_grad_()
+	_mixture_loss(y, logits, logcounts, signal_groups=signal_groups)
+
+	torch.cuda.set_sync_debug_mode("error")
+	try:
+		profile, count = _mixture_loss(y, logits, logcounts,
+			signal_groups=signal_groups)
+		(profile.sum() + count.sum()).backward()
+	finally:
+		torch.cuda.set_sync_debug_mode("default")
