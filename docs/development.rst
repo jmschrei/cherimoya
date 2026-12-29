@@ -287,11 +287,12 @@ the ``cherimoya`` CLI:
    * - ``tests/test_variant_effect_cuda.py``
      - The variant effect engine's Triton kernels against the same method
        in float64, over filter counts and numbers of blocks; the exact
-       path's kernels against the model in float64, and the models and
-       weights they are not used for; the placing
-       of references; the fast path against the exact one; the fallback
-       when its effects are wrong or not finite or it raises; and, with
-       two GPUs, a GPU that is not the current one.
+       path's kernels against the model in float64, in a batch of more
+       than 2\ :sup:`31` values, and the models and weights they are not
+       used for; the placing of references; the fast path against the
+       exact one; the fallback when its effects are wrong or not finite
+       or it raises; and, with two GPUs, a GPU that is not the current
+       one.
    * - ``tests/test_utils.py``
      - JSON merge and default-handling helpers.
    * - ``tests/commands/test_fit.py``

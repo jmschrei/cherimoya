@@ -69,6 +69,9 @@ if HAS_TRITON:
 	# The lengths and dilations take many values, and Triton compiles a kernel
 	# again for each combination of integer arguments that are and are not
 	# divisible by 16, unless they are named as `do_not_specialize`.
+	#
+	# Where a sequence starts in a batch's activations is computed in 64 bits,
+	# since a batch can hold more than 2**31 values.
 
 	@triton.jit(do_not_specialize=["Lmax"])
 	def _stem_kernel(X_ptr, W_ptr, B_ptr, Y_ptr, Lmax,
@@ -98,7 +101,8 @@ if HAS_TRITON:
 				z = tl.dot(x, w - high, z, input_precision="tf32")
 			else:
 				z = tl.dot(x, w, z, input_precision="ieee")
-		tl.store(Y_ptr + n * Lmax * C + c + i * C, _gelu(z), mask=i < Lmax)
+		base = n.to(tl.int64) * Lmax * C + c
+		tl.store(Y_ptr + base + i * C, _gelu(z), mask=i < Lmax)
 
 
 	@triton.jit(do_not_specialize=["dilation", "Lmax", "P"])
@@ -114,7 +118,7 @@ if HAS_TRITON:
 		mask = i < L
 		left, right = mask & (i >= dilation), i + dilation < L
 
-		base = n * Lmax * C + c
+		base = n.to(tl.int64) * Lmax * C + c
 		x = X_ptr + base + i * C
 		y = tl.load(x, mask=mask, other=0.0) * tl.load(W_ptr + C + c)
 		y += tl.load(x - dilation * C, mask=left, other=0.0) * tl.load(W_ptr
@@ -153,7 +157,7 @@ if HAS_TRITON:
 			) / (L * C)
 		rstd = tl.rsqrt(square - mean * mean + eps)
 
-		base = n * Lmax * C + c
+		base = n.to(tl.int64) * Lmax * C + c
 		y = tl.load(Y_ptr + base + i * C, mask=mask, other=0.0)
 		y = ((y.to(tl.float32) - mean) * rstd).to(tl.float16)
 

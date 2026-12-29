@@ -351,6 +351,30 @@ def test_the_exact_kernels_with_groups_and_control_tracks(group):
 	assert ours <= min(models, 1e-2)
 
 
+def test_the_exact_kernels_past_32_bits_of_values():
+	"""The last sequences of a batch whose activations have more than 2**31
+	values are predicted as they are in a small batch."""
+
+	torch.cuda.empty_cache()
+	if torch.cuda.mem_get_info()[0] < 30e9:
+		pytest.skip("needs 30 GB of free GPU memory")
+
+	C, L, n = 128, 2114, 64
+	N = 2**31 // (L * C) + n
+	assert (N - n + 1) * L * C > 2**31
+	device = torch.device("cuda")
+	g = torch.Generator(device="cuda").manual_seed(0)
+	codes = torch.randint(0, 4, (N, L), generator=g, device=device,
+		dtype=torch.uint8)
+	lengths = torch.randint(L - 50, L + 1, (N,), generator=g, device=device)
+	codes[torch.arange(L, device=device) >= lengths[:, None]] = 4
+
+	predict = exact_kernels.LogCounts(_model(C, 2), 0, device)
+	few = predict(codes[-n:], lengths[-n:])
+	assert float(few.std()) > 0
+	assert torch.equal(predict(codes, lengths)[-n:], few)
+
+
 @pytest.mark.parametrize("why", ["filters", "hook", "overflow"])
 def test_the_exact_path_without_its_kernels(data, monkeypatch, why):
 	"""A model that the kernels do not take, or whose activations overflow
