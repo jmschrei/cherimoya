@@ -28,6 +28,7 @@ from ._conv_norm_kernels import _forward_sums_kernel
 from ._conv_norm_kernels import _load_moments
 from ._conv_norm_kernels import _load_rows
 from ._conv_norm_kernels import _load_weights
+from ._conv_norm_kernels import needs_wide_positions
 
 
 fma = tl.math.fma
@@ -92,7 +93,7 @@ def _block_forward_kernel(
 	PRECISION: tl.constexpr
 ):
 	"""Rows [start, end) of the block's output, from its input."""
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_l = tl.program_id(1)
 	dtype = X_ptr.dtype.element_ty
 	offs_c = tl.arange(0, BLOCK_C)[None, :]
@@ -147,7 +148,7 @@ def _hidden_kernel(
 	each row of `w1`, and the sum of its product with the norm's output is
 	that of `dz * z`.
 	"""
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_l = tl.program_id(1)
 	dtype = Z_ptr.dtype.element_ty
 	offs_h = tl.arange(0, BLOCK_H)[None, :]
@@ -196,7 +197,7 @@ def _block_gradient_kernel(
 	The tiles of all programs cover the sequence once when `dilation` is a
 	multiple of `ROWS`.
 	"""
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_tile = tl.program_id(1)
 	pid_span = tl.program_id(2)
 	dtype = X_ptr.dtype.element_ty
@@ -550,11 +551,14 @@ def _stem_kernel(
 	BLOCK_L: tl.constexpr,
 	BLOCK_W: tl.constexpr,
 	BLOCK_C: tl.constexpr,
-	TF32: tl.constexpr
+	TF32: tl.constexpr,
+	WIDE: tl.constexpr
 ):
 	"""The GELU of a same-padded convolution of (N, A, L) input, as (N, L, C)."""
 	pid_l = tl.program_id(0)
 	pid_n = tl.program_id(1)
+	if WIDE:
+		pid_n = pid_n.to(tl.int64)
 	offs = pid_l * BLOCK_L + tl.arange(0, BLOCK_L)[:, None]
 	offs_c = tl.arange(0, BLOCK_C)[None, :]
 
@@ -614,7 +618,8 @@ def stem(x, w, b):
 		A * L, L, A, K, C,
 		BLOCK_L=BLOCK_L, BLOCK_W=BLOCK_W,
 		BLOCK_C=max(16, triton.next_power_of_2(C)),
-		TF32=_has_tf32(x.device.index), num_warps=4
+		TF32=_has_tf32(x.device.index),
+		WIDE=needs_wide_positions(N, L, max(A, C)), num_warps=4
 	)
 	return y
 

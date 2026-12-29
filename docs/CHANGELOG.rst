@@ -123,6 +123,15 @@ Training
   channel. The ``figwig`` requirement is now 0.4.0. ``cherimoya
   pipeline`` checks that each named track is in its file before it starts.
 
+* Predictions and training steps on a GPU work for batches with more than
+  2\ :sup:`31` values per tensor, the number of sequences times the
+  length times the number of filters: more than 7,936 sequences of 2,114
+  bp with 128 filters. The hidden layer of a training step is wider, so
+  training reached the limit at smaller batches. The kernels computed
+  positions in 32 bits, which wrapped to addresses before the tensor.
+  That crashed with an illegal memory access or, where PyTorch already
+  held that memory, overwrote other tensors without an error. Results and
+  speed at smaller batches are unchanged.
 * Repeated GPU passes over the same input in one process now give the same
   bits. The training kernels added each chunk's normalization statistics
   with atomic adds, in whatever order the chunks finished, so the mean

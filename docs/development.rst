@@ -172,6 +172,11 @@ the ``cherimoya`` CLI:
        a larger one, long outputs are averaged without a large buffer,
        changing batch sizes reuse one compiled graph, and one compiled
        model takes several lengths.
+   * - ``tests/test_large_batches.py``
+     - Batches with more than 2\ :sup:`31` values per tensor on a GPU:
+       predictions and gradients match a small batch's, eager and
+       compiled, and memory before the tensors is not written to. They
+       need up to 50 GB of free GPU memory and are skipped without it.
    * - ``tests/test_muon.py``
      - The batched Muon step's error against float64, its state dict,
        and the grouped update of the weight average.

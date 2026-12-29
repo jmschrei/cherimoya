@@ -139,6 +139,7 @@ def _cheri_conv_norm_cpu(x, w, dilation, eps=CONV_NORM_EPS):
 if HAS_TRITON:
 	from . import _conv_norm_kernels
 	from ._conv_norm_kernels import _is_h200
+	from ._conv_norm_kernels import needs_wide_positions
 	from . import _block_kernels
 
 	###
@@ -173,7 +174,7 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 		pid_l = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
@@ -219,7 +220,7 @@ if HAS_TRITON:
 		L: tl.constexpr,
 		C: tl.constexpr,
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 
 		running_sum = tl.load(Sum_ptr + pid_n)
 		running_sq_sum = tl.load(Sq_sum_ptr + pid_n)
@@ -242,7 +243,7 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr,
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 		pid_l = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
@@ -275,7 +276,7 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 		pid_l = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
@@ -337,7 +338,7 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 		pid_l = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
@@ -394,7 +395,7 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 		pid_l = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
@@ -566,9 +567,12 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr,
 		WRITE_Y: tl.constexpr,
+		WIDE: tl.constexpr,
 	):
 		pid_l = tl.program_id(0)
 		pid_n = tl.program_id(1)
+		if WIDE:
+			pid_n = pid_n.to(tl.int64)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
 
@@ -632,8 +636,11 @@ if HAS_TRITON:
 		BLOCK_M: tl.constexpr,
 		BLOCK_HK: tl.constexpr,
 		RECOMPUTE_CONV: tl.constexpr,
+		WIDE: tl.constexpr,
 	):
 		pid_m = tl.program_id(0)
+		if WIDE:
+			pid_m = pid_m.to(tl.int64)
 
 		# Row m of the output is row `start + m % n_rows` of example
 		# `m // n_rows`. A tile's rows can come from several examples.
@@ -769,7 +776,7 @@ if HAS_TRITON:
 			NUM_PARTIALS, N,
 			L, C,
 			BLOCK_C=BLOCK_C, BLOCK_L=BLOCK_L,
-			WRITE_Y=write_y, **settings
+			WRITE_Y=write_y, WIDE=needs_wide_positions(N, L, C), **settings
 		)
 		return y, sum_buf, sq_buf
 
@@ -808,7 +815,8 @@ if HAS_TRITON:
 			L, NUM_PARTIALS,
 			C=C, H=H,
 			BLOCK_P=triton.next_power_of_2(NUM_PARTIALS),
-			BLOCK_C=BLOCK_C, RECOMPUTE_CONV=recompute_conv, **settings
+			BLOCK_C=BLOCK_C, RECOMPUTE_CONV=recompute_conv,
+			WIDE=needs_wide_positions(N, L, C), **settings
 		)
 		return out
 

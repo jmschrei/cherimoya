@@ -100,7 +100,7 @@ def _forward_sums_kernel(
 	BLOCK_L: tl.constexpr,
 	LEFT_FIRST: tl.constexpr
 ):
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_l = tl.program_id(1)
 	offs_c = tl.arange(0, BLOCK_C)[None, :]
 	mask_c = offs_c < C
@@ -143,7 +143,7 @@ def _apply_kernel(
 	BLOCK_L: tl.constexpr,
 	LEFT_FIRST: tl.constexpr
 ):
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_l = tl.program_id(1)
 	offs_c = tl.arange(0, BLOCK_C)[None, :]
 	mask_c = offs_c < C
@@ -176,7 +176,7 @@ def _backward_sums_kernel(
 	BLOCK_C: tl.constexpr,
 	BLOCK_L: tl.constexpr
 ):
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_l = tl.program_id(1)
 	offs_c = tl.arange(0, BLOCK_C)[None, :]
 	mask_c = offs_c < C
@@ -261,7 +261,7 @@ def _gradient_kernel(
 	chunk. That order is pairs, then pairs of pairs, if `PAIRWISE`, and one
 	row after the other if not.
 	"""
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_l = tl.program_id(1)
 	offs_c = tl.arange(0, BLOCK_C)[None, :]
 	mask_c = offs_c < C
@@ -340,7 +340,7 @@ def _dx_rolling_kernel(
 	computed once instead of three times. The tiles of all programs cover
 	the sequence once when `dilation` is a multiple of `ROWS`.
 	"""
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_tile = tl.program_id(1)
 	pid_span = tl.program_id(2)
 	offs_c = tl.arange(0, BLOCK_C)[None, :]
@@ -393,6 +393,19 @@ def _dx_rolling_kernel(
 @torch.compiler.assume_constant_result
 def _is_h200(index):
 	return "H200" in torch.cuda.get_device_name(index)
+
+
+def needs_wide_positions(N, L, C):
+	"""Whether a kernel needs 64-bit positions for an (N, L, C) tensor.
+
+	Program ids are 32-bit, and so are the positions computed from them. A
+	position past the end of that range wraps to a negative one, which reads or
+	writes memory before the tensor. The training kernels always use 64 bits.
+	The prediction kernels are slower with them, so those take a compile-time
+	flag, `WIDE`, that is set from this.
+	"""
+
+	return bool(N * L * C > 2**31)
 
 
 def supports(x, w):
