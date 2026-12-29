@@ -117,7 +117,8 @@ allele:
    effects, variants = variant_effect(model, "variants.vcf", "hg38.fa")
 
 ``variants`` has a row for each effect. Alleles that cannot be scored, such as
-those whose ``REF`` does not match the genome, are dropped with a warning.
+those whose ``REF`` does not match the genome or deletions as long as the
+model's output, are dropped with a warning.
 
 **Insertions and deletions.** The alternate sequence is the same stretch of the
 genome with ``ALT`` in place of ``REF``, so an insertion makes it longer than
@@ -157,6 +158,13 @@ The table gives the relative L2 distance between the effects:
      - 0.003
      - 0.004 to 0.005
      - 48 µs
+
+Over 164 trained 128-filter models, picked at random from an atlas of DNase-seq
+and ATAC-seq models, the fast path's distance from the exact path on 12,000
+variants of chromosome 21 had a median of 0.10 and a maximum of 0.19. For
+insertions and deletions alone the maximum was 0.24. Large effects tend to come
+out smaller: the slope of the fast path's effects on the exact path's, over the
+1% largest, was 0.98 in the median model and 0.91 in the lowest.
 
 The time is for the whole call, including reading and checking the variants, with
 the default ``batch_size``. The exact path takes about 40 µs at 512. The

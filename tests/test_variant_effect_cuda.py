@@ -375,10 +375,11 @@ def test_the_exact_kernels_past_32_bits_of_values():
 	assert torch.equal(predict(codes, lengths)[-n:], few)
 
 
-@pytest.mark.parametrize("why", ["filters", "hook", "overflow"])
+@pytest.mark.parametrize("why", ["filters", "hook", "overflow", "memory"])
 def test_the_exact_path_without_its_kernels(data, monkeypatch, why):
-	"""A model that the kernels do not take, or whose activations overflow
-	float16, is scored by its own operations."""
+	"""A model that the kernels do not take, whose activations overflow
+	float16, or whose kernels do not fit the GPU's shared memory is scored by
+	its own operations."""
 
 	model, variants, genome = data
 	some, taken = variants.iloc[:60], []
@@ -389,6 +390,11 @@ def test_the_exact_path_without_its_kernels(data, monkeypatch, why):
 		model = _model(n_filters=48)
 	else:
 		model = _model()
+	if why == "memory":
+		def fail(*args):
+			raise module.OutOfResources("shared memory", 2, 1)
+
+		monkeypatch.setattr(exact_kernels.LogCounts, "__call__", fail)
 	if why == "hook":
 		model.blocks[0].register_forward_hook(lambda *args: None)
 	if why == "overflow":

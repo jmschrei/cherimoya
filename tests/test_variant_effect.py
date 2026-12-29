@@ -159,6 +159,39 @@ def test_a_variant_off_the_chromosome_is_dropped(model, genome, fasta):
 	assert set(kept.POS) == {129, 1373} and len(effects) == 6
 
 
+def test_a_deletion_of_the_whole_output_is_dropped(model, genome, fasta):
+	"""The output has 94 positions, and a REF of up to 100 fits the window."""
+
+	assert 200 - 2 * model.trimming == 94
+	text = genome["chr1"][599:]
+	variants = pandas.DataFrame([("chr1", 600, text[:n], alt) for n, alt in
+		((94, text[0]), (95, text[0] + "G"), (95, text[0]), (100, text[0]))],
+		columns=["CHROM", "POS", "REF", "ALT"])
+	with pytest.warns(RuntimeWarning, match="Dropped 2 of 4 .* output has, 94"):
+		effects, kept = variant_effect(model, variants, fasta, in_window=200,
+			device="cpu")
+	assert list(kept.index) == [0, 1]
+	assert torch.isfinite(effects).all()
+
+
+def test_a_model_that_reuses_its_output(genome, fasta, variants):
+	"""As a compiled model does, whose graphs own the memory they write to."""
+
+	model, outputs = tiny.tiny_model("A"), {}
+	forward = model._forward_fn
+
+	def reuse(X, X_ctl=None):
+		y = forward(X, X_ctl)
+		kept = outputs.setdefault(X.shape, y)
+		for a, b in zip(kept, y):
+			a.copy_(b)
+		return kept
+
+	theirs = _ours(model, variants, fasta)[0]
+	model._forward_fn = reuse
+	assert torch.equal(_ours(model, variants, fasta)[0], theirs)
+
+
 def test_no_variants(model, fasta, variants):
 	effects, kept = _ours(model, variants.iloc[:0], fasta)
 	assert effects.shape == (0,) and len(kept) == 0

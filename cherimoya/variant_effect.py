@@ -42,7 +42,11 @@ from ._variant_effect_engine import not_standard
 from ._variant_effect_engine import supports
 from ._variant_effect_exact import LogCounts
 from ._variant_effect_exact import supports as exact_supports
+from .cheri import HAS_TRITON
 from .wrappers import _check_group
+
+if HAS_TRITON:
+	from triton.runtime.errors import OutOfResources
 
 
 _N_FIT = 2048
@@ -125,9 +129,10 @@ class _Table:
 		return len(self.rows)
 
 
-def _kept_variants(variants, sequences, lengths, in_window, n_jobs):
+def _kept_variants(variants, sequences, lengths, in_window, n_out, n_jobs):
 	"""The variants that `extract_variants` keeps, one row per alternate
-	allele, less those whose window runs off the chromosome.
+	allele, less those whose window runs off the chromosome and the deletions
+	of all `n_out` positions that the model's output has.
 
 	`sequences` is as the user gave it, since `extract_variants` reads a path
 	faster than an open file. `lengths` has the length of each chromosome."""
@@ -159,7 +164,16 @@ def _kept_variants(variants, sequences, lengths, in_window, n_jobs):
 		warnings.warn("Dropped {} of {} alternate alleles whose window runs "
 			"off the chromosome.".format(int((~inside).sum()), len(kept)),
 			RuntimeWarning, stacklevel=3)
-	return kept[inside].astype(dtypes)
+	kept = kept[inside]
+
+	shorter = kept["REF"].str.len() - kept["ALT"].str.len()
+	scored = shorter.to_numpy(numpy.int64) < n_out
+	if not scored.all():
+		warnings.warn("Dropped {} of {} alternate alleles that delete as many "
+			"positions as the model's output has, {}, or more.".format(
+			int((~scored).sum()), len(kept), n_out), RuntimeWarning,
+			stacklevel=3)
+	return kept[scored].astype(dtypes)
 
 
 def _logcounts(model, codes, group, in_torch=False):
@@ -180,7 +194,9 @@ def _logcounts(model, codes, group, in_torch=False):
 			if model.n_control_tracks > 0:
 				X_ctl = X.new_zeros(len(X), model.n_control_tracks, X.shape[-1])
 			y = model(X, X_ctl)[1]
-	return y.mean(dim=1) if group is None else y[:, group]
+
+	# A compiled model can write its next output over this one.
+	return y.mean(dim=1) if group is None else y[:, group].clone()
 
 
 @contextlib.contextmanager
@@ -203,15 +219,20 @@ def _exact(model, table, which, group, in_window, batch_size, device,
 
 	The two are predicted by the same operations, so that rounding they share
 	cancels. Kernels that take sequences of any length are used for the models
-	they support, unless a value overflows float16."""
+	they support, unless a value overflows float16 or a kernel does not fit the
+	GPU."""
 
 	args = model, table, which, group, in_window, batch_size, device
 	if exact_supports(model, device) is None:
-		effects = _exact_in_kernels(*args, progress=progress)
-		if bool(torch.isfinite(effects).all()):
-			return effects
-		if progress is not None:
-			progress.update(-len(which))
+		try:
+			effects = _exact_in_kernels(*args, progress=progress)
+			if bool(torch.isfinite(effects).all()):
+				return effects
+			if progress is not None:
+				progress.update(-len(which))
+		except OutOfResources:
+			# Raised by the first batch, before `progress` has moved.
+			pass
 	return _exact_by_length(*args, progress=progress)
 
 
@@ -491,7 +512,8 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 	The fast path can be used on a GPU with Triton, when `fast` is True, `model`
 	is a `Cherimoya` with float32 parameters, no hooks and no replaced modules,
 	and there are at least 12,288 variants that it can score. It is used when it
-	is the faster on a sample of the variants. Another 1,024 variants are then
+	is the faster on a sample of the variants, so the path can differ between
+	calls when the two take similar times. Another 1,024 variants are then
 	scored exactly to measure its error, and when the relative L2 distance
 	between the two paths' effects is above 0.25, or the fast path raises, a
 	`RuntimeWarning` gives the reason and the exact path is used. The exact path
@@ -503,8 +525,8 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 	alternate sequences of different lengths in one batch and multiply in
 	float16. They are used for a `Cherimoya` with float32 parameters, no hooks
 	and no replaced modules, when its number of filters is a power of two from
-	16 up and its number of hidden units a multiple of 32. Other models make
-	the predictions themselves.
+	16 up and its number of hidden units a multiple of 32, and when they fit the
+	GPU. Other models make the predictions themselves.
 
 
 	Parameters
@@ -517,7 +539,8 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 		ALT, where POS is the 1-based position of the first base of REF. A
 		variant with several comma-separated alternate alleles gives a row for
 		each. Alleles that `tangermeme.io.extract_variants` would drop are
-		dropped, with a warning.
+		dropped, with a warning, as are deletions of as many positions as the
+		model's output has.
 
 	sequences: str, os.PathLike, pyfaidx.Fasta, or dict
 		The path to a FASTA file, an open one, or a dictionary with the one-hot
@@ -583,7 +606,8 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 		else:
 			lengths = {str(name): x.shape[-1] for name, x in opened.items()}
 
-		kept = _kept_variants(variants, sequences, lengths, in_window, n_jobs)
+		kept = _kept_variants(variants, sequences, lengths, in_window,
+			in_window - 2 * model.trimming, n_jobs)
 		effects = torch.zeros(len(kept))
 		if len(kept) == 0:
 			return VariantEffectResult(effects, kept)
