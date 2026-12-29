@@ -560,13 +560,13 @@ class CherimoyaModule(lightning.LightningModule):
 
 		# The measures are computed on the model's device, to which each slice
 		# of the observed signal is moved in the dtype it is held in. They
-		# are taken over slices of at most `_VALID_SLICE_BYTES`
-		# of logits and only what each row contributes is kept, rather than
-		# the logits of the whole validation set, which with many tracks are
-		# as large as its signal, or the measures' temporaries over a whole
-		# batch. Every measure is computed row by row and the losses are
-		# means of per-example terms, so the epoch's values are those of the
-		# whole set at once.
+		# are taken over slices of at most `_VALID_SLICE_BYTES` of logits and
+		# only what each row contributes is kept, rather than the logits of
+		# the whole validation set, which with many tracks are as large as
+		# its signal, or the measures' temporaries over a whole batch. Every
+		# measure is computed row by row and the losses are means of
+		# per-example terms, so the epoch's values are those of the whole set
+		# at once.
 		signal_groups = self.model.signal_groups
 		start, stop = int(idxs[0]), int(idxs[-1]) + 1
 		if stop - start == len(idxs):

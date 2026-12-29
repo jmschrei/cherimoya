@@ -1314,8 +1314,10 @@ def test_signals_become_float32_on_the_gpu(tmp_path, monkeypatch,
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("signal_groups", [[1], [2, 1]])
-@pytest.mark.parametrize("precision", ['32-true', 'bf16-mixed'])
-def test_validation_scores_on_the_gpu(monkeypatch, signal_groups, precision):
+@pytest.mark.parametrize("precision", ['32-true', 'bf16-mixed', '16-mixed'])
+@pytest.mark.parametrize("scale", [1, 0.37129])
+def test_validation_scores_on_the_gpu(monkeypatch, signal_groups, precision,
+	scale):
 	"""The profile measures are taken on the GPU, in float32 whatever the
 	training dtype, and only each row's results come back to the host. They
 	are those of scoring the same logits in float32 on the CPU."""
@@ -1323,6 +1325,7 @@ def test_validation_scores_on_the_gpu(monkeypatch, signal_groups, precision):
 	import cherimoya.training
 
 	_, X_valid, y_valid, _ = _data(signal_groups, 4)
+	y_valid = y_valid * scale
 	labels = torch.tensor([1., 0., 1., 1., 0., 1., 1.])
 	module = CherimoyaModule(_model(signal_groups).cuda().eval(), None,
 		X_valid, y_valid, labels_valid=labels)
@@ -1338,8 +1341,9 @@ def test_validation_scores_on_the_gpu(monkeypatch, signal_groups, precision):
 	monkeypatch.setattr(cherimoya.training, "calculate_performance_measures",
 		recording)
 
-	with torch.no_grad(), torch.autocast("cuda", torch.bfloat16,
-			enabled=precision == 'bf16-mixed'):
+	half = torch.float16 if precision == '16-mixed' else torch.bfloat16
+	with torch.no_grad(), torch.autocast("cuda", half,
+			enabled=precision != '32-true'):
 		module.validation_step([X_valid.cuda(), torch.arange(7).cuda()], 0)
 
 	(logits_device, y_device, logits), = seen
@@ -1355,7 +1359,9 @@ def test_validation_scores_on_the_gpu(monkeypatch, signal_groups, precision):
 	expected = original(logits, y_valid, logcounts.float(),
 		measures=['profile_pearson'], signal_groups=signal_groups)
 	assert torch.allclose(pearson, expected['profile_pearson'], atol=1e-5)
-	assert torch.equal(observed, y_valid.sum(dim=-1))
+	# Sums of whole numbers are exact, and others depend on their order.
+	assert torch.allclose(observed, y_valid.sum(dim=-1), atol=0,
+		rtol=0 if scale == 1 else 1e-6)
 
 	peaks, offset = labels == 1, 0
 	for i, width in enumerate(signal_groups):
