@@ -553,7 +553,16 @@ class Cherimoya(torch.nn.Module):
 		else:
 			X_w_ctl = torch.cat([X, X_ctl], dim=1)
 
-		y_profile = self.fconv(X_w_ctl)[:, :, start:end]
+		# When training on a GPU, only the positions the kept outputs read.
+		# The padding reaches just the outputs that are dropped, or the ends
+		# of the sequence. A shorter input can change the last bits, so the
+		# profiles and attributions of a trained model use the whole one.
+		first, last = 0, X.shape[2]
+		if self.training and X.is_cuda:
+			reach = self.fconv.kernel_size[0] // 2
+			first, last = max(start - reach, 0), min(end + reach, last)
+		y_profile = self.fconv(X_w_ctl[:, :, first:last])[:, :,
+			start - first:end - first]
 
 		X = torch.mean(X[:, :, start:end].float(), dim=2)
 		if X_ctl is not None:
