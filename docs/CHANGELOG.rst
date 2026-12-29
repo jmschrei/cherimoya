@@ -145,11 +145,12 @@ Training
 * When training on a GPU, a profile head that runs as a convolution, as
   it does above 13 output channels, covers only the positions the output
   reads, 1,074 of 2,114 by default. On an H200, the forward and backward
-  of the default model at batch 64 in float32, compiled, take 10.0 ms
-  rather than 11.1 with 16 tracks and 12.8 rather than 16.5 with 256.
-  Training results differ by floating-point rounding. Evaluation mode and
-  the CPU still convolve every position, so the predictions and
-  attributions of a trained model do not change.
+  of the default model at batch 64 in float32, compiled, take 9.9 ms
+  rather than 11.0 with 16 tracks and 12.8 rather than 16.4 with 256.
+  Training results differ by floating-point rounding. Evaluation mode,
+  passes without gradients and the CPU still convolve every position, so
+  the predictions and attributions of a model in evaluation mode do not
+  change.
 * ``signal_dtype`` and ``control_dtype``, in
   :func:`~cherimoya.io.PeakGenerator`, ``fit_parameters`` and the
   ``cherimoya evaluate`` JSON, set the dtype the signals and controls are
