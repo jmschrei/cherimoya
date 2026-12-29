@@ -83,8 +83,22 @@ from cherimoya.pisa import pisa
 X_pisa = pisa(model, X, channel=0, random_state=0)
 ```
 
-Calling tangermeme's functions directly is still right for the rest (ISM,
-variant effects, design). Those that run DeepLIFT need the rule below.
+For saturation mutagenesis (ISM), call
+`cherimoya.saturation_mutagenesis.saturation_mutagenesis`, which also takes the
+model itself. Its fast path runs the model once per sequence and approximates
+part of what each edit changes. It is used when it is faster than the default
+path on the first sequence and agrees with it. `fast=False` always runs
+tangermeme's function, as `cherimoya attribute` does:
+
+```python
+from cherimoya.saturation_mutagenesis import saturation_mutagenesis
+
+X_ism = saturation_mutagenesis(model, X, output="logcounts", group=0,
+    hypothetical=True)   # or "profile", "negative_entropy"
+```
+
+Calling tangermeme's functions directly is still right for the rest (variant
+effects, design). Those that run DeepLIFT need the rule below.
 
 ## tangermeme's DeepLIFT needs `attribution_ops()` registered
 
