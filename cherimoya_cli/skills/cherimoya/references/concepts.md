@@ -89,6 +89,9 @@ The "what did the model learn" chain, in order:
   initialization and an example order but can diverge as training compounds the
   last-bit differences between kernels, which each process picks by timing — a seed
   repeats the setup of a run, it does not make GPU training deterministic.
+  With `"compile_mode": "default"` in the `fit` JSON, `torch.compile` does not
+  time kernels, and repeated runs on an H200 were identical, for steps 2% to 3%
+  slower.
   Changing the number of GPUs keeps the examples each step sees, but not the
   exact numbers.
 - **Several GPUs (DDP)** — with `devices` above 1, each GPU runs a copy of the
