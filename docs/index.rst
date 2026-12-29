@@ -145,6 +145,7 @@ measured numbers.
    api/deep_lift_shap
    api/pisa
    api/saturation_mutagenesis
+   api/variant_effect
    api/io
    api/losses
    api/performance

@@ -26,6 +26,9 @@ Repository layout
    │   ├── _pisa_engine.py         # The fast PISA path
    │   ├── saturation_mutagenesis.py  # Saturation mutagenesis
    │   ├── _saturation_mutagenesis_engine.py  # Its fast path
+   │   ├── variant_effect.py       # variant_effect, on the log-counts
+   │   ├── _variant_effect_engine.py  # Its fast path
+   │   ├── _variant_effect_exact.py  # Its exact path's kernels
    │   └── performance.py          # Evaluation metrics
    ├── cherimoya_cli/              # The CLI entry-point package
    │   ├── __main__.py             # Argparse driver and subcommand registry
@@ -80,6 +83,7 @@ Explicitly:
   :func:`~cherimoya.deep_lift_shap.attribution_ops`,
   :func:`~cherimoya.pisa.pisa`,
   :func:`~cherimoya.saturation_mutagenesis.saturation_mutagenesis`,
+  :func:`~cherimoya.variant_effect.variant_effect`,
   :func:`~cherimoya.losses._mixture_loss`
   (despite the underscore — it is the trainer's loss function and
   the API is stable).
@@ -274,6 +278,21 @@ the ``cherimoya`` CLI:
        than 2\ :sup:`31` values; the fallback to a smaller tile;
        that neither ``dtype`` nor autocasting changes the fast path; and,
        with two GPUs, a GPU that is not the current one.
+   * - ``tests/test_variant_effect.py``
+     - :func:`~cherimoya.variant_effect.variant_effect`'s exact path
+       against predictions for sequences spliced by hand, for
+       substitutions, insertions, deletions, signal groups and a control
+       track; the kinds of input; which variants are kept; and the models
+       that the fast path does not take.
+   * - ``tests/test_variant_effect_cuda.py``
+     - The variant effect engine's Triton kernels against the same method
+       in float64, over filter counts and numbers of blocks; the exact
+       path's kernels against the model in float64, in a batch of more
+       than 2\ :sup:`31` values, and the models and weights they are not
+       used for; the placing of references; the fast path against the
+       exact one; the fallback when its effects are wrong or not finite
+       or it raises; and, with two GPUs, a GPU that is not the current
+       one.
    * - ``tests/test_utils.py``
      - JSON merge and default-handling helpers.
    * - ``tests/commands/test_fit.py``

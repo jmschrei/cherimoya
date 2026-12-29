@@ -97,8 +97,22 @@ X_ism = saturation_mutagenesis(model, X, output="logcounts", group=0,
     hypothetical=True)   # or "profile", "negative_entropy"
 ```
 
-Calling tangermeme's functions directly is still right for the rest (variant
-effects, design). Those that run DeepLIFT need the rule below.
+For the effects of variants on the log-counts, call
+`cherimoya.variant_effect.variant_effect`, with a VCF or a DataFrame with the
+columns CHROM, POS, REF and ALT, and a FASTA file. For at least 12,288 variants
+on a GPU it can take a fast path, which is an approximation and is checked on a
+sample. `fast=False` always predicts both alleles of every variant. An insertion
+or deletion keeps both flanks, so its effect differs from one computed on the
+sequences of tangermeme's `extract_variants`, which keep their length:
+
+```python
+from cherimoya.variant_effect import variant_effect
+
+effects, kept = variant_effect(model, "variants.vcf", "hg38.fa", group=0)
+```
+
+Calling tangermeme's functions directly is still right for the rest (effects on
+the profile, design). Those that run DeepLIFT need the rule below.
 
 ## tangermeme's DeepLIFT needs `attribution_ops()` registered
 
