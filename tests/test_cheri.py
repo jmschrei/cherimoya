@@ -5,6 +5,7 @@ import torch
 
 from numpy.testing import assert_array_almost_equal
 
+from cherimoya import Cherimoya
 from cherimoya.cheri import (
 	CheriBlock,
 	FusedDilatedConvNorm,
@@ -642,6 +643,71 @@ def test_fused_module_is_differentiable():
 	assert x.grad is not None and torch.isfinite(x.grad).all()
 	assert mod.conv_weight.grad is not None
 	assert torch.isfinite(mod.conv_weight.grad).all()
+
+
+def _gradient_penalty(function, inputs):
+	"""The gradient of the squared norm of a gradient, in the inputs."""
+
+	grads = torch.autograd.grad(function(*inputs).square().sum(), inputs,
+		create_graph=True)
+	return torch.autograd.grad(sum(g.square().sum() for g in grads), inputs)
+
+
+def test_second_derivatives_are_correct_on_cpu():
+	def reference(x, w):
+		y = torch.nn.functional.pad(x, (0, 0, 2, 2))
+		y = w[0] * y[:, :-4] + w[1] * x + w[2] * y[:, 4:]
+		mean = y.mean(dim=(1, 2), keepdim=True)
+		var = y.var(dim=(1, 2), keepdim=True, unbiased=False)
+		return (y - mean) / (var + 1e-3).sqrt()
+
+	x, w, dilation = _make_inputs()
+	inputs = [t.requires_grad_() for t in (x, w)]
+	doubles = [t.detach().double().requires_grad_() for t in (x, w)]
+	grads = _gradient_penalty(
+		lambda x, w: fused_dilated_conv_norm(x, w, dilation).sin(), inputs)
+	expected = _gradient_penalty(lambda x, w: reference(x, w).sin(), doubles)
+	for a, b in zip(grads, expected):
+		assert (a.double() - b).norm() < 1e-4 * b.norm()
+
+
+@pytest.mark.cuda
+@pytest.mark.triton
+@pytest.mark.parametrize("n_filters", [8, 64, 320])
+@pytest.mark.parametrize("training", [True, False])
+def test_second_derivatives_raise_on_cuda(n_filters, training):
+	block = CheriBlock(n_filters, 2).cuda().train(training)
+	x = torch.randn(2, 96, n_filters, device="cuda", requires_grad=True)
+	inputs = [x, *block.parameters()]
+
+	expected = torch.autograd.grad(block(x).square().sum(), inputs)
+	grads = torch.autograd.grad(block(x).square().sum(), inputs,
+		create_graph=True)
+	assert all(torch.equal(a, b) for a, b in zip(grads, expected))
+
+	penalty = sum(g.square().sum() for g in grads)
+	with pytest.raises(RuntimeError, match="second derivatives"):
+		penalty.backward(retain_graph=True)
+	for tensor in inputs:
+		with pytest.raises(RuntimeError, match="second derivatives"):
+			torch.autograd.grad(penalty, tensor, retain_graph=True)
+
+
+@pytest.mark.cuda
+@pytest.mark.triton
+@pytest.mark.parametrize("training", [True, False])
+def test_second_derivatives_of_a_model_raise_on_cuda(training):
+	model = Cherimoya(n_filters=64, n_layers=2, signal_groups=[1], trimming=50,
+		compile=False, verbose=False).cuda().train(training)
+	X = torch.rand(2, 4, 300, device="cuda")
+	model(X)[0].sum().backward()
+	params = [p for p in model.parameters() if p.grad is not None]
+	loss = model(X)[0].square().sum()
+	grads = torch.autograd.grad(loss, params, create_graph=True)
+	penalty = sum(g.square().sum() for g in grads)
+	for param in params:
+		with pytest.raises(RuntimeError, match="second derivatives"):
+			torch.autograd.grad(penalty, param, retain_graph=True)
 
 
 def test_cheri_block_exposes_fused_module_as_child():

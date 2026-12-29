@@ -63,7 +63,9 @@ Saturation mutagenesis (in silico)
    of the base that *is* there. Cherimoya's ``attribute`` subcommand
    wraps ``tangermeme.saturation_mutagenesis.saturation_mutagenesis``
    when ``algorithm`` is ``"saturation_mutagenesis"``; its default is
-   DeepLIFT/SHAP.
+   DeepLIFT/SHAP. In Python,
+   :func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis` has a
+   faster path.
 
 DeepLIFT/SHAP
    A gradient-based attribution method: each base's score is the

@@ -416,28 +416,144 @@ Saturation mutagenesis (ISM) makes forward passes only and needs
 nothing registered, at the cost of three forward passes per attributed
 position: on a 9-layer model over a 2114 bp window, DeepLIFT/SHAP takes
 about 5 ms against 73 ms for a central-400 bp ISM, both measured on one
-H200 at batch 8. Only the positions between ``start`` and ``end`` are
-mutated:
+H200 at batch 8. Those are timings of tangermeme's
+``saturation_mutagenesis``, which ``cherimoya attribute`` runs with
+``"algorithm": "saturation_mutagenesis"``.
+
+In Python, :func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis`
+takes the model itself, with ``output`` and ``group`` as in
+:func:`~cherimoya.deep_lift_shap.deep_lift_shap`, and has a faster path. Only
+the positions between ``start`` and ``end`` are mutated:
 
 .. code-block:: python
 
-   from tangermeme.saturation_mutagenesis import saturation_mutagenesis
+   from cherimoya.saturation_mutagenesis import saturation_mutagenesis
 
-   model = ControlWrapper(Cherimoya.load("my_model.torch", device="cuda",
-       compile=False))
-   wrapper = LogCountWrapper(model, group=0)
+   model = Cherimoya.load("my_model.torch", device="cuda")
 
    mid = X.shape[-1] // 2
    X_attr = saturation_mutagenesis(
-       wrapper, X,
-       batch_size=64,
+       model, X,
+       output="logcounts",
        device="cuda",
        hypothetical=True,
        start=mid - 200, end=mid + 200,
    )
 
-``cherimoya attribute`` runs this with ``"algorithm":
-"saturation_mutagenesis"``.
+**What the fast path does.** It runs the model once on each unedited
+sequence, then computes only what each edit changes. A substitution reaches a
+window that grows with every block's dilation, and that window is computed in
+full. Each block also normalizes over the whole sequence, so an edit changes
+every other position too, but only through a mean and a standard deviation.
+There, the fast path uses the first-order effect of those two changes, which
+it computes once per sequence. The five percent of a sequence's edits that
+change the means and standard deviations the most are run again in full.
+`ContextOnce <https://arxiv.org/abs/2612.37554>`_ (Yang et al., 2026) also
+reuses the activations that edited sequences share, with an exact scheme for
+convolutional layers.
+
+**How close it is.** The fast path is an approximation. Running the model on
+every edited sequence has an error too, from rounding, because most edits
+change a prediction by little compared with the activations that are rounded.
+In float32 as well, the blocks compute their matrix products in bfloat16 when
+predicting on a GPU.
+The fast path computes differences from the unedited sequence and rounds
+those. On an H200, with six trained 128-filter ATAC-seq models and one
+2,114 bp sequence each, all 6,342 edits were compared with the same model in
+float64. The table gives the range over the models and the three outputs of
+the relative L2 distance between the edits' effects, and of the largest error
+of a single edit as a fraction of the largest effect:
+
+.. list-table::
+   :header-rows: 1
+
+   * - path
+     - relative L2 distance
+     - largest single error
+   * - fast path
+     - 0.0004 to 0.005
+     - 0.0004 to 0.008
+   * - default path, float32
+     - 0.019 to 0.081
+     - 0.006 to 0.020
+   * - default path, float16
+     - 0.011 to 0.077
+     - 0.002 to 0.015
+   * - default path, bfloat16
+     - 0.064 to 0.505
+     - 0.010 to 0.105
+
+The same comparison on six CATv1 models (128 filters, DNase-seq and ATAC-seq)
+and six BATv1 models (32 filters, ChIP-seq, stranded, with control tracks set
+to zero), with 24 peaks and 24 nonpeaks each, gave these relative L2 distances,
+as the median and the largest over the sequences and the three outputs:
+
+.. list-table::
+   :header-rows: 1
+
+   * - sequences
+     - fast path
+     - default, float32
+     - default, float16
+     - default, bfloat16
+   * - CATv1, peaks
+     - 0.0005, 0.006
+     - 0.027, 0.10
+     - 0.022, 0.35
+     - 0.16, 2.2
+   * - CATv1, nonpeaks
+     - 0.0006, 0.007
+     - 0.028, 0.08
+     - 0.027, 0.31
+     - 0.22, 1.7
+   * - BATv1, peaks
+     - 0.0004, 0.002
+     - 0.030, 0.17
+     - 0.009, 0.10
+     - 0.06, 0.94
+   * - BATv1, nonpeaks
+     - 0.0006, 0.003
+     - 0.029, 0.13
+     - 0.009, 0.17
+     - 0.06, 1.2
+
+**How fast it is.** On the six ATAC-seq models, all edits of each sequence
+after the first took 41 to 51 ms on the fast path, depending on the output,
+against 131 to 138 ms on the default path in float32 and 106 to 115 ms in
+float16, both at a batch size of 512. The fast path's peak memory was 0.4 GB.
+On three of the BATv1 models, it took 22 to 32 ms against 49 to 52 ms in
+float32. The first call on a machine compiles the Triton kernels, which took
+about 5 seconds.
+
+Each sequence has a cost that does not depend on how many positions are
+mutated, about 10 ms in the same setting, so the default path is faster for few
+positions: below about 100 at the default batch size of 32. At a batch size of
+512, that was below about 200 with 128 filters and 600 with 32. The first
+sequence takes longer, because both paths are timed on it: with 128 filters, a
+call with one whole sequence took 59 to 103 ms at a batch size of 32 and 103 to
+119 ms at 512.
+
+**When it is used.** The fast path applies to a Cherimoya model with float32
+parameters, no hooks and no replaced modules, and to sequences without unknown
+characters. ``dtype`` applies to the default path only, and the result is in
+float32 for a 16-bit ``dtype`` unless ``fast=False``. Both paths are run on
+the first sequence, the default path on two batches of its edits, and two things
+decide which one is used:
+
+* *Speed.* The faster path is used, without a warning. A job that would take the
+  default path less than a tenth of a second stays on it, and the fast path is
+  not tried. Two calls near the point where the paths are equally fast can take
+  different ones.
+* *Agreement.* The two paths' predictions for those batches must agree to within
+  3 percent of the largest one in float32, 1 percent in float16 and 5 percent in
+  bfloat16, which allows for the default path's rounding. Then 47 edits, 31
+  spread over the mutated span and the 16 with the largest effects, are
+  predicted with the model in float32 throughout, and the effects of either set
+  must agree to within five percent of their size and what rounding explains.
+  When they do not, or the fast path raises, a ``RuntimeWarning`` gives the
+  reason and the default path is used.
+
+Pass ``fast=False`` to always get tangermeme's result.
 
 
 Identifying seqlets

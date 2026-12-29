@@ -24,6 +24,8 @@ Repository layout
    │   ├── _deep_lift_shap_engine.py  # The fast DeepLIFT/SHAP path
    │   ├── pisa.py                 # pisa, PISA of the profile logits
    │   ├── _pisa_engine.py         # The fast PISA path
+   │   ├── saturation_mutagenesis.py  # Saturation mutagenesis
+   │   ├── _saturation_mutagenesis_engine.py  # Its fast path
    │   ├── variant_effect.py       # variant_effect, on the log-counts
    │   ├── _variant_effect_engine.py  # Its fast path
    │   ├── _variant_effect_exact.py  # Its exact path's kernels
@@ -80,6 +82,7 @@ Explicitly:
   its component metrics, :func:`~cherimoya.deep_lift_shap.deep_lift_shap`,
   :func:`~cherimoya.deep_lift_shap.attribution_ops`,
   :func:`~cherimoya.pisa.pisa`,
+  :func:`~cherimoya.saturation_mutagenesis.saturation_mutagenesis`,
   :func:`~cherimoya.variant_effect.variant_effect`,
   :func:`~cherimoya.losses._mixture_loss`
   (despite the underscore — it is the trainer's loss function and
@@ -176,6 +179,14 @@ the ``cherimoya`` CLI:
        a larger one, long outputs are averaged without a large buffer,
        changing batch sizes reuse one compiled graph, and one compiled
        model takes several lengths.
+   * - ``tests/test_large_batches.py``
+     - Batches with more than 2\ :sup:`31` values per tensor on a GPU:
+       predictions and gradients match a small batch's, eager and
+       compiled, and memory before the tensors is not written to. They
+       need up to 50 GB of free GPU memory and are skipped without it.
+   * - ``tests/test_muon.py``
+     - The batched Muon step's error against float64, its state dict,
+       and the grouped update of the weight average.
    * - ``tests/test_model.py``
      - Full Cherimoya forward/backward parity, no_grad ==
        grad-enabled equivalence, and save/load round trips.
@@ -225,8 +236,8 @@ the ``cherimoya`` CLI:
        compiled passes against eager ones, both against float64, for
        every output; a run
        at the default model's size, for what compiles, the host
-       synchronizations and the memory; recovery from running out of
-       memory.
+       synchronizations and the memory; more sequence lengths than
+       Dynamo's recompile limit; recovery from running out of memory.
    * - ``tests/test_pisa_engine.py``
      - The fast PISA engine against tangermeme's ``pisa`` on small
        models, with five kinds of references, one of them drawn by each
@@ -247,8 +258,26 @@ the ``cherimoya`` CLI:
        at the filter counts the tiny models miss; the fallback to PyTorch
        where a kernel does not fit the GPU; when the kernels run in TF32;
        a run at the default model's size, for what compiles, the host
-       synchronizations and the memory; recovery from running out of
-       memory.
+       synchronizations and the memory; more sequence lengths than
+       Dynamo's recompile limit; recovery from running out of memory.
+   * - ``tests/test_saturation_mutagenesis_engine.py``
+     - The fast saturation mutagenesis engine against small models in
+       float64: exact with the whole sequence as the window, and close
+       with the window an edit reaches; the heads at any trimming; which
+       edits run again in full; and the models it does not take.
+   * - ``tests/test_saturation_mutagenesis.py``
+     - :func:`~cherimoya.saturation_mutagenesis.saturation_mutagenesis`:
+       ``fast=False`` against tangermeme bit for bit, the fast path
+       against it for every output, signal group and span, what takes
+       tangermeme's path, and the fallback when the predictions are
+       wrong or not finite, also for a model that barely responds to
+       edits; the choice of the faster path; autocasting.
+   * - ``tests/test_saturation_mutagenesis_cuda.py``
+     - The engine's Triton kernels against float64, over filter counts,
+       numbers of blocks and tile sizes; activations and fields of more
+       than 2\ :sup:`31` values; the fallback to a smaller tile;
+       that neither ``dtype`` nor autocasting changes the fast path; and,
+       with two GPUs, a GPU that is not the current one.
    * - ``tests/test_variant_effect.py``
      - :func:`~cherimoya.variant_effect.variant_effect`'s exact path
        against predictions for sequences spliced by hand, for
