@@ -69,8 +69,9 @@ Design highlights
   per-example layer normalization and a channel-mixing MLP, implemented
   as a custom Triton kernel. The default 9-layer model is ~610K
   parameters with a 1117 bp receptive field.
-* **Three forward paths, one set of weights**. A CPU fallback, a
-  Triton fwd+bwd kernel for training, and a fwd-only megakernel for
+* **Four forward paths, one set of weights**. A CPU fallback, a
+  function that runs a whole block for training, a Triton fwd+bwd kernel
+  for gradients in evaluation mode, and a fwd-only megakernel for
   inference, agreeing to ~2.5e-04 max-abs at fp32 on the default
   model (logit scale 0.73).
 * **Three-optimizer training**. Muon for 2D projection weights, SGD

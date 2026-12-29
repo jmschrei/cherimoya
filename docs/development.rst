@@ -173,7 +173,16 @@ the ``cherimoya`` CLI:
      - Predictions without gradients match the module path's, the stem
        has float32's precision, hooks are called, a batch of one matches
        a larger one, long outputs are averaged without a large buffer,
-       and changing batch sizes reuse one compiled graph.
+       changing batch sizes reuse one compiled graph, and one compiled
+       model takes several lengths.
+   * - ``tests/test_large_batches.py``
+     - Batches with more than 2\ :sup:`31` values per tensor on a GPU:
+       predictions and gradients match a small batch's, eager and
+       compiled, and memory before the tensors is not written to. They
+       need up to 50 GB of free GPU memory and are skipped without it.
+   * - ``tests/test_muon.py``
+     - The batched Muon step's error against float64, its state dict,
+       and the grouped update of the weight average.
    * - ``tests/test_model.py``
      - Full Cherimoya forward/backward parity, no_grad ==
        grad-enabled equivalence, and save/load round trips.
@@ -223,8 +232,8 @@ the ``cherimoya`` CLI:
        compiled passes against eager ones, both against float64, for
        every output; a run
        at the default model's size, for what compiles, the host
-       synchronizations and the memory; recovery from running out of
-       memory.
+       synchronizations and the memory; more sequence lengths than
+       Dynamo's recompile limit; recovery from running out of memory.
    * - ``tests/test_pisa_engine.py``
      - The fast PISA engine against tangermeme's ``pisa`` on small
        models, with five kinds of references, one of them drawn by each
@@ -245,8 +254,8 @@ the ``cherimoya`` CLI:
        at the filter counts the tiny models miss; the fallback to PyTorch
        where a kernel does not fit the GPU; when the kernels run in TF32;
        a run at the default model's size, for what compiles, the host
-       synchronizations and the memory; recovery from running out of
-       memory.
+       synchronizations and the memory; more sequence lengths than
+       Dynamo's recompile limit; recovery from running out of memory.
    * - ``tests/test_saturation_mutagenesis_engine.py``
      - The fast saturation mutagenesis engine against small models in
        float64: exact with the whole sequence as the window, and close
@@ -361,7 +370,7 @@ Benchmarking
 The forward-path timings in :doc:`benchmarks` come from
 ``bench_kernels.py``, a local development script that is not tracked
 in git or shipped with the package. That page gives the measurement
-methodology and the agreement between the three paths.
+methodology and the agreement between the four paths.
 
 
 Coding conventions

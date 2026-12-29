@@ -73,10 +73,14 @@ class EMA:
 	def update(self, model):
 		"""Update the shadow weights using the current model parameters."""
 
-		d = self.decay
-		for name, p in model.named_parameters():
-			if name in self.shadow:
-				self.shadow[name].mul_(d).add_(p.detach(), alpha=1.0 - d)
+		pairs = [(self.shadow[name], p.detach()) for name, p
+			in model.named_parameters() if name in self.shadow]
+		if len(pairs) == 0:
+			return
+
+		shadows, params = zip(*pairs)
+		torch._foreach_mul_(shadows, self.decay)
+		torch._foreach_add_(shadows, params, alpha=1.0 - self.decay)
 
 	@torch.no_grad()
 	def apply_shadow(self, model):
@@ -431,8 +435,10 @@ class Cherimoya(torch.nn.Module):
 
 		This is for training mode, and for passes without gradients. The stem,
 		its GELU, the head and the last block are not called as modules, so
-		none of them can have a hook. `_block_kernels.supports_ends` decides
-		the rest from the input and the size of the head."""
+		none of them can have a hook. Control tracks of another length than
+		the sequence are left to the modules, which raise an error.
+		`_block_kernels.supports_ends` decides the rest from the input and the
+		size of the head."""
 
 		return (HAS_TRITON
 			and (self.training or not torch.is_grad_enabled())
@@ -445,7 +451,8 @@ class Cherimoya(torch.nn.Module):
 			and self.trimming >= 0
 			and (torch.is_autocast_enabled('cuda')
 				or X.dtype == self.iconv.weight.dtype)
-			and (X_ctl is None or not X_ctl.requires_grad)
+			and (X_ctl is None or (not X_ctl.requires_grad
+				and X_ctl.shape[2] == X.shape[2]))
 			and _block_kernels.supports_ends(X, self.fconv.weight))
 
 	def _forward_products(self, X, X_ctl, start, end):

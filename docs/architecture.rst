@@ -190,7 +190,9 @@ reduction order and, at reduced precision, a different rounding.
 
 Measured on the default 9-layer, 128-filter model over a batch of 4
 random one-hot sequences of 2114 bp, worst of three seeds. The largest
-profile logit has a magnitude of 0.36. Low precision is exercised with ``torch.autocast``
+profile logit has a magnitude of 0.36. The training function differs from
+each of the other three by at most 1.2e-04 in fp32, 3.0e-04 in fp16 and
+2.1e-03 in bf16. Low precision is exercised with ``torch.autocast``
 rather than by casting the model, since the count head casts its input
 to fp32. Against a float64 reference, over 50 trained
 models in float32 at a batch size of 2, the median relative error of the
@@ -373,17 +375,26 @@ On a GPU, repeated passes over the same input in one process are bitwise
 identical: the training kernels add up their sums over chunks of the
 length in a fixed order. For most widths (see :doc:`api/cheri`) those
 kernels also use the same configuration in every process. Separate
-processes can still differ, because Triton's autotuning elsewhere,
-``torch.compile`` and cuDNN (``torch.backends.cudnn.benchmark`` is on)
-each choose kernels by timing them, and different kernels round differently. With
-``compile`` on, the default, runs with the same seed start from the same
-weights, see the same examples and then diverge. A single step differs
-only in the last bits, but training compounds that difference, so the gap
-between two runs grows with the number of epochs. They remain
-statistically equivalent models, not the same model. Three runs of a
-small model with ``compile`` off, in separate processes on one H200, were
-bitwise identical, but nothing guarantees it. If you need a training run
-you can reproduce exactly, use the CPU.
+processes can still differ, because the default
+``compile_mode="max-autotune"`` has ``torch.compile`` time several
+kernels for some operations and keep the fastest, and different kernels
+round differently. Runs with the same seed then start from the same
+weights, see the same examples and diverge. A single step differs only in
+the last bits, but training compounds that difference, so the gap between
+two runs grows with the number of epochs. They remain statistically
+equivalent models, not the same model.
+
+To repeat a training run on a GPU, set ``"compile_mode": "default"`` in
+the ``fit`` JSON. The model is still compiled, but ``torch.compile``
+chooses kernels by fixed rules. On H200s with PyTorch 2.16, two whole
+trainings of the default model on ATAC-seq data, in separate processes,
+had identical weights and metrics in bfloat16 (20 epochs) and in float32
+(24 epochs). A training step of that model at a batch size of 64 took
+5.20 rather than 5.10 ms in bfloat16 and 8.87 rather than 8.63 ms in
+float32. Nothing guarantees identical runs on a GPU: cuDNN
+(``torch.backends.cudnn.benchmark`` is on), and Triton for some widths,
+still choose kernels by timing them, and another GPU or PyTorch version
+can round differently. If you need that guarantee, use the CPU.
 
 The number of devices does not change which examples a step sees:
 with ``devices`` greater than 1, each device takes a contiguous slice

@@ -10,6 +10,8 @@ Documentation
 * The DNase-seq recipe and the bundled skill now recommend
   ``-ps 0 -ns 1``, replacing ``+1 / 0``, which had the strands swapped.
   The CLI tutorial's ATAC command no longer passes ``-f`` with ``-pe``.
+* :ref:`What a seed fixes <reproducibility>` now describes how to repeat a
+  training run on a GPU, with ``"compile_mode": "default"``.
 
 Attribution
 ~~~~~~~~~~~
@@ -53,6 +55,12 @@ Attribution
   :class:`cherimoya.NegativeEntropyWrapper`, on either path. Its
   log-softmax takes the DeepLIFT rule tangermeme 1.7.0 added for
   ``torch.nn.LogSoftmax``, so the ``tangermeme`` requirement is now 1.7.0. Thanks @adamyhe!
+* With PyTorch older than 2.13, the fast paths of
+  :func:`cherimoya.deep_lift_shap.deep_lift_shap` and
+  :func:`cherimoya.pisa.pisa` keep working on a GPU after 8 combinations
+  of model size and sequence length in one process. Every later one
+  reached PyTorch's recompile limit, so the call warned and used
+  tangermeme's slower path.
 
 Training
 ~~~~~~~~
@@ -127,6 +135,15 @@ Training
   channel. The ``figwig`` requirement is now 0.4.0. ``cherimoya
   pipeline`` checks that each named track is in its file before it starts.
 
+* Predictions and training steps on a GPU work for batches with more than
+  2\ :sup:`31` values per tensor, the number of sequences times the
+  length times the number of filters: more than 7,936 sequences of 2,114
+  bp with 128 filters. The hidden layer of a training step is wider, so
+  training reached the limit at smaller batches. The kernels computed
+  positions in 32 bits, which wrapped to addresses before the tensor.
+  That crashed with an illegal memory access or, where PyTorch already
+  held that memory, overwrote other tensors without an error. Results and
+  speed at smaller batches are unchanged.
 * Repeated GPU passes over the same input in one process now give the same
   bits. The training kernels added each chunk's normalization statistics
   with atomic adds, in whatever order the chunks finished, so the mean
@@ -137,7 +154,7 @@ Training
   precisions on an H200. Runs in
   separate processes can still differ; see :ref:`what a seed fixes
   <reproducibility>`.
-* Training steps are 3% to 7% faster with 128 and 256 filters on an H200
+* Training steps are 3% to 9% faster with 128 and 256 filters on an H200
   with ``compile`` on, from new Triton kernels for the fused convolution
   and normalization. The forward and backward of that operation alone take
   8% to 25% less time and allocate 32% to 47% less memory; the peak memory
@@ -161,6 +178,19 @@ Training
   Blocks with hooks, replaced submodules, more than 256 filters or fewer
   than 16 run as before, as does evaluation mode, so existing models'
   predictions and attributions do not change.
+* A second derivative through a Cheri Block on a GPU now raises an error,
+  in training and in evaluation mode. It was inaccurate before, without a
+  warning, because the backward of the fused convolution and
+  normalization is not itself differentiable. The CPU path gives correct
+  second derivatives.
+* On a GPU, ``cherimoya fit`` orthogonalizes the projection matrices of
+  one shape together in its Muon step, rather than one at a time. A step
+  of the default model at a batch size of 64 on an H200 went from 10.5 to
+  8.9 ms in float32 and from 6.9 to 5.3 ms in bfloat16, with
+  ``compile_mode="default"``. The weights after 40 steps had the same bits
+  as before on an H200; other GPUs could round differently. Checkpoints of
+  either version resume in the other, and training on a CPU gives the same
+  bits as before.
 
 Prediction
 ~~~~~~~~~~
@@ -170,13 +200,14 @@ Prediction
   went from 2.65 to 1.37 ms in float32 and from 1.90 to 1.16 ms in
   bfloat16, and a batch of 512 from 17.8 to 9.4 ms and from 12.9 to 7.7
   ms. Peak memory in float32 fell from 232 to 166 MiB at a batch of 64;
-  in bfloat16 it is about the same. Above 128 filters, the blocks add the
-  MLP's output to the residual rather than holding both. The stem and its GELU are one kernel,
+  in bfloat16 it is about the same. The stem and its GELU are one kernel,
   the profile head is a matrix product over the positions the model
   returns when there are at most 13 output channels, the last block
   computes only the rows the heads read, and each block makes two passes
-  over the GPU rather than three. An H200 skips the autotuning of the
-  blocks' kernels, which took most of the first call.
+  over the GPU rather than three. Above 128 filters, the blocks add the
+  MLP's output to the residual rather than holding both. An H200 skips
+  the autotuning of the blocks' kernels, which took most of the first
+  call.
 * The predictions of existing models change by floating-point rounding.
   Over 50 trained models in float32, the error against float64 is 1.00
   times the previous one in the median for the profile logits and 1.01

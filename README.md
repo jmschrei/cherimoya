@@ -56,7 +56,7 @@ GPU acceleration requires Triton and a CUDA-capable device; a pure-PyTorch CPU f
 - Annotate seqlets against a known motif database via [tomtom-lite](https://cherimoya.readthedocs.io/en/latest/tutorials/attribution.html#tomtom-lite-annotation).
 - [Marginalize](https://cherimoya.readthedocs.io/en/latest/tutorials/variant_effect.html#motif-marginalization-cli) the contribution of inserted motifs in counterfactual sequence designs.
 - [Score variants](https://cherimoya.readthedocs.io/en/latest/tutorials/variant_effect.html) by predicting their effects on the underlying profile and counts.
-- Repeat a training run from its seed — training is seeded by default (`random_state = 0`), which fixes both the model's initialization and the peak/negative sampler's draw order (a pure function of `(seed, epoch, index)`, so `num_workers > 1` is purely a speed optimization that produces the same batch sequence as `num_workers = 1`). Seeded runs are bitwise identical on CPU; on CUDA they share an initialization and an example order but diverge as training compounds the last-bit differences from the fused kernel's atomic reductions. Changing the number of GPUs keeps the examples each step sees.
+- Repeat a training run from its seed — training is seeded by default (`random_state = 0`), which fixes both the model's initialization and the peak/negative sampler's draw order (a pure function of `(seed, epoch, index)`, so `num_workers > 1` is purely a speed optimization that produces the same batch sequence as `num_workers = 1`). Seeded runs are bitwise identical on CPU; on CUDA they share an initialization and an example order but diverge as training compounds the last-bit differences between kernels that `torch.compile` picks by timing. Setting `"compile_mode": "default"` avoids that timing, and gave identical runs on an H200. Changing the number of GPUs keeps the examples each step sees.
 - Stream remote BAM, BED, and FASTA inputs directly without downloading them first.
 
 ### The Cheri Block
@@ -67,7 +67,7 @@ Each block performs a 3-tap dilated depthwise convolution, a per-example layer n
 
 ### Performance
 
-Per-call latency (ms) on an NVIDIA H200 for a single Cheri Block at `N=512, L=1024, C=128, dilation=4`, in `.eval()` mode. The inference megakernel is automatically dispatched under `torch.no_grad()`; calling `.eval()` first lets it reuse a precomputed bf16 weight cast across calls instead of recomputing every call, which matters more at small batches (see the benchmarks page).
+Per-call latency (ms) on an NVIDIA H200 for a single Cheri Block at `N=512, L=1024, C=128, dilation=4`. `training-fwd` is the forward in training mode, and `megakernel` is a prediction in `.eval()` mode. The inference megakernel is automatically dispatched under `torch.no_grad()`; calling `.eval()` first lets it reuse a precomputed bf16 weight cast across calls instead of recomputing every call, which matters more at small batches (see the benchmarks page).
 
 | dtype | training-fwd | megakernel |
 |---|---|---|
@@ -75,7 +75,7 @@ Per-call latency (ms) on an NVIDIA H200 for a single Cheri Block at `N=512, L=10
 | bf16 | 0.712 | **0.343** |
 | fp16 | 0.713 | **0.339** |
 
-On the default model at fp32, the CPU, training-kernel and prediction paths agree on the profile logits to within 1.1e-4 max-abs, where the largest logit has a magnitude of 0.36, so a trained checkpoint gives the same predictions to that bound through any of them — they are not bitwise identical. A pure-PyTorch CPU fallback is also available for development and one-off evaluation on a laptop. See [the benchmarks page](https://cherimoya.readthedocs.io/en/latest/benchmarks.html) for small-batch breakdowns and full methodology.
+On the default model at fp32, the four paths agree on the profile logits to within 1.2e-4 max-abs, where the largest logit has a magnitude of 0.36, so a trained checkpoint gives the same predictions to that bound through any of them — they are not bitwise identical. A pure-PyTorch CPU fallback is also available for development and one-off evaluation on a laptop. See [the benchmarks page](https://cherimoya.readthedocs.io/en/latest/benchmarks.html) for small-batch breakdowns and full methodology.
 
 ### Multi-GPU training
 

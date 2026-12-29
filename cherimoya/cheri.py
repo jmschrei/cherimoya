@@ -6,8 +6,8 @@ The Cheri block — Cherimoya's adaptation of the ConvNeXt block to genomics.
 
 Each block performs a 3-tap dilated depthwise convolution fused with a
 per-example layer normalization, followed by an MLP expansion path with a
-fixed scalar residual scale. The block has three forward implementations,
-selected automatically based on input device and grad state:
+fixed scalar residual scale. The block has four forward implementations,
+selected automatically based on input device, mode and grad state:
 
   1. CPU fallback — pure PyTorch, used whenever the input is on CPU or
      Triton is unavailable. Used in both grad-enabled and no_grad modes
@@ -42,6 +42,8 @@ import itertools
 
 import torch
 import torch.nn.functional as F
+
+from ._autograd import first_derivative_only
 
 
 try:
@@ -137,6 +139,7 @@ def _cheri_conv_norm_cpu(x, w, dilation, eps=CONV_NORM_EPS):
 if HAS_TRITON:
 	from . import _conv_norm_kernels
 	from ._conv_norm_kernels import _is_h200
+	from ._conv_norm_kernels import needs_wide_positions
 	from . import _block_kernels
 
 	###
@@ -171,7 +174,7 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 		pid_l = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
@@ -217,7 +220,7 @@ if HAS_TRITON:
 		L: tl.constexpr,
 		C: tl.constexpr,
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 
 		running_sum = tl.load(Sum_ptr + pid_n)
 		running_sq_sum = tl.load(Sq_sum_ptr + pid_n)
@@ -240,7 +243,7 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr,
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 		pid_l = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
@@ -273,7 +276,7 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 		pid_l = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
@@ -335,7 +338,7 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 		pid_l = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
@@ -392,7 +395,7 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr
 	):
-		pid_n = tl.program_id(0)
+		pid_n = tl.program_id(0).to(tl.int64)
 		pid_l = tl.program_id(1)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
@@ -433,6 +436,9 @@ if HAS_TRITON:
 		``restore_value`` for the scratch buffer it overwrites, so the
 		benchmark trials cannot corrupt the gradient it returns. No warmup
 		is needed before reading gradients.
+
+		The backward kernels are not themselves differentiable, so a second
+		derivative raises an error. The CPU path supports them.
 		"""
 
 		@staticmethod
@@ -483,6 +489,7 @@ if HAS_TRITON:
 			return y
 
 		@staticmethod
+		@first_derivative_only
 		def backward(ctx, dy):
 			dy = dy.contiguous()
 
@@ -560,9 +567,12 @@ if HAS_TRITON:
 		BLOCK_C: tl.constexpr,
 		BLOCK_L: tl.constexpr,
 		WRITE_Y: tl.constexpr,
+		WIDE: tl.constexpr,
 	):
 		pid_l = tl.program_id(0)
 		pid_n = tl.program_id(1)
+		if WIDE:
+			pid_n = pid_n.to(tl.int64)
 		offs_c = tl.arange(0, BLOCK_C)[None, :]
 		mask_c = offs_c < C
 
@@ -626,8 +636,11 @@ if HAS_TRITON:
 		BLOCK_M: tl.constexpr,
 		BLOCK_HK: tl.constexpr,
 		RECOMPUTE_CONV: tl.constexpr,
+		WIDE: tl.constexpr,
 	):
 		pid_m = tl.program_id(0)
+		if WIDE:
+			pid_m = pid_m.to(tl.int64)
 
 		# Row m of the output is row `start + m % n_rows` of example
 		# `m // n_rows`. A tile's rows can come from several examples.
@@ -763,7 +776,7 @@ if HAS_TRITON:
 			NUM_PARTIALS, N,
 			L, C,
 			BLOCK_C=BLOCK_C, BLOCK_L=BLOCK_L,
-			WRITE_Y=write_y, **settings
+			WRITE_Y=write_y, WIDE=needs_wide_positions(N, L, C), **settings
 		)
 		return y, sum_buf, sq_buf
 
@@ -802,7 +815,8 @@ if HAS_TRITON:
 			L, NUM_PARTIALS,
 			C=C, H=H,
 			BLOCK_P=triton.next_power_of_2(NUM_PARTIALS),
-			BLOCK_C=BLOCK_C, RECOMPUTE_CONV=recompute_conv, **settings
+			BLOCK_C=BLOCK_C, RECOMPUTE_CONV=recompute_conv,
+			WIDE=needs_wide_positions(N, L, C), **settings
 		)
 		return out
 

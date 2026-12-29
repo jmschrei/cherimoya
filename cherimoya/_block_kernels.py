@@ -16,17 +16,19 @@ between them. The stem and the profile head are convolutions with few input or
 output channels, which are faster as one matrix product.
 """
 
+import operator
+
 import torch
 import triton
 import triton.language as tl
 
-from torch.autograd.function import once_differentiable
-
+from ._autograd import first_derivative_only
 from ._conv_norm_kernels import _apply_kernel
 from ._conv_norm_kernels import _forward_sums_kernel
 from ._conv_norm_kernels import _load_moments
 from ._conv_norm_kernels import _load_rows
 from ._conv_norm_kernels import _load_weights
+from ._conv_norm_kernels import needs_wide_positions
 
 
 fma = tl.math.fma
@@ -91,7 +93,7 @@ def _block_forward_kernel(
 	PRECISION: tl.constexpr
 ):
 	"""Rows [start, end) of the block's output, from its input."""
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_l = tl.program_id(1)
 	dtype = X_ptr.dtype.element_ty
 	offs_c = tl.arange(0, BLOCK_C)[None, :]
@@ -146,7 +148,7 @@ def _hidden_kernel(
 	each row of `w1`, and the sum of its product with the norm's output is
 	that of `dz * z`.
 	"""
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_l = tl.program_id(1)
 	dtype = Z_ptr.dtype.element_ty
 	offs_h = tl.arange(0, BLOCK_H)[None, :]
@@ -195,7 +197,7 @@ def _block_gradient_kernel(
 	The tiles of all programs cover the sequence once when `dilation` is a
 	multiple of `ROWS`.
 	"""
-	pid_n = tl.program_id(0)
+	pid_n = tl.program_id(0).to(tl.int64)
 	pid_tile = tl.program_id(1)
 	pid_span = tl.program_id(2)
 	dtype = X_ptr.dtype.element_ty
@@ -451,7 +453,7 @@ class BlockFunc(torch.autograd.Function):
 		return y
 
 	@staticmethod
-	@once_differentiable
+	@first_derivative_only
 	def backward(ctx, dy):
 		x, w, w1, w2, total = ctx.saved_tensors
 		grads = _backward(dy.contiguous(), x, w, w1, w2, total, ctx.dilation,
@@ -493,7 +495,7 @@ class HeadFunc(torch.autograd.Function):
 		return y
 
 	@staticmethod
-	@once_differentiable
+	@first_derivative_only
 	def backward(ctx, dy):
 		x, w, b = ctx.saved_tensors
 		N, L, C = x.shape
@@ -549,11 +551,14 @@ def _stem_kernel(
 	BLOCK_L: tl.constexpr,
 	BLOCK_W: tl.constexpr,
 	BLOCK_C: tl.constexpr,
-	TF32: tl.constexpr
+	TF32: tl.constexpr,
+	WIDE: tl.constexpr
 ):
 	"""The GELU of a same-padded convolution of (N, A, L) input, as (N, L, C)."""
 	pid_l = tl.program_id(0)
 	pid_n = tl.program_id(1)
+	if WIDE:
+		pid_n = pid_n.to(tl.int64)
 	offs = pid_l * BLOCK_L + tl.arange(0, BLOCK_L)[:, None]
 	offs_c = tl.arange(0, BLOCK_C)[None, :]
 
@@ -599,6 +604,10 @@ def stem(x, w, b):
 	N, A, L = x.shape
 	C, _, K = w.shape
 	x, w = x.contiguous(), w.contiguous()
+	# The kernel is compiled for one length. When torch.compile traces the
+	# length as a symbol, an output allocated before it is fixed keeps symbolic
+	# strides, which the blocks cannot read.
+	L = operator.index(L)
 	y = torch.empty((N, L, C), dtype=x.dtype, device=x.device)
 	BLOCK_L, BLOCK_W = (128, 32) if C <= 128 else (64, 16)
 	if N == 1:
@@ -609,7 +618,8 @@ def stem(x, w, b):
 		A * L, L, A, K, C,
 		BLOCK_L=BLOCK_L, BLOCK_W=BLOCK_W,
 		BLOCK_C=max(16, triton.next_power_of_2(C)),
-		TF32=_has_tf32(x.device.index), num_warps=4
+		TF32=_has_tf32(x.device.index),
+		WIDE=needs_wide_positions(N, L, max(A, C)), num_warps=4
 	)
 	return y
 
@@ -672,7 +682,7 @@ class StemFunc(torch.autograd.Function):
 		return (y + b.to(torch.float32)).to(x.dtype).view(N, L, C)
 
 	@staticmethod
-	@once_differentiable
+	@first_derivative_only
 	def backward(ctx, dy):
 		x, w, b = ctx.saved_tensors
 		C, A, K = w.shape

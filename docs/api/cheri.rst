@@ -197,9 +197,9 @@ hidden tile a divisor of ``expansion * n_filters``. On an H200 both
 kernels take fixed settings instead, from ``_FWD_INF_H200_SETTINGS`` for
 the second, when it has an entry for the width, and from
 ``_FWD_INF_H200_SINGLE_SETTINGS`` for a batch of one with more than 128
-filters. They run at the speed of
-the autotuned settings without the autotuning: the first call of the
-default model took 5 seconds rather than 47 with an empty Triton cache.
+filters. They run at the speed of the autotuned settings without the
+autotuning: the first call of the default model took 5 seconds rather
+than 47 with an empty Triton cache.
 
 
 Training function
@@ -222,7 +222,9 @@ public API, but the behavior is observable:
 * It adds up the same terms as the module path in another order, so the
   two differ by floating-point rounding. :doc:`/architecture` gives the
   error of each against float64.
-* A second derivative through it raises an error.
+* A second derivative through it raises an error, as it does through the
+  module path on a GPU. Move the model and its input to the CPU for
+  Hessians and gradient penalties.
 
 :class:`~cherimoya.Cherimoya` runs its stem and its profile head as
 matrix products under the same conditions, when no module of the model

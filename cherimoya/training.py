@@ -31,12 +31,12 @@ from sklearn.metrics import average_precision_score
 from sklearn.metrics import roc_auc_score
 
 from bpnetlite.logging import Logger
-from torch.optim import Muon
 from torch.optim.lr_scheduler import ConstantLR
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.optim.lr_scheduler import LinearLR
 from torch.optim.lr_scheduler import SequentialLR
 
+from ._muon import _BatchedMuon
 from .cherimoya import EMA
 from .cherimoya import _group_depths
 from .io import ShardedEpochSampler
@@ -379,7 +379,8 @@ class CherimoyaModule(lightning.LightningModule):
 	def configure_optimizers(self):
 		muon_params, adam_params, lw_params = _split_parameters(self.model)
 
-		muon = Muon(muon_params, lr=self.muon_lr, weight_decay=self.muon_wd)
+		muon = _BatchedMuon(muon_params, lr=self.muon_lr,
+			weight_decay=self.muon_wd)
 		adam = torch.optim.AdamW(adam_params, lr=self.adam_lr,
 			weight_decay=self.adam_wd)
 		lw = torch.optim.SGD(lw_params, lr=self.lw_lr, weight_decay=self.lw_wd,

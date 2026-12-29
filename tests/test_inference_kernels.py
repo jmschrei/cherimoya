@@ -199,6 +199,18 @@ def test_replaced_gelu_and_long_heads_run_as_modules():
 		assert not many._can_use_products(X, None)
 
 
+@pytest.mark.parametrize("training, grad", [(False, False), (True, False),
+	(True, True)])
+@pytest.mark.parametrize("difference", [-300, -1, 1, 50])
+def test_control_tracks_of_another_length_raise(difference, training, grad):
+	model = _model(n_control_tracks=2).train(training)
+	X = _sequences(2, 1500).cuda()
+	X_ctl = torch.rand(2, 2, 1500 + difference, device="cuda")
+	with torch.set_grad_enabled(grad):
+		with pytest.raises(RuntimeError, match="Sizes of tensors must match"):
+			model(X, X_ctl)
+
+
 def test_gradients_in_evaluation_mode_use_the_module_path():
 	model = _model()
 	X = _sequences(2, 400).cuda()
@@ -250,3 +262,36 @@ def test_batch_sizes_share_a_compiled_graph():
 		capture_output=True, text=True)
 	assert result.stdout.strip().endswith("ok"), result.stderr[-2000:]
 	assert "assuming every input is mutated" not in result.stderr
+
+
+COMPILED_LENGTHS = """
+import torch
+from cherimoya import Cherimoya
+
+def build(n_filters, **kwargs):
+	return Cherimoya(n_filters=n_filters, n_layers=2, expansion=1,
+		signal_groups=[1], trimming=100, verbose=False, random_state=0,
+		**kwargs).cuda().eval()
+
+for n_filters in 64, 40, 17:
+	compiled = build(n_filters, compile_mode="default")
+	eager = build(n_filters, compile=False)
+	for n, length in (8, 900), (8, 500), (1, 500), (3, 500), (1, 700), (2, 900):
+		idxs = torch.randint(0, 4, (n, length), device="cuda")
+		X = torch.nn.functional.one_hot(idxs, 4).float().transpose(1, 2)
+		with torch.no_grad():
+			y, expected = compiled(X)[0], eager(X)[0]
+		assert y.shape == expected.shape
+		assert (y - expected).norm() / expected.norm() < 2e-3
+print("ok")
+"""
+
+
+def test_compiled_predictions_at_several_lengths():
+	"""The second length makes the compiler treat the length as symbolic."""
+
+	env = {k: v for k, v in os.environ.items()
+		if k not in ("TORCH_COMPILE_DISABLE", "TORCHDYNAMO_DISABLE")}
+	result = subprocess.run([sys.executable, "-c", COMPILED_LENGTHS], env=env,
+		capture_output=True, text=True)
+	assert result.stdout.strip().endswith("ok"), result.stderr[-2000:]
