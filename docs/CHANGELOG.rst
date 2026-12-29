@@ -16,6 +16,18 @@ Documentation
 Attribution
 ~~~~~~~~~~~
 
+* :func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis` predicts
+  every single-base substitution of each sequence, for the log-counts, the
+  profile or its negative entropy. It has a fast path that runs the model
+  once per sequence and computes only what each edit changes, about 3 times
+  faster on an H200 than running a trained 128-filter model on every edited
+  sequence in float32. By default both paths are timed and compared on the
+  first sequence, and the faster one is used. The fast path is an
+  approximation. On 18 trained models, the relative L2 distance of its
+  effects from float64's was lower than that of the model's own in float32,
+  float16 or bfloat16.
+  ``fast=False`` gives the result of tangermeme's
+  ``saturation_mutagenesis``, which ``cherimoya attribute`` still calls.
 * :func:`cherimoya.pisa.pisa` computes PISA attributions of a Cherimoya
   model's profile logits for one channel: for every output position, the
   DeepLIFT/SHAP attributions of the logit there to every input
@@ -49,6 +61,23 @@ Attribution
   of model size and sequence length in one process. Every later one
   reached PyTorch's recompile limit, so the call warned and used
   tangermeme's slower path.
+
+Variant effects
+~~~~~~~~~~~~~~~
+
+* :func:`cherimoya.variant_effect.variant_effect` scores the substitutions,
+  insertions and deletions of a VCF or a DataFrame by how much they change
+  the predicted log-counts. An insertion or deletion keeps both flanks, so
+  the two sequences differ in length. For at least 12,288 variants on a GPU
+  it can take a fast path, in which nearby variants share the activations of
+  the reference: 453,748 variants of chromosome 22 took about 3.5 seconds on an
+  H200 with a trained 128-filter model, about 6 times faster than its exact
+  path. The fast path is an approximation. Its relative L2 distance from the
+  exact path's effects had a median of 0.10 and a maximum of 0.19 over 164
+  trained models. Each call
+  measures it on 1,024 variants and falls back to the exact path, with a
+  warning, when it is above 0.25. ``fast=False`` always takes the exact path,
+  whose Triton kernels predict sequences of different lengths in one batch.
 
 Training
 ~~~~~~~~
@@ -131,6 +160,10 @@ Training
   channel. The ``figwig`` requirement is now 0.4.0. ``cherimoya
   pipeline`` checks that each named track is in its file before it starts.
 
+* A model that was made inside ``torch.inference_mode()`` and then moved to
+  another device, or converted to another dtype, outside of it works like
+  any other. Switching it to evaluation mode raised ``RuntimeError:
+  Inference tensors do not track version counter``.
 * Predictions and training steps on a GPU work for batches with more than
   2\ :sup:`31` values per tensor, the number of sequences times the
   length times the number of filters: more than 7,936 sequences of 2,114

@@ -402,6 +402,95 @@ def test_cheri_block_no_grad_matches_grad_cuda_n_filters_128():
 	assert diff <= 1e-4, f"max-abs-diff={diff}"
 
 
+def _made_in_inference_mode():
+	"""A model made in inference mode, and the same one made without it."""
+
+	kwargs = dict(n_filters=16, n_layers=2, compile=False, verbose=False,
+		random_state=0)
+	with torch.inference_mode():
+		model = Cherimoya(**kwargs)
+	return model, Cherimoya(**kwargs)
+
+
+def _two_sequences(device="cpu"):
+	X = torch.zeros(2, 4, 2114, device=device)
+	X[0, 1], X[1, 2, ::2] = 1, 1
+	return X
+
+
+@pytest.mark.parametrize("run_in", [torch.no_grad, torch.inference_mode])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_model_made_in_inference_mode_and_converted(run_in, wrapped):
+	"""Converted to float64 and back, itself or as a part of another module."""
+
+	model, expected = _made_in_inference_mode()
+	module = torch.nn.Sequential(model) if wrapped else model
+	module.double().float().eval()
+	X = _two_sequences()
+	with run_in():
+		y = model(X)
+	with torch.no_grad():
+		for y_, expected_ in zip(y, expected.eval()(X)):
+			assert torch.equal(y_, expected_)
+
+
+def test_a_model_made_in_inference_mode_and_converted_can_train():
+	model, expected = _made_in_inference_mode()
+	models = model.double().float(), expected
+	X = _two_sequences()
+	for m in models:
+		profile, logcounts = m.train()(X)
+		(profile.square().mean() + logcounts.sum()).backward()
+		torch.optim.SGD(m.parameters(), lr=0.01).step()
+	for w, w_ in zip(*(m.parameters() for m in models)):
+		# The loss does not use the parameters that weight the two losses.
+		assert w.requires_grad and (w.grad is None) == (w_.grad is None)
+		assert w.grad is None or torch.equal(w.grad, w_.grad)
+		assert torch.equal(w, w_)
+
+
+def test_a_model_converted_in_inference_mode():
+	"""Its weights stay inference tensors, as PyTorch makes them."""
+
+	model, expected = _made_in_inference_mode()
+	X = _two_sequences()
+	with torch.inference_mode():
+		y = model.double().float().eval()(X)
+		assert all(w.is_inference() for w in model.parameters())
+	with torch.no_grad():
+		for y_, expected_ in zip(y, expected.eval()(X)):
+			assert torch.equal(y_, expected_)
+
+
+def test_a_block_made_in_inference_mode_and_converted():
+	with torch.inference_mode():
+		block = CheriBlock(n_filters=8, dilation=2)
+	block.double().eval()
+	x = torch.randn(2, 64, 8, dtype=torch.float64)
+	with torch.no_grad():
+		assert torch.isfinite(block(x)).all()
+
+
+def test_a_conversion_keeps_the_parameters():
+	"""An optimizer made before the conversion still holds them."""
+
+	model = Cherimoya(n_filters=16, n_layers=2, compile=False, verbose=False)
+	before = list(model.parameters())
+	model.double()
+	assert all(a is b for a, b in zip(before, model.parameters()))
+
+
+@pytest.mark.cuda
+@pytest.mark.triton
+def test_a_model_made_in_inference_mode_and_moved_cuda():
+	model, expected = _made_in_inference_mode()
+	model, expected = model.cuda().eval(), expected.cuda().eval()
+	X = _two_sequences("cuda")
+	with torch.no_grad():
+		for y, expected_ in zip(model(X), expected(X)):
+			assert torch.equal(y, expected_)
+
+
 @pytest.mark.cuda
 @pytest.mark.triton
 def test_cheri_block_load_state_dict_invalidates_cache_cuda():
