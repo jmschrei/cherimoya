@@ -862,9 +862,10 @@ def test_optimizer_routing_is_stable_without_control_tracks():
 
 #	Runs that fail or are stopped
 
-@pytest.mark.parametrize("bad_epoch,saved", [(0, False), (2, True)])
-def test_fit_stops_when_the_model_predicts_nan(tmp_path, monkeypatch,
-	bad_epoch, saved):
+@pytest.mark.parametrize("bad_epoch,saved,value", [(0, False, "nan"),
+	(0, False, "inf"), (2, True, "nan")])
+def test_fit_stops_when_the_model_predicts_nan_or_inf(tmp_path, monkeypatch,
+	bad_epoch, saved, value):
 	"""A NaN Pearson counts as 0, which in the first epoch would make NaN
 	weights the best so far."""
 
@@ -872,7 +873,7 @@ def test_fit_stops_when_the_model_predicts_nan(tmp_path, monkeypatch,
 
 	def diverge(self):
 		if self.current_epoch == bad_epoch:
-			self.ema.shadow["linear.bias"].fill_(float("nan"))
+			self.ema.shadow["linear.bias"].fill_(float(value))
 		original(self)
 
 	monkeypatch.setattr(CherimoyaModule, "on_validation_epoch_start", diverge)
@@ -922,6 +923,26 @@ def test_sigterm_ends_a_fit_with_a_failing_exit_code(tmp_path, monkeypatch,
 	assert ("run.resume.ckpt" in _files(tmp_path)) == resume
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_data_loader_worker_killed_with_the_fit(tmp_path, monkeypatch,
+	stopped):
+	"""A scheduler signals the workers too, whose end PyTorch reports as a
+	`RuntimeError`. Without a SIGTERM to the fit it is an error as usual."""
+
+	def fail(self, batch, batch_idx):
+		if stopped:
+			os.kill(os.getpid(), signal.SIGTERM)
+		raise RuntimeError("DataLoader worker is killed by signal")
+
+	monkeypatch.setattr(CherimoyaModule, "training_step", fail)
+
+	with pytest.raises(SystemExit if stopped else RuntimeError) as error:
+		_resumable_fit(tmp_path, resume=False)
+
+	if stopped:
+		assert error.value.code == 143
+
+
 def test_fit_creates_the_folder_of_the_model_name(tmp_path):
 	_resumable_fit(tmp_path / "new" / "folder", resume=False, max_epochs=1)
 
@@ -958,6 +979,18 @@ def test_a_model_can_be_fit_again_after_fixed_loss_weights(tmp_path):
 	before = model.lw0.detach().clone()
 	fit(model, training_data, X_valid, y_valid, **kwargs)
 	assert not torch.equal(model.lw0, before)
+
+
+def test_a_refused_fit_does_not_freeze_the_loss_balancing_weights(tmp_path):
+	model = _model([1])
+	training_data, X_valid, y_valid, _ = _data([1], 4)
+	model.name = str(tmp_path / "run")
+
+	with pytest.raises(ValueError, match="fewer than one batch"):
+		fit(model, training_data, X_valid, y_valid, loss_weights=(1, 1),
+			batch_size=1000)
+
+	assert model.lw0.requires_grad and model.lw1.requires_grad
 
 
 def test_fit_leaves_frozen_loss_balancing_weights_alone(tmp_path):
