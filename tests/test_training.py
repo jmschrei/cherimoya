@@ -4,6 +4,7 @@
 import contextlib
 import gc
 import os
+import signal
 import warnings
 
 import numpy
@@ -859,6 +860,121 @@ def test_optimizer_routing_is_stable_without_control_tracks():
 			assert names[name] == ['adam'], f"{name} -> {names[name]}"
 
 
+#	Runs that fail or are stopped
+
+@pytest.mark.parametrize("bad_epoch,saved", [(0, False), (2, True)])
+def test_fit_stops_when_the_model_predicts_nan(tmp_path, monkeypatch,
+	bad_epoch, saved):
+	"""A NaN Pearson counts as 0, which in the first epoch would make NaN
+	weights the best so far."""
+
+	original = CherimoyaModule.on_validation_epoch_start
+
+	def diverge(self):
+		if self.current_epoch == bad_epoch:
+			self.ema.shadow["linear.bias"].fill_(float("nan"))
+		original(self)
+
+	monkeypatch.setattr(CherimoyaModule, "on_validation_epoch_start", diverge)
+
+	message = "best earlier epoch" if saved else "No checkpoint was saved"
+	with pytest.raises(RuntimeError, match="after epoch {}.*{}".format(
+		bad_epoch, message)):
+		_resumable_fit(tmp_path, resume=False)
+
+	assert ("run.torch" in _files(tmp_path)) == saved
+	if saved:
+		model = Cherimoya.load(str(tmp_path / "run.torch"), device="cpu")
+		assert all(p.isfinite().all() for p in model.parameters())
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_fit_refuses_a_validation_signal_that_is_not_finite(tmp_path, value):
+	model = _model([1])
+	training_data, X_valid, y_valid, _ = _data([1], 4)
+	model.name = str(tmp_path / "run")
+	y_valid[3, 0, 5] = value
+
+	with pytest.raises(ValueError, match="validation signal"):
+		fit(model, training_data, X_valid, y_valid, max_epochs=1,
+			accelerator='cpu', batch_size=BATCH_SIZE, num_workers=0)
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_sigterm_ends_a_fit_with_a_failing_exit_code(tmp_path, monkeypatch,
+	capsys, resume):
+	original = CherimoyaModule.on_train_epoch_start
+
+	def terminate(self):
+		original(self)
+		if self.current_epoch == 1:
+			os.kill(os.getpid(), signal.SIGTERM)
+
+	monkeypatch.setattr(CherimoyaModule, "on_train_epoch_start", terminate)
+
+	with pytest.raises(SystemExit) as error:
+		_resumable_fit(tmp_path, resume=resume)
+
+	assert error.value.code == 143
+	message = capsys.readouterr().err
+	assert "stopped by SIGTERM" in message
+	assert ("run.resume.ckpt" in message) == resume
+	assert ("run.resume.ckpt" in _files(tmp_path)) == resume
+
+
+def test_fit_creates_the_folder_of_the_model_name(tmp_path):
+	_resumable_fit(tmp_path / "new" / "folder", resume=False, max_epochs=1)
+
+	assert "run.log" in _files(tmp_path / "new" / "folder")
+
+
+@pytest.mark.parametrize("n_peaks", [2, 3])
+def test_fit_warns_about_fewer_than_three_validation_peaks(tmp_path, n_peaks):
+	labels = torch.zeros(7)
+	labels[:n_peaks] = 1
+
+	with warnings.catch_warnings(record=True) as caught:
+		warnings.simplefilter("always")
+		_resumable_fit(tmp_path, resume=False, max_epochs=1,
+			labels_valid=labels)
+
+	assert any("validation set has 2 peaks" in str(w.message)
+		for w in caught) == (n_peaks == 2)
+
+
+def test_a_model_can_be_fit_again_after_fixed_loss_weights(tmp_path):
+	"""Fixed loss weights stop the gradient of `lw0` and `lw1` for that fit
+	alone."""
+
+	model = _model([1])
+	training_data, X_valid, y_valid, _ = _data([1], 4)
+	model.name = str(tmp_path / "run")
+	kwargs = dict(max_epochs=1, accelerator='cpu', batch_size=BATCH_SIZE,
+		num_workers=0)
+
+	fit(model, training_data, X_valid, y_valid, loss_weights=(1, 1), **kwargs)
+	assert model.lw0.requires_grad and model.lw1.requires_grad
+
+	before = model.lw0.detach().clone()
+	fit(model, training_data, X_valid, y_valid, **kwargs)
+	assert not torch.equal(model.lw0, before)
+
+
+def test_fit_leaves_frozen_loss_balancing_weights_alone(tmp_path):
+	model = _model([1])
+	training_data, X_valid, y_valid, _ = _data([1], 4)
+	model.name = str(tmp_path / "run")
+	model.lw0.requires_grad = model.lw1.requires_grad = False
+	before = model.lw0.clone(), model.lw1.clone()
+
+	fit(model, training_data, X_valid, y_valid, max_epochs=1,
+		accelerator='cpu', batch_size=BATCH_SIZE, num_workers=0)
+
+	assert torch.equal(model.lw0, before[0])
+	assert torch.equal(model.lw1, before[1])
+	assert not model.lw0.requires_grad and not model.lw1.requires_grad
+
+
 #	Resuming a fit
 
 RESUME_EPOCHS = 4
@@ -1029,8 +1145,10 @@ def test_a_fit_that_died_writing_its_final_checkpoint_still_finishes(tmp_path,
 	_assert_same_run(whole, resumed)
 
 
-def test_resume_leaves_no_resume_file_when_a_fit_finishes(tmp_path):
-	_resumable_fit(tmp_path)
+@pytest.mark.parametrize("max_epochs", [1, RESUME_EPOCHS])
+def test_resume_leaves_no_resume_file_when_a_fit_finishes(tmp_path,
+	max_epochs):
+	_resumable_fit(tmp_path, max_epochs=max_epochs)
 
 	assert _files(tmp_path) == ["run.detailed.log", "run.final.torch",
 		"run.log", "run.torch"]

@@ -66,7 +66,7 @@ separately. Nothing to fix.
 
 ## "Training loss is NaN"
 
-By likelihood:
+`fit` stops with `Training diverged: the model predicts NaN after epoch N`. By likelihood:
 1. **Mismatched strand counts** — stranded data passed flat (or unstranded data
    as a pair) gives `y` the wrong shape. Compare the number of signal files with
    the grouping the user intends. Confirm a stranded `(+, -)` pair

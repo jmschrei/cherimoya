@@ -28,6 +28,7 @@ from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.plugins.io import TorchCheckpointIO
 from lightning.pytorch.strategies import DDPStrategy
 from lightning.pytorch.utilities import move_data_to_device
+from lightning.pytorch.utilities.exceptions import SIGTERMException
 from sklearn.metrics import average_precision_score
 from sklearn.metrics import roc_auc_score
 
@@ -340,7 +341,7 @@ class CherimoyaModule(lightning.LightningModule):
 		if loss_weights is not None:
 			self.model.lw0.requires_grad = False
 			self.model.lw1.requires_grad = False
-		self._lw_frozen = loss_weights is not None
+		self._lw_frozen = not self.model.lw0.requires_grad
 
 		self.ema = None
 		self.final_checkpoint = None
@@ -660,6 +661,19 @@ class CherimoyaModule(lightning.LightningModule):
 		y_hat_logcounts = self._gather_rows(y_hat_logcounts)
 		observed = self._gather_rows(observed)
 
+		if not observed.isfinite().all():
+			raise ValueError("The validation signal has NaN or infinite values.")
+
+		# The Pearsons below turn NaN into 0, which in the first epoch would
+		# save these weights as the best so far.
+		if y_hat_logcounts.isnan().any():
+			raise RuntimeError("Training diverged: the model predicts NaN after "
+				"epoch {0}. Check the training signal and controls for NaN, "
+				"infinite or extreme values, or lower the learning rates. "
+				"{1}".format(self.current_epoch, "No checkpoint was saved."
+					if self._best_valid == float("-inf") else "{}.torch holds "
+					"the best earlier epoch.".format(self.model.name)))
+
 		count_pearson = calculate_performance_measures(
 			torch.zeros(*observed[peaks].shape, 1),
 			observed[peaks].unsqueeze(-1), y_hat_logcounts[peaks],
@@ -853,7 +867,11 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 	one profile Pearson, count Pearson, AUROC and AUPRC column per signal
 	group. The validation measures that use negatives are NaN unless
 	``labels_valid`` (see :class:`CherimoyaModule`) marks some examples as
-	negatives.
+	negatives. The folder of ``model.name`` is created if it does not exist.
+
+	A ``RuntimeError`` is raised if the model predicts NaN in a validation
+	pass. If the process receives SIGTERM, training stops after the current
+	step and ``SystemExit`` is raised with code 143.
 
 	With ``resume=True`` a fifth file, ``{name}.resume.ckpt``, is rewritten
 	at the end of every epoch and removed when the run finishes. It is not
@@ -942,6 +960,9 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		raise ValueError("dtype must be one of {}, got {!r}".format(
 			list(_PRECISION), dtype))
 
+	loss_balance = (model.lw0, model.lw1)
+	requires_grad = [weight.requires_grad for weight in loss_balance]
+
 	module = CherimoyaModule(model, training_data, X_valid, y_valid,
 		X_ctl_valid=X_ctl_valid, verbose=verbose, **kwargs)
 
@@ -954,9 +975,16 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 			"batch of {}, so no training step could be taken.".format(
 				len(training_data), module.batch_size))
 
+	n_peaks = int((module.labels_valid == 1).sum())
+	if n_peaks < 3:
+		warnings.warn("The validation set has {} peaks. The best epoch is chosen "
+			"by a correlation across them, which needs at least 3 to be "
+			"meaningful.".format(n_peaks))
+
 	name = model.name
 	module.final_checkpoint = "{}.final.torch".format(name)
 	directory = os.path.dirname(name) or os.getcwd()
+	os.makedirs(directory, exist_ok=True)
 
 	checkpoint = ModelCheckpoint(dirpath=directory,
 		filename=os.path.basename(name), monitor='valid_count_pearson',
@@ -1002,11 +1030,25 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 				enable_model_summary=False, default_root_dir=directory)
 			trainer.fit(module, ckpt_path=resume_file if resume
 				and os.path.exists(resume_file) else None)
+	except SIGTERMException as exception:
+		# Lightning leaves the code unset, with which the process exits 0.
+		exception.code = 143
+		if module.global_rank == 0:
+			print("Training was stopped by SIGTERM before it finished.{}".format(
+				" Run the same command again to continue from {}.".format(
+				resume_file) if resume and os.path.exists(resume_file) else ""),
+				file=sys.stderr)
+		raise
 	finally:
+		# Fixed loss weights turn these off for this fit alone.
+		for weight, value in zip(loss_balance, requires_grad):
+			weight.requires_grad = value
+
 		for logger, level in zip(loggers, levels):
 			logger.setLevel(level)
 
-	if resume and trainer.is_global_zero:
+	# A run of one epoch never writes the file.
+	if resume and trainer.is_global_zero and os.path.exists(resume_file):
 		os.remove(resume_file)
 
 	return trainer

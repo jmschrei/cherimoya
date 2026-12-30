@@ -244,6 +244,22 @@ Training
   recording failed if Python's garbage collector freed a compiled kernel
   during it. These weights now keep their place between epochs, and the
   collector does not run during a compiled forward or its backward.
+* ``fit`` raises an error when the model predicts NaN after an epoch.
+  A NaN correlation counted as 0, so a run that diverged in its first
+  epoch saved NaN weights as the best model and trained to the end. It
+  also raises when the validation signal has NaN or infinite values, and
+  warns when the validation set has fewer than three peaks, for which the
+  correlation that chooses the checkpoint is not meaningful.
+* A ``fit`` or ``pipeline`` stopped by SIGTERM while training exits with
+  code 143 and says so. It exited with 0 and no message, so schedulers and
+  workflow managers took the run as finished.
+* ``fit`` with ``resume=True`` and one epoch finishes. It raised
+  ``FileNotFoundError`` after training, before the CLI's evaluation.
+* A model fit with ``loss_weights`` can be fit again without them, and a
+  model whose ``lw0`` does not require a gradient can be fit. Both raised
+  ``AttributeError`` in the first training step.
+* ``fit`` creates the folder of the model's name when it does not exist,
+  rather than failing after the first epoch.
 
 Prediction
 ~~~~~~~~~~

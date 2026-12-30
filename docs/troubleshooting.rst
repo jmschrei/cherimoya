@@ -149,8 +149,8 @@ one batch through the model before timing anything you care about.
 Training loss is NaN
 --------------------
 
-Symptom: ``profile_loss`` or ``count_loss`` becomes ``nan`` partway
-through an epoch, or the validation metrics are ``nan``.
+Symptom: ``fit`` stops with ``Training diverged: the model predicts NaN
+after epoch N``.
 
 The most common causes, in order:
 
