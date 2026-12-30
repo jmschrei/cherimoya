@@ -9,6 +9,7 @@ Background:
 	back-compat and forward parity.
 """
 
+import copy
 import gc
 import inspect
 
@@ -226,6 +227,37 @@ def test_subclass_super_forward_resolution():
 	assert model.called == 1
 	assert torch.isfinite(y_prof).all()
 	assert torch.isfinite(y_count).all()
+
+
+@pytest.mark.parametrize("compile", [False, True])
+def test_a_copy_runs_its_own_weights(compile):
+	model = Cherimoya(**_tiny_kwargs(), compile=compile).eval()
+	X = torch.randn(1, 4, _input_window_for(model))
+
+	with torch.no_grad():
+		y = model(X)[1]
+		copied = copy.deepcopy(model)
+		assert torch.equal(copied(X)[1], y)
+
+		copied.linear.bias += 5
+		assert torch.allclose(copied(X)[1], y + 5)
+		assert torch.equal(model(X)[1], y)
+
+	assert copied._compile_mode == model._compile_mode
+
+
+@pytest.mark.triton
+def test_a_compiled_copy_runs_its_own_weights_cuda(dynamo_enabled):
+	model = Cherimoya(**_tiny_kwargs(n_filters=32), compile_mode="default"
+		).cuda().eval()
+	X = torch.randn(1, 4, _input_window_for(model), device="cuda")
+
+	with torch.no_grad():
+		y = model(X)[1].clone()
+		copied = copy.deepcopy(model)
+		copied.linear.bias += 5
+		assert torch.allclose(copied(X)[1], y + 5, atol=1e-4)
+		assert torch.allclose(model(X)[1], y, atol=1e-4)
 
 
 _CUDA_KWARGS = dict(n_filters=32, n_layers=2)

@@ -30,6 +30,42 @@ def test_model_without_blocks(training, grad):
 	assert y_counts.shape == (2, 1)
 
 
+class _CustomBlock(torch.nn.Module):
+	"""A block that shares nothing with `CheriBlock` but its shapes."""
+
+	def __init__(self, n_filters, dilation):
+		super().__init__()
+		self.conv = torch.nn.Conv1d(n_filters, n_filters, 3,
+			padding=dilation, dilation=dilation)
+
+	def forward(self, X):
+		return X + self.conv(X.transpose(1, 2)).transpose(1, 2)
+
+
+class _CustomModel(Cherimoya):
+	def __init__(self, *args, **kwargs):
+		super().__init__(*args, **kwargs)
+		self.blocks = torch.nn.ModuleList([_CustomBlock(self.n_filters, 2**i)
+			for i in range(self.n_layers)])
+
+
+def test_a_model_with_custom_blocks_runs_in_both_modes(tmp_path,
+	small_model_kwargs):
+	"""The backbone customization that the architecture page describes."""
+
+	model = _CustomModel(**small_model_kwargs, compile=False)
+	X = torch.randn(2, 4, _input_window_for(model))
+	y = model(X)
+
+	model.eval()
+	path = str(tmp_path / "custom.torch")
+	model.save(path)
+	loaded = _CustomModel.load(path, compile=False).eval()
+	for y_hat in model(X), loaded(X):
+		assert torch.allclose(y_hat[0], y[0])
+		assert torch.allclose(y_hat[1], y[1])
+
+
 def test_default_construction():
 	model = Cherimoya(verbose=False)
 	assert model.n_filters == 128

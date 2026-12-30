@@ -333,10 +333,24 @@ class Cherimoya(torch.nn.Module):
 		# `super().forward(...)`.
 		self._compile      = bool(compile)
 		self._compile_mode = compile_mode
+		self._set_forward_fn()
+
+	def _set_forward_fn(self):
 		self._forward_fn = (
 			torch.compile(self._forward_impl, mode=self._compile_mode)
 			if self._compile else self._forward_impl
 		)
+
+	def __getstate__(self):
+		# The compiled forward runs the weights of the model it was made from,
+		# so `copy.deepcopy` leaves it out and the copy makes its own.
+		state = self.__dict__.copy()
+		del state['_forward_fn']
+		return state
+
+	def __setstate__(self, state):
+		super().__setstate__(state)
+		self._set_forward_fn()
 
 	def _init_kwargs(self):
 		"""Return the kwargs needed to reconstruct this model."""
@@ -460,8 +474,8 @@ class Cherimoya(torch.nn.Module):
 			return self._forward_fn(X, X_ctl)
 
 		for block in self.blocks:
-			if (not block.training and block._eval_cache_version
-				!= block._weight_versions()):
+			if (isinstance(block, CheriBlock) and not block.training
+				and block._eval_cache_version != block._weight_versions()):
 				block.train(False)
 
 		with _paused_gc() if self._compile else contextlib.nullcontext():

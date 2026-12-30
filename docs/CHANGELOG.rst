@@ -269,6 +269,14 @@ Prediction
   ratios 1.21 and 1.20.
 * The ``state_dict`` of a model with bfloat16 weights has the same keys in
   evaluation mode as in training mode. Each block added ``_w1_eval_bf16``.
+* A copy of a compiled model, from ``copy.deepcopy``, runs its own weights.
+  It ran the original's, so editing the weights of the copy did not change
+  its predictions, with the default of ``compile=True``. In evaluation mode
+  on a GPU, a copied block could also use the original's cached weights after
+  as many in-place edits as the original had seen, compiled or not.
+* A model whose ``blocks`` are not :class:`cherimoya.CheriBlock`, as
+  :doc:`architecture` describes, runs in evaluation mode. It raised
+  ``AttributeError``, so ``fit`` failed at its first validation.
 
 Command line
 ~~~~~~~~~~~~

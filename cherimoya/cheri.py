@@ -1152,6 +1152,13 @@ class CheriBlock(torch.nn.Module):
 		self._eval_memory = None
 		return self
 
+	def __setstate__(self, state):
+		# The version counters of a copy's weights start again from 0, so later
+		# edits could bring them back to the original's and make the cache look
+		# current.
+		super().__setstate__(state)
+		self._eval_cache_version = None
+
 	def train(self, mode=True):
 		"""Set training mode and (un)populate the eval-time bf16 cache.
 
