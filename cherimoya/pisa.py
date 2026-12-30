@@ -20,8 +20,11 @@ sequence in float32 for a model with the default trimming over 2,114 bp.
 
 from __future__ import annotations
 
+import contextlib
 import time
 import warnings
+
+from numbers import Integral
 
 import numpy
 import torch
@@ -31,12 +34,15 @@ from tangermeme.ersatz import dinucleotide_shuffle
 from tangermeme.utils import validate_input
 
 from ._pisa_engine import Engine
-from .cherimoya import Cherimoya
 from .deep_lift_shap import _CHECK_PEARSON_MIN
 from .deep_lift_shap import _CHECK_REL_L2_MAX
 from .deep_lift_shap import _agreement
+from .deep_lift_shap import _can_use_fast_path
 from .deep_lift_shap import attribution_ops
 from .wrappers import ControlWrapper
+from .wrappers import _check_model
+from .wrappers import _outside_inference_mode
+from .wrappers import _running_on
 
 
 _CHECK_SEQUENCES = 2
@@ -73,7 +79,7 @@ def _check_channel(model, channel):
 	profile channels."""
 
 	n_channels = sum(model.signal_groups)
-	if (isinstance(channel, bool) or not isinstance(channel, int)
+	if (isinstance(channel, bool) or not isinstance(channel, Integral)
 			or not 0 <= channel < n_channels):
 		raise ValueError("channel must be an int in [0, {}) for a model with "
 			"signal_groups={}, got {!r}".format(n_channels,
@@ -106,8 +112,9 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 	rounding, which on a GPU is the rounding of TF32, which ``import
 	cherimoya`` turns on for matrix products.
 
-	The fast path is used when `fast` is True, `model` is a `Cherimoya` with
-	float32 parameters, `X` is a tensor of more than two sequences, and
+	The fast path is used when `fast` is True, `model` is a `Cherimoya`
+	without hooks that has float32 parameters and is not called under
+	`torch.autocast`, `X` is a tensor of more than two sequences, and
 	`references` is `dinucleotide_shuffle` or a tensor. All of `X` and the
 	references are then checked as tangermeme checks them, so an unknown
 	character raises before either path runs, and the first two sequences
@@ -192,8 +199,14 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 		model.trimming``, the length of the profile the model predicts.
 	"""
 
+	_check_model(model)
 	_check_channel(model, channel)
+	model = _outside_inference_mode(model)
 	wrapper = _ProfileChannelWrapper(model, channel)
+	if device is None:
+		device = "cuda" if torch.cuda.is_available() else "cpu"
+	X = _outside_inference_mode(X)
+	references = _outside_inference_mode(references)
 	threshold = float("inf") if warning_threshold is None else warning_threshold
 	given = isinstance(references, torch.Tensor)
 	dtype = next(model.parameters()).dtype
@@ -201,15 +214,22 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 	# tangermeme's pisa takes gradients with respect to X and the references
 	# as they are given, so they must be floating point.
 	def default(X_, references_):
-		if isinstance(references_, torch.Tensor):
-			references_ = references_.to(dtype)
+		# tangermeme goes back through one graph several times, which a forward
+		# that was compiled under autocast does not allow.
+		uncompiled = (torch.compiler.set_stance("force_eager")
+			if torch.is_autocast_enabled(torch.device(device).type)
+			else contextlib.nullcontext())
 
-		return tangermeme.pisa.pisa(wrapper, X_.to(dtype),
-			batch_size=batch_size, references=references_,
-			n_shuffles=n_shuffles, hypothetical=True,
-			warning_threshold=threshold,
-			additional_nonlinear_ops=attribution_ops(), device=device,
-			random_state=random_state, verbose=verbose)
+		with uncompiled, _running_on(device):
+			if isinstance(references_, torch.Tensor):
+				references_ = references_.to(dtype)
+
+			return tangermeme.pisa.pisa(wrapper, X_.to(dtype),
+				batch_size=batch_size, references=references_,
+				n_shuffles=n_shuffles, hypothetical=True,
+				warning_threshold=threshold,
+				additional_nonlinear_ops=attribution_ops(), device=device,
+				random_state=random_state, verbose=verbose)
 
 	def default_part(a, b=None):
 		return default(X[a:b], references[a:b] if given else references)
@@ -218,9 +238,8 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 		return attributions if hypothetical else attributions * X.cpu()[:,
 			None]
 
-	float32 = all(p.dtype == torch.float32 for p in model.parameters())
 	n, half = _CHECK_SEQUENCES, _CHECK_SEQUENCES // 2
-	if not (fast and isinstance(model, Cherimoya) and float32
+	if not (fast and _can_use_fast_path(model, device)
 			and isinstance(X, torch.Tensor) and len(X) > n
 			and (references is dinucleotide_shuffle or given)):
 		return finish(default(X, references))
@@ -247,14 +266,12 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 
 	if seconds * (len(X) - half) / (n - half) >= _FAST_MIN_SECONDS:
 		try:
-			if device is None:
-				device = "cuda" if torch.cuda.is_available() else "cpu"
-
-			engine = Engine(model, channel=channel, device=device,
-				n_shuffles=n_shuffles, random_state=random_state,
-				warning_threshold=warning_threshold)
-			attributions = engine.run(X, references if given else None,
-				verbose=verbose).attr
+			with _running_on(device):
+				engine = Engine(model, channel=channel, device=device,
+					n_shuffles=n_shuffles, random_state=random_state,
+					warning_threshold=warning_threshold)
+				attributions = engine.run(X, references if given else None,
+					verbose=verbose).attr
 			pearson, rel_l2 = _agreement(attributions[:n], checked)
 			if pearson >= _CHECK_PEARSON_MIN and rel_l2 <= _CHECK_REL_L2_MAX:
 				return finish(attributions)

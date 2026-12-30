@@ -53,11 +53,15 @@ from ._deep_lift_shap_engine import OUTPUTS
 from .cheri import CONV_NORM_EPS
 from .cheri import FusedDilatedConvNorm
 from .cheri import _cheri_conv
+from .cheri import _has_hooks
 from .cherimoya import Cherimoya
 from .wrappers import ControlWrapper
 from .wrappers import LogCountWrapper
 from .wrappers import NegativeEntropyWrapper
 from .wrappers import ProfileWrapper
+from .wrappers import _check_model
+from .wrappers import _outside_inference_mode
+from .wrappers import _running_on
 
 
 def conv_norm_op(module, grad_input, grad_output):
@@ -223,6 +227,17 @@ def _make_wrapper(model, output, group):
 	return ProfileWrapper(inner, group=group)
 
 
+def _can_use_fast_path(model, device):
+	"""Whether a fast path may stand in for calls to the model. It computes in
+	float32, whatever the caller's autocast, and calls no module, so a hook
+	would not run."""
+
+	return (isinstance(model, Cherimoya)
+		and all(p.dtype == torch.float32 for p in model.parameters())
+		and not _has_hooks(model.modules())
+		and not torch.is_autocast_enabled(torch.device(device).type))
+
+
 def _agreement(ours, stock):
 	"""The lowest Pearson correlation and the highest relative L2 distance,
 	||ours - stock|| / ||stock||, between the attributions of each sequence
@@ -262,9 +277,9 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	cherimoya`` turns on for matrix products.
 
 	The fast path is used when `fast` is True,
-	`model` is a `Cherimoya` that runs in float32, `X` is a tensor of more
-	than four sequences, and `references` is `dinucleotide_shuffle` or a
-	tensor. All of `X` and the references are then checked as tangermeme
+	`model` is a `Cherimoya` without hooks that runs in float32 and not under
+	`torch.autocast`, `X` is a tensor of more than four sequences, and
+	`references` is `dinucleotide_shuffle` or a tensor. All of `X` and the references are then checked as tangermeme
 	checks them, so an unknown character raises before either path runs,
 	and the first four sequences are attributed with the default path, the
 	last two of them timed. When the whole job would take the default path less
@@ -359,17 +374,24 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 		CPU.
 	"""
 
+	_check_model(model)
+	model = _outside_inference_mode(model)
 	wrapper = _make_wrapper(model, output, group)
+	if device is None:
+		device = "cuda" if torch.cuda.is_available() else "cpu"
+	X = _outside_inference_mode(X)
+	references = _outside_inference_mode(references)
 	threshold = float("inf") if warning_threshold is None else warning_threshold
 	given = isinstance(references, torch.Tensor)
 
 	def default(X_, references_):
-		return tangermeme.deep_lift_shap.deep_lift_shap(wrapper, X_,
-			batch_size=batch_size, references=references_,
-			n_shuffles=n_shuffles, hypothetical=True,
-			warning_threshold=threshold,
-			additional_nonlinear_ops=attribution_ops(), dtype=dtype,
-			device=device, random_state=random_state, verbose=verbose)
+		with _running_on(device):
+			return tangermeme.deep_lift_shap.deep_lift_shap(wrapper, X_,
+				batch_size=batch_size, references=references_,
+				n_shuffles=n_shuffles, hypothetical=True,
+				warning_threshold=threshold,
+				additional_nonlinear_ops=attribution_ops(), dtype=dtype,
+				device=device, random_state=random_state, verbose=verbose)
 
 	def default_part(a, b=None):
 		return default(X[a:b], references[a:b] if given else references)
@@ -377,11 +399,10 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	def finish(attributions):
 		return attributions if hypothetical else attributions * X.cpu()
 
-	float32 = dtype in (None, "float32", torch.float32) and all(
-		p.dtype == torch.float32 for p in model.parameters())
 	n, half = _CHECK_SEQUENCES, _CHECK_SEQUENCES // 2
-	if not (fast and isinstance(model, Cherimoya)
-			and float32 and isinstance(X, torch.Tensor) and len(X) > n
+	if not (fast and dtype in (None, "float32", torch.float32)
+			and _can_use_fast_path(model, device)
+			and isinstance(X, torch.Tensor) and len(X) > n
 			and (references is dinucleotide_shuffle or given)):
 		return finish(default(X, references))
 
@@ -407,14 +428,13 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 
 	if seconds * (len(X) - half) / (n - half) >= _FAST_MIN_SECONDS:
 		try:
-			if device is None:
-				device = "cuda" if torch.cuda.is_available() else "cpu"
-
-			engine = Engine(model, output=output, group=group, device=device,
-				n_shuffles=n_shuffles, random_state=random_state,
-				warning_threshold=warning_threshold)
-			attributions = engine.run(X, references if given else None,
-				verbose=verbose).attr
+			with _running_on(device):
+				engine = Engine(model, output=output, group=group,
+					device=device, n_shuffles=n_shuffles,
+					random_state=random_state,
+					warning_threshold=warning_threshold)
+				attributions = engine.run(X, references if given else None,
+					verbose=verbose).attr
 			pearson, rel_l2 = _agreement(attributions[:n], checked)
 			if pearson >= _CHECK_PEARSON_MIN and rel_l2 <= _CHECK_REL_L2_MAX:
 				return finish(attributions)

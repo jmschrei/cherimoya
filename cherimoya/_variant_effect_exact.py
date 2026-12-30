@@ -22,7 +22,6 @@ runs it as its exact path.
 
 import torch
 
-from ._block_kernels import _has_tf32
 from ._variant_effect_engine import not_standard
 from .cheri import CONV_NORM_EPS
 from .cheri import HAS_TRITON
@@ -31,6 +30,7 @@ if HAS_TRITON:
 	import triton
 	import triton.language as tl
 
+	from ._block_kernels import _has_tf32
 	from ._block_kernels import _round_tf32
 	from ._variant_effect_engine import _gelu
 

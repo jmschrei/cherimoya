@@ -23,7 +23,6 @@ an approximation.
 
 from __future__ import annotations
 
-import contextlib
 import time
 import warnings
 
@@ -46,6 +45,8 @@ from .wrappers import LogCountWrapper
 from .wrappers import NegativeEntropyWrapper
 from .wrappers import ProfileWrapper
 from .wrappers import _check_group
+from .wrappers import _check_model
+from .wrappers import _running_on
 
 
 _WRAPPERS = {
@@ -437,6 +438,7 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 		The predictions for each edit.
 	"""
 
+	_check_model(model)
 	if output not in _WRAPPERS:
 		raise ValueError("output must be one of {}.".format(", ".join(
 			"`{}`".format(o) for o in _WRAPPERS)))
@@ -444,17 +446,13 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 	wrapper = _WRAPPERS[output](ControlWrapper(model), group=group)
 	if device is None:
 		device = "cuda" if torch.cuda.is_available() else "cpu"
-
-	# Triton launches kernels on the current device.
 	device = torch.device(device)
-	current = (torch.cuda.device(device) if device.type == "cuda"
-		else contextlib.nullcontext())
 
 	fast = (fast and supports(model) is None and dtype in _TOLERANCES
 		and all(p.dtype == torch.float32 for p in model.parameters())
 		and _is_one_hot(X))
 
-	with current:
+	with _running_on(device):
 		if fast:
 			stop = _check_span(start, end, X.shape[-1])
 			try:

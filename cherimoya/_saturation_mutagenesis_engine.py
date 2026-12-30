@@ -36,6 +36,7 @@ path.
 
 import contextlib
 import math
+import threading
 
 import torch
 import torch.nn.functional as F
@@ -112,17 +113,33 @@ def supports(model):
 	return None
 
 
+_tf32_lock = threading.Lock()
+_tf32_users = 0
+_tf32_before = None
+
+
 @contextlib.contextmanager
 def _without_tf32():
-	"""Run float32 products and convolutions without TF32."""
+	"""Run float32 products and convolutions without TF32.
+
+	The flags are the process's, so with several threads in here the first one
+	in saves them and the last one out restores them."""
+
+	global _tf32_users, _tf32_before
 
 	matmul, cudnn = torch.backends.cuda.matmul, torch.backends.cudnn
-	before = matmul.allow_tf32, cudnn.allow_tf32
-	matmul.allow_tf32 = cudnn.allow_tf32 = False
+	with _tf32_lock:
+		if _tf32_users == 0:
+			_tf32_before = matmul.allow_tf32, cudnn.allow_tf32
+			matmul.allow_tf32 = cudnn.allow_tf32 = False
+		_tf32_users += 1
 	try:
 		yield
 	finally:
-		matmul.allow_tf32, cudnn.allow_tf32 = before
+		with _tf32_lock:
+			_tf32_users -= 1
+			if _tf32_users == 0:
+				matmul.allow_tf32, cudnn.allow_tf32 = _tf32_before
 
 
 def _gelu(x):

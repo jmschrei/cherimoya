@@ -294,6 +294,11 @@ the ``cherimoya`` CLI:
        exact one; the fallback when its effects are wrong or not finite
        or it raises; and, with two GPUs, a GPU that is not the current
        one.
+   * - ``tests/test_analysis_functions.py``
+     - What the attribution functions, ``saturation_mutagenesis`` and
+       ``variant_effect`` share: importing without Triton, wrapped models,
+       ``torch.inference_mode``, hooks, autocasting, threads, numpy
+       integers and, with two GPUs, a GPU that is not the current one.
    * - ``tests/test_utils.py``
      - JSON merge and default-handling helpers.
    * - ``tests/commands/test_fit.py``
