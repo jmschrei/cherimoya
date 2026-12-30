@@ -6,13 +6,19 @@ import os
 import json
 
 
+# The keys of a pipeline section where null is a setting of the step, such as
+# no test evaluation, rather than a request for the pipeline's own value.
+_NULL_IS_A_VALUE = ("chroms", "group", "min_total_steps", "n_loci",
+	"num_threads", "test_chroms", "warning_threshold")
+
+
 def _extract_set(parameters, defaults, name):
 	subparameters = {
 		key: parameters.get(key, None) for key in defaults if key in parameters
 	}
 
 	for parameter, value in parameters[name].items():
-		if value is not None:
+		if value is not None or parameter in _NULL_IS_A_VALUE:
 			subparameters[parameter] = value
 
 	return subparameters

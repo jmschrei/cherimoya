@@ -67,6 +67,7 @@ def _validate_inputs(parameters):
 
 def run(args):
 	import argparse
+	import copy
 	import json
 	import subprocess
 	import sys
@@ -95,10 +96,12 @@ def run(args):
 	if parameters["skip"]:
 		return
 
-	preprocess_parameters = merge_parameters(
-		parameters["preprocessing_parameters"],
-		default_pipeline_parameters["preprocessing_parameters"],
-	)
+	for name, defaults in default_pipeline_parameters.items():
+		if isinstance(defaults, dict):
+			parameters[name] = {**copy.deepcopy(defaults),
+				**(parameters[name] or {})}
+
+	preprocess_parameters = parameters["preprocessing_parameters"]
 
 	_validate_inputs(parameters)
 
@@ -110,6 +113,21 @@ def run(args):
 
 	signal_files, _ = normalize_signal_groups(parameters["signals"])
 	control_files, _ = normalize_signal_groups(parameters["controls"])
+
+	ftypes = ".sam", ".bam", ".bed", ".bed.gz", ".tsv", ".tsv.gz"
+
+	# A figwig track is read as it is, whatever its name ends in.
+	def _is_reads(signal):
+		return signal.endswith(ftypes) and _figwig_track(signal) is None
+
+	for key, files in ("signals", signal_files), ("controls", control_files):
+		if (files is not None and _is_reads(files[0]) and len(parameters[key]) > 1
+				and any(isinstance(f, (list, tuple)) for f in parameters[key])):
+			raise ValueError("The read files in `{0}` are merged into one "
+				"experiment, but `{0}` has {1} groups. For replicates, give a "
+				"flat list of files. For several experiments, convert each to "
+				"bigWigs with `figwig bam2bw` and give those.".format(key,
+				len(parameters[key])))
 
 	def _run_step(cmd_fn, json_path):
 		"""Invoke a CLI step in-process by calling its run(args) directly."""
@@ -172,15 +190,12 @@ def run(args):
 	# Step 0.2: Convert from SAM/BAMs to bigwigs if provided
 	###
 
-	ftypes = ".sam", ".bam", ".bed", ".bed.gz", ".tsv", ".tsv.gz"
-
-	# A figwig track is read as it is, whatever its name ends in.
-	def _is_reads(signal):
-		return signal.endswith(ftypes) and _figwig_track(signal) is None
-
 	if _is_reads(signal_files[0]):
 		if preprocess_parameters["verbose"]:
 			print("Step 0.2: Convert data to bigWigs")
+			if len(signal_files) > 1:
+				print("Merging {} files into one experiment.".format(
+					len(signal_files)))
 
 		cmd_args = [
 			"figwig",
@@ -269,7 +284,8 @@ def run(args):
 			print("\nStep 0.3: Find GC-matched negative regions.")
 
 		negatives_args = argparse.Namespace(
-			peaks=parameters["loci"][0],
+			peaks=(parameters["loci"][0] if len(parameters["loci"]) == 1
+				else parameters["loci"]),
 			fasta=parameters["sequences"],
 			bigwig=None,
 			output=pname + ".negatives.bed",
@@ -278,6 +294,7 @@ def run(args):
 			beta=0.5,
 			in_window=parameters["in_window"],
 			out_window=parameters["out_window"],
+			random_state=parameters["random_state"],
 			verbose=preprocess_parameters["verbose"],
 		)
 
@@ -417,24 +434,24 @@ def run(args):
 	_check_set(modisco_parameters, "output_filename", pname + "_modisco_results.h5")
 	_check_set(modisco_parameters, "verbose", parameters["verbose"])
 
-	modisco_parameters = merge_parameters(
-		modisco_parameters, default_pipeline_parameters["modisco_motifs_parameters"]
-	)
-
-	cmd = "modisco motifs -s {} -a {} -n {} -o {}".format(
+	cmd = [
+		"modisco",
+		"motifs",
+		"-s",
 		attribute_parameters["ohe_filename"],
+		"-a",
 		attribute_parameters["attr_filename"],
-		modisco_parameters["n_seqlets"],
+		"-n",
+		str(modisco_parameters["n_seqlets"]),
+		"-o",
 		modisco_parameters["output_filename"],
-	)
+	]
 
-	if "verbose" in modisco_parameters and modisco_parameters["verbose"]:
-		cmd += " -v"
-	elif parameters["verbose"]:
-		cmd += " -v"
+	if modisco_parameters["verbose"]:
+		cmd += ["-v"]
 
 	if not parameters["dry_run"]:
-		subprocess.run(cmd.split(), check=True)
+		subprocess.run(cmd, check=True)
 
 	###
 	# Step 4.2: Generate the tf-modisco report

@@ -71,8 +71,7 @@ def test_dry_run_marginalizes_over_the_negatives(tmp_path, run_pipeline):
 
 def test_pipeline_accepts_a_single_peak_file_as_a_string(tmp_path,
 		run_pipeline):
-	"""`loci` may be a bare path. The negatives step takes the first peak
-	file, which for a string used to be its first character."""
+	"""`loci` may be a bare path, which the negatives step gets whole."""
 
 	from unittest import mock
 

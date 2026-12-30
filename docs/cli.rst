@@ -171,10 +171,11 @@ JSON schema (top-level keys, with defaults from
      - Print per-step progress.
    * - ``random_state``
      - 0
-     - Base RNG seed, inherited by the fit, attribute and marginalize
-       steps.
-       Seeds the model's initialization and the sampler's draw order.
-       Set ``null`` to have one drawn, printed, and recorded instead.
+     - Base RNG seed, inherited by the negatives, fit, attribute and
+       marginalize steps. Seeds the choice of negatives, the model's
+       initialization and the sampler's draw order.
+       With ``null``, ``fit`` draws, prints and records its own, and the
+       choice of negatives is not seeded.
    * - ``exclusion_lists``
      - ``null``
      - BED file(s) of regions to exclude.
@@ -209,7 +210,10 @@ JSON schema (top-level keys, with defaults from
        groups. A figwig file gives every track it holds, and
        ``"atlas.fw#ctcf.+"`` gives one of them; see
        :ref:`figwig files <figwig-signals>`. MACS3 cannot read them, so
-       ``loci`` is required with them. See :doc:`multi_task`.
+       ``loci`` is required with them. BAM, SAM, BED and fragment files
+       are merged into one experiment, so give several as a flat list, and
+       convert separate experiments to bigWigs first. See
+       :doc:`multi_task`.
    * - ``controls``
      - ``null``
      - Optional list of control files. Same grouping rule as ``signals``.
@@ -306,8 +310,19 @@ preprocessing_parameters
 fit_parameters
 ~~~~~~~~~~~~~~
 
-These keys are merged with ``default_fit_parameters`` before training.
-Unspecified keys fall back to the fit-level defaults.
+A key left out of this or any other ``*_parameters`` section takes the
+value it has in the JSON that ``pipeline-json`` writes. If that is ``null``,
+or the key is not in that JSON's section, it takes the pipeline's own value
+of the key, such as ``dtype``, ``verbose`` or ``random_state``, and otherwise
+the default listed here. Output files are named after ``name``.
+
+An explicit ``null`` also takes the pipeline's own value, or else the
+default, with these exceptions. ``test_chroms``, ``min_total_steps``,
+``num_threads`` and ``group`` give it the meaning described for them. For
+``chroms`` and ``n_loci`` it means all of them, and for
+``warning_threshold`` no warning. In ``preprocessing_parameters`` only
+``callpeaks_format`` can be ``null``, and ``n_seqlets`` of
+``modisco_motifs_parameters`` cannot be.
 
 .. list-table::
    :header-rows: 1
@@ -1090,7 +1105,11 @@ direct CLI arguments (no JSON):
      - Window over which GC content is calculated. Default 2114.
    * - ``-x, --out_window``
      - int
-     - Non-overlapping stride. Default 1000.
+     - Window over which the signal of ``--bigwig`` is summed. Default
+       1000.
+   * - ``--random_state``
+     - int
+     - Seed for choosing among the regions that match. Default 0.
    * - ``-v, --verbose``
      - flag
      - Print per-step progress.

@@ -26,7 +26,8 @@ exhaustive flag and JSON-key tables, defer to
 - **`pipeline-json`, `negatives`, `detect-shift` and `install-skill` take direct CLI flags**
   (no JSON).
 - **Every other subcommand is driven by a JSON file passed with `-p,
-  --parameters`.** Missing keys fall back to `cherimoya_cli/defaults.py`.
+  --parameters`.** Missing keys fall back to `cherimoya_cli/defaults.py`, in
+  the `*_parameters` sections of a pipeline JSON too.
 - **Short flags are overloaded:** `-p` means `--peaks` in `pipeline-json` but
   `--parameters` elsewhere, and `-i` means `--inputs` (signal) in `pipeline-json`
   but `--peaks` in `negatives`. Don't carry a flag's meaning across subcommands.
@@ -51,7 +52,7 @@ the command without them.
 `-i` peaks (required) · `-o` output BED (required) · `-f` fasta ·
 `-b` bigwig (sets a min-counts threshold via `--beta`) · `-l` bin_width
 (0.02) · `-n` max_n_perc (0.1) · `-a` beta (0.5) · `-w` in_window (2114) ·
-`-x` out_window (1000) · `-v` verbose.
+`-x` out_window (1000) · `--random_state` (0) · `-v` verbose.
 
 ## `detect-shift` flags (standalone)
 
@@ -100,7 +101,8 @@ Quote these; don't guess others — read `defaults.py` or the docs.
   `num_threads` or set it to `null`; 4 threads is sized for GPU training.
 - Split (hg38): `validation_chroms` = chr8, chr20 (choose the checkpoint);
   `test_chroms` = chr1, chr3, chr6 (scored once after training); everything
-  else trains. **Change all three for non-hg38 genomes.**
+  else trains. **Change all three for non-hg38 genomes**, and the
+  `chroms` of `attribute_parameters` and `marginalize_parameters`.
 - Peak calling: `callpeaks_gsize` `"hs"`, `callpeaks_q` 0.05.
 - Seqlets: `threshold` 0.01, lengths 4–25 bp, `additional_flanks` 3.
 

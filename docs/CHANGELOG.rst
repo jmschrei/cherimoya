@@ -272,6 +272,28 @@ Command line
   atac`` names the shift ``none``, ``+4/-4`` or ``+4/-5``; ``--assay
   dnase`` names it ``none`` or ``0/+1``. ``pysam`` is now a direct
   dependency.
+* ``cherimoya pipeline`` samples its negatives with ``random_state``, and
+  ``cherimoya negatives`` takes ``--random_state``, 0 by default. The sample
+  was not seeded, so two runs of one JSON trained on different negatives, and
+  ``fit_parameters.resume`` refused to continue when their number changed.
+* The negatives of a pipeline with several peak files are matched to the
+  peaks of all of them, and avoid them. Only the first file was used.
+* A ``*_parameters`` section of a pipeline JSON may hold only the keys to
+  change. The others take the values that ``cherimoya pipeline-json`` writes.
+  They could take the pipeline's instead, such as a fit batch size of 512
+  rather than 64. A key that has a value there, such as ``n_filters``, is
+  therefore not read from the top level of the JSON. Leaving out ``chroms``
+  or ``loci`` raised ``KeyError`` after training.
+* ``null`` in a section of a pipeline JSON is passed on for ``test_chroms``,
+  ``chroms``, ``min_total_steps``, ``num_threads``, ``group``, ``n_loci`` and
+  ``warning_threshold``, where it is a setting. It was dropped, so
+  ``"test_chroms": null`` still evaluated on hg38's test chromosomes.
+* ``cherimoya pipeline`` raises an error for BAM or fragment files in several
+  groups, which it merged into one track. A flat list of files is still
+  merged.
+* A pipeline whose ``name`` or folder has a space runs TF-MoDISco, which
+  failed after training, and ``modisco_motifs_parameters.verbose`` can be
+  false when the pipeline's is true.
 
 
 v0.3.1
