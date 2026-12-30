@@ -42,8 +42,8 @@ the user for any that's absent rather than inventing one.
 
 The JSON is both the run config and a permanent record. Edit the file
 `pipeline-json` emitted rather than writing one from scratch: keys whose
-default is `null` must be *present*, so a from-scratch JSON fails with
-`Must provide value for 'x'. Set it to null if this step is supposed to
+default is `null` must be *present* at the top level, so a from-scratch JSON
+fails with `Must provide value for 'x'. Set it to null if this step is supposed to
 produce it.` Writing `null` is how you say "MACS3 / the negatives step makes
 this later". Only `controls`, `model`, `motifs`, `exclusion_lists`,
 `early_stopping`, `loss_weights`, `progress_bar` and `warning_threshold` may be
@@ -55,7 +55,8 @@ Common novice edits — always explain the change you make:
   `validation_chroms` / `test_chroms` are hg38 names. Update all three to the
   user's genome or validation is silently empty; `fit` refuses to start if two
   of them share a chromosome, and `test_chroms: null` skips the test
-  evaluation. (For mouse, also set
+  evaluation. Set `attribute_parameters.chroms` and
+  `marginalize_parameters.chroms` too (`null` for all). (For mouse, also set
   `preprocessing_parameters.callpeaks_gsize` to `"mm"`.)
 - **Out of GPU memory?** Lower `fit_parameters.batch_size` (64 → 32/16) or
   `fit_parameters.n_filters` (128 → 64), or set `fit_parameters.dtype` to

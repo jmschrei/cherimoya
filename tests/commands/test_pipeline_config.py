@@ -1,0 +1,185 @@
+"""Tests that every part of a pipeline JSON reaches the step it is for: a
+section with some of its keys, null, the seed and lists of files."""
+
+import json
+
+from unittest import mock
+
+import numpy
+import pytest
+
+from cherimoya_cli.__main__ import _setup_parsers
+from cherimoya_cli.commands import negatives
+from cherimoya_cli.defaults import default_attribute_parameters
+from cherimoya_cli.defaults import default_fit_parameters
+from cherimoya_cli.utils import merge_parameters
+
+
+STEPS = ("negatives", "fit", "attribute", "seqlets", "marginalize")
+
+
+def _step(tmp_path, step, defaults=None):
+	path = str(tmp_path / "demo.{}.json".format(step))
+	if defaults is not None:
+		return merge_parameters(path, defaults)
+	with open(path) as infile:
+		return json.load(infile)
+
+
+def _run_mocked(run_pipeline, **kwargs):
+	"""Run every step as a mock; return the `negatives` mock and the
+	commands."""
+
+	with mock.patch("subprocess.run") as commands:
+		patches = {step: mock.patch("cherimoya_cli.commands.{}.run".format(
+			step)) for step in STEPS}
+		mocks = {step: patch.start() for step, patch in patches.items()}
+		try:
+			run_pipeline(dry_run=False, **kwargs)
+		finally:
+			for patch in patches.values():
+				patch.stop()
+
+	return mocks["negatives"], [call.args[0] for call in
+		commands.call_args_list]
+
+
+def test_a_section_with_some_keys_keeps_the_other_defaults(tmp_path,
+	run_pipeline):
+	run_pipeline(motifs=str(tmp_path / "m.meme"),
+		preprocessing_parameters={"unstranded": True},
+		fit_parameters={"n_filters": 32},
+		attribute_parameters={"n_shuffles": 3},
+		seqlet_parameters={"threshold": 0.05},
+		annotation_parameters={"n_jobs": 2},
+		modisco_motifs_parameters={"n_seqlets": 10},
+		modisco_report_parameters={},
+		marginalize_parameters={"n_loci": 3})
+
+	fit = _step(tmp_path, "fit")
+	assert fit["n_filters"] == 32
+	assert fit["batch_size"] == default_fit_parameters["batch_size"]
+
+	attribute = _step(tmp_path, "attribute")
+	assert attribute["n_shuffles"] == 3
+	for key in ("batch_size", "compile", "chroms"):
+		assert attribute[key] == default_attribute_parameters[key], key
+	assert _step(tmp_path, "seqlets")["chroms"] == attribute["chroms"]
+
+	marginalize = _step(tmp_path, "marginalize")
+	assert marginalize["n_loci"] == 3
+	assert marginalize["loci"] == [str(tmp_path / "n.bed")]
+
+
+@pytest.mark.parametrize("step,key", [("fit", "test_chroms"),
+	("fit", "min_total_steps"), ("fit", "num_threads"),
+	("attribute", "group"), ("attribute", "chroms"),
+	("attribute", "warning_threshold"), ("marginalize", "n_loci"),
+	("marginalize", "chroms")])
+def test_null_reaches_a_step_that_gives_it_a_meaning(tmp_path, run_pipeline,
+	step, key):
+	run_pipeline(motifs=str(tmp_path / "m.meme"),
+		**{step + "_parameters": {key: None}})
+	assert _step(tmp_path, step)[key] is None
+
+
+def test_null_elsewhere_inherits_the_value_of_the_pipeline(tmp_path,
+	run_pipeline):
+	"""JSONs made by earlier versions hold null for the batch size of the
+	attribute step."""
+
+	run_pipeline(random_state=7, device="cpu", batch_size=16,
+		attribute_parameters={"random_state": None, "device": None,
+			"batch_size": None, "attr_window": None})
+
+	attribute = _step(tmp_path, "attribute", default_attribute_parameters)
+	assert attribute["random_state"] == 7
+	assert attribute["device"] == "cpu"
+	assert attribute["batch_size"] == 16
+	assert attribute["attr_window"] == 400
+
+
+def test_negatives_are_sampled_from_every_peak_file_with_the_seed(tmp_path,
+	run_pipeline):
+	(tmp_path / "x2.bed").write_text("")
+	loci = [str(tmp_path / "x.bed"), str(tmp_path / "x2.bed")]
+	run, _ = _run_mocked(run_pipeline, loci=loci, negatives=None,
+		random_state=3)
+
+	assert run.call_args.args[0].peaks == loci
+	assert run.call_args.args[0].random_state == 3
+
+
+def test_a_space_in_the_name_stays_in_one_argument(run_pipeline):
+	_, commands = _run_mocked(run_pipeline, name="my run")
+	motifs = next(c for c in commands if c[:2] == ["modisco", "motifs"])
+	assert motifs[motifs.index("-o") + 1] == "my run_modisco_results.h5"
+	assert motifs[motifs.index("-s") + 1] == "my run.attributions.ohe.npz"
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+def test_the_verbose_of_modisco_is_its_own(run_pipeline, quiet):
+	_, commands = _run_mocked(run_pipeline, verbose=True,
+		modisco_motifs_parameters={"verbose": not quiet})
+	motifs = next(c for c in commands if c[:2] == ["modisco", "motifs"])
+	assert ("-v" in motifs) == (not quiet)
+
+
+@pytest.mark.parametrize("key", ["signals", "controls"])
+def test_groups_of_read_files_are_refused(tmp_path, run_pipeline, key):
+	"""`figwig bam2bw` merges the files it is given."""
+
+	names = [str(tmp_path / name) for name in ("a.bam", "b.bam")]
+	for name in names:
+		open(name, "w").close()
+
+	with pytest.raises(ValueError, match="`{}` has 2 groups".format(key)):
+		run_pipeline(**{key: [[name] for name in names]})
+	run_pipeline(**{key: names})
+	run_pipeline(**{key: [names]})
+
+
+@pytest.fixture
+def genome(tmp_path):
+	"""A FASTA of random sequence and two files of peaks on it."""
+
+	letters = numpy.random.RandomState(0).choice(list("ACGT"), 100_000)
+	(tmp_path / "genome.fa").write_text(">chr1\n{}\n".format("".join(letters)))
+	peaks = []
+	for i in range(2):
+		peaks.append(str(tmp_path / "peaks{}.bed".format(i)))
+		with open(peaks[-1], "w") as outfile:
+			for start in range(2000 + 1000 * i, 90_000, 8000):
+				outfile.write("chr1\t{}\t{}\n".format(start, start + 100))
+	return str(tmp_path / "genome.fa"), peaks
+
+
+def _negatives(tmp_path, genome, peaks, *flags):
+	output = str(tmp_path / "negatives.bed")
+	args = _setup_parsers().parse_args(["negatives", "-i", "", "-f", genome,
+		"-o", output, "-w", "100", "-x", "100", *flags])
+	args.peaks = peaks
+	negatives.run(args)
+	with open(output) as infile:
+		return infile.read()
+
+
+def test_the_same_seed_draws_the_same_negatives(tmp_path, genome):
+	fasta, peaks = genome
+	first = _negatives(tmp_path, fasta, peaks[0])
+	assert first == _negatives(tmp_path, fasta, peaks[0])
+	assert first == _negatives(tmp_path, fasta, peaks[0], "--random_state",
+		"0")
+	assert first != _negatives(tmp_path, fasta, peaks[0], "--random_state",
+		"1")
+
+
+def test_negatives_avoid_and_match_the_peaks_of_every_file(tmp_path, genome):
+	fasta, peaks = genome
+	one = _negatives(tmp_path, fasta, peaks[0]).splitlines()
+	both = _negatives(tmp_path, fasta, peaks).splitlines()
+	assert len(both) == 2 * len(one)
+
+	starts = {int(line.split("\t")[1]) for line in both}
+	for i in range(2):
+		assert starts.isdisjoint(range(2000 + 1000 * i, 90_000, 8000))

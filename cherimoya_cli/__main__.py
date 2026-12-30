@@ -66,7 +66,13 @@ def _setup_parsers() -> argparse.ArgumentParser:
 		"--out_window",
 		type=int,
 		default=1000,
-		help="Non-overlapping stride to use for loci.",
+		help="Window over which the signal in --bigwig is summed.",
+	)
+	negatives_parser.add_argument(
+		"--random_state",
+		type=int,
+		default=0,
+		help="Seed for choosing among the regions that match.",
 	)
 	negatives_parser.add_argument("-v", "--verbose", default=False, action="store_true")
 

@@ -161,7 +161,6 @@ convert to bigWig, sample negatives, and train in one command).
      "controls": null,
      "preprocessing_parameters": {
        "unstranded": true,
-       "fragments": true,
        "paired_end": true,
        "pos_shift": 4,
        "neg_shift": -4

@@ -217,7 +217,7 @@ Running on a non-hg38 reference
 -------------------------------
 
 The defaults assume hg38. To run on a different reference (mouse mm10,
-non-human, or a different hg version), override four keys in the
+non-human, or a different hg version), override these keys in the
 pipeline JSON:
 
 * ``fit_parameters.training_chroms`` — chromosomes used to train.
@@ -229,15 +229,19 @@ pipeline JSON:
 * ``fit_parameters.test_chroms`` — held-out chromosomes evaluated once
   after training, or ``null`` for no test evaluation. ``fit`` refuses
   to start if two of the three lists share a chromosome.
+* ``attribute_parameters.chroms`` — chromosomes to attribute, which
+  seqlet calling then uses too, or ``null`` for all of them.
+* ``marginalize_parameters.chroms`` — chromosomes the background loci come
+  from, or ``null`` for all of them. A generated JSON does not list this
+  key.
 * ``preprocessing_parameters.callpeaks_gsize`` — MACS3 effective
   genome size. Use ``"mm"`` for mouse, ``"ce"`` for *C. elegans*,
   ``"dm"`` for fly, or a numeric value (e.g. ``"2.7e9"`` for hg38) for
   any other organism.
 
 For non-chromosome reference contigs (scaffolds, alternate
-haplotypes, viral integrations), exclude them by listing them
-explicitly in the training/validation chromosome lists, or by passing
-an ``exclusion_lists`` BED.
+haplotypes, viral integrations), exclude them by leaving them out of
+these lists, or by passing an ``exclusion_lists`` BED.
 
 
 Outputs
