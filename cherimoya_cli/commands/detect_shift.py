@@ -29,6 +29,7 @@ the strand offset. The measurements are always in the output.
 import sys
 import json
 import gzip
+import zlib
 
 import numpy
 import pysam
@@ -229,7 +230,7 @@ def run(args):
 	try:
 		result, message = detect(args.input, args.sequences, args.assay,
 			args.chrom, args.max_reads, args.window)
-	except (OSError, ValueError, IndexError) as error:
+	except (OSError, EOFError, zlib.error, ValueError, IndexError) as error:
 		# An exit code of 1 means that the measurement was inconclusive.
 		result, message = None, "{}: {}".format(type(error).__name__, error)
 	if result is None:

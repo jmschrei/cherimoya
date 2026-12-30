@@ -41,7 +41,7 @@ def run(args):
 	check_given(parameters, "model")
 	check_device(parameters["device"])
 	check_loci(parameters["loci"], parameters["sequences"],
-		summits=parameters["summits"])
+		summits=parameters["summits"], allow_empty=True)
 
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])

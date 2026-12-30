@@ -125,8 +125,13 @@ def run(args):
 	def _is_reads(signal):
 		return signal.endswith(ftypes) and _figwig_track(signal) is None
 
+	def _is_track(signal):
+		return (signal.lower().endswith((".bw", ".bigwig", ".fw"))
+			or _figwig_track(signal) is not None)
+
 	for key, files in ("signals", signal_files), ("controls", control_files):
-		if files is not None and len({_is_reads(f) for f in files}) > 1:
+		if (files is not None and any(_is_reads(f) for f in files)
+				and any(_is_track(f) for f in files)):
 			raise ValueError("`{}` mixes files of reads, which are converted to "
 				"bigWigs, with bigWig or figwig files. Give one kind.".format(key))
 
@@ -144,19 +149,29 @@ def run(args):
 		raise ValueError("`loci` is null, so MACS3 would call the peaks, which it "
 			"can only do from local files of reads. Give the peaks as `loci`.")
 
-	sections = [parameters["attribute_parameters"]]
+	def _setting(section, key):
+		value = section.get(key)
+		return parameters[key] if value is None else value
+
+	steps = {"attribute_parameters": ("chroms",)}
 	if parameters["model"] is None:
-		sections.append(parameters["fit_parameters"])
-		_checks.check_splits(parameters["fit_parameters"])
-		_checks.check_windows(parameters["in_window"], parameters["out_window"])
+		steps["fit_parameters"] = "training_chroms", "validation_chroms"
 	if parameters["motifs"] is not None:
-		sections.append(parameters["marginalize_parameters"])
+		steps["marginalize_parameters"] = ()
+	steps = {name: keys for name, keys in steps.items()
+		if not parameters[name].get("skip")}
+
+	if "fit_parameters" in steps:
+		section = parameters["fit_parameters"]
+		_checks.check_splits(section)
+		_checks.check_windows(_setting(section, "in_window"),
+			_setting(section, "out_window"))
 
 	if parameters["dry_run"]:
 		print("Dry run: the JSON of each step is written, and nothing is run.")
 	else:
-		for section in sections:
-			_checks.check_device(section.get("device") or parameters["device"])
+		for name in steps:
+			_checks.check_device(_setting(parameters[name], "device"))
 
 		tools = ["modisco"]
 		if parameters["loci"] is None:
@@ -226,19 +241,20 @@ def run(args):
 		if not parameters["dry_run"]:
 			subprocess.run(cmd_args, check=True)
 
-	# Every step's chromosomes are looked for in the peaks here, since the later
-	# steps would only raise after training. `fit` reports files that are empty.
-	splits = {"attribute_parameters.chroms":
-		parameters["attribute_parameters"]["chroms"]}
-	if parameters["model"] is None:
-		splits.update({"fit_parameters." + name:
-			parameters["fit_parameters"][name] for name in ("training_chroms",
-			"validation_chroms")})
-	_checks.check_loci([path for path in parameters["loci"]
-		if not os.path.isfile(path) or os.path.getsize(path) > 0],
-		parameters["sequences"], splits,
-		summits=parameters["fit_parameters"]["summits"],
-		all_chroms=parameters["negatives"] is None)
+	# The chromosomes of these steps are looked for in their peaks here, since
+	# attribution would only raise after training. `fit` reports files that are
+	# empty.
+	for name, keys in steps.items():
+		section = parameters[name]
+		if keys:
+			_checks.check_loci(_setting(section, "loci"),
+				_setting(section, "sequences"),
+				{"{}.{}".format(name, key): section[key] for key in keys},
+				summits=name == "fit_parameters" and section["summits"],
+				allow_empty=True)
+	if parameters["negatives"] is None:
+		_checks.check_loci(parameters["loci"], parameters["sequences"],
+			all_chroms=True, allow_empty=True)
 
 	###
 	# Step 0.2: Convert from SAM/BAMs to bigwigs if provided

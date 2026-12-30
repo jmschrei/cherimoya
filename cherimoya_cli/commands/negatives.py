@@ -10,7 +10,7 @@ def run(args):
 
 	from .._checks import check_loci
 
-	check_loci(args.peaks, args.fasta, all_chroms=True)
+	check_loci(args.peaks, args.fasta, all_chroms=True, allow_empty=True)
 
 	loci = args.peaks
 	if isinstance(loci, list):

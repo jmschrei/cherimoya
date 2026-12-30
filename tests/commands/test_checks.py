@@ -2,6 +2,7 @@
 slow parts of a command, by an error that names what to change."""
 
 import argparse
+import gzip
 import json
 import os
 import sys
@@ -75,6 +76,25 @@ def test_unknown_keys_of_a_pipeline_json(tmp_path):
 	assert "Did you mean `fit_parameters.max_epochs`?" in messages[2]
 
 
+def test_a_top_level_setting_that_reaches_a_step_gives_no_warning(tmp_path,
+	run_pipeline):
+	settings = dict(early_stopping=3, attr_window=77, chroms=["chr8"])
+	_, messages = _merge(tmp_path, default_pipeline_parameters,
+		**dict(default_pipeline_parameters, **settings))
+	assert messages == []
+
+	run_pipeline(name="run", motifs=_bed(tmp_path, name="m.meme"), **settings)
+	for step, key in (("fit", "early_stopping"), ("attribute", "attr_window"),
+			("marginalize", "chroms")):
+		written = json.loads((tmp_path / "run.{}.json".format(step)).read_text())
+		assert written[key] == settings[key]
+
+	_, messages = _merge(tmp_path, default_pipeline_parameters,
+		**dict(default_pipeline_parameters, early_stopping=3,
+		fit_parameters={"early_stopping": 5}))
+	assert len(messages) == 1
+
+
 def test_the_jsons_the_package_writes_have_no_unknown_keys(tmp_path,
 	run_pipeline):
 	"""`fit` writes all of its settings into the JSONs of `evaluate`."""
@@ -96,11 +116,24 @@ def test_invalid_json_names_the_file_and_the_line(tmp_path):
 
 @pytest.mark.parametrize("key,value,message", [
 	("batch_size", "64", "`batch_size` must be a number without quotes"),
+	("early_stopping", "3", "`early_stopping` must be a number"),
+	("progress_bar", "false", "`progress_bar` must be true or false"),
 	("summits", "false", "`summits` must be true or false without quotes")])
 def test_values_in_quotes_are_refused(tmp_path, key, value, message):
 	with pytest.raises(ValueError, match=message):
 		_merge(tmp_path, default_fit_parameters, **{key: value},
 			**_fit_inputs())
+
+
+@pytest.mark.parametrize("section,key", [
+	("attribute_parameters", "attr_window"),
+	("marginalize_parameters", "batch_size"),
+	("fit_parameters", "early_stopping")])
+def test_values_in_quotes_are_refused_in_a_section(tmp_path, section, key):
+	with pytest.raises(ValueError, match="`{}.{}` must be".format(section,
+		key)):
+		_merge(tmp_path, default_pipeline_parameters,
+			**{**default_pipeline_parameters, section: {key: "8"}})
 
 
 def test_whole_numbers_become_integers(tmp_path):
@@ -140,14 +173,41 @@ def test_loci_that_can_be_used(tmp_path, fasta):
 		_checks.check_loci(files, fasta, all_chroms=True)
 
 
+def test_files_without_loci_are_allowed_next_to_others(tmp_path, fasta):
+	files = [_bed(tmp_path), _bed(tmp_path, "", "empty.bed"),
+		_bed(tmp_path, "#chrom\tstart\tend\n", "header.bed")]
+	_checks.check_loci(files, fasta, {"chroms": ["chr1"]}, all_chroms=True)
+	_checks.check_loci(files[1:], fasta, {"chroms": ["chr1"]},
+		allow_empty=True)
+	with pytest.raises(ValueError, match="empty.bed, .*header.bed has no loci"):
+		_checks.check_loci(files[1:], fasta)
+
+
+def test_loci_are_not_judged_without_the_remote_ones(tmp_path, fasta):
+	files = [_bed(tmp_path, "chrUn\t1\t2\n"), "http://a/b.bed"]
+	_checks.check_loci(files, fasta, {"chroms": ["chr1"]})
+	with pytest.raises(ValueError, match="chrUn"):
+		_checks.check_loci(files, fasta, all_chroms=True)
+
+
+def test_chromosomes_can_be_numbers(tmp_path):
+	(tmp_path / "e.fa").write_text(">1\nACGT\n>2\nACGT\n")
+	loci = _bed(tmp_path, "1\t0\t2\n")
+	_checks.check_loci(loci, str(tmp_path / "e.fa"), {"chroms": [1]})
+	with pytest.raises(ValueError, match="`chroms`, 2"):
+		_checks.check_loci(loci, str(tmp_path / "e.fa"), {"chroms": [2]})
+
+
+@pytest.mark.parametrize("chroms", [["chr1", "chr2"], None])
 @pytest.mark.parametrize("length", [200, 180])
-def test_a_bigwig_for_another_genome_gives_a_warning(tmp_path, fasta, length):
+def test_a_bigwig_for_another_genome_gives_a_warning(tmp_path, fasta, length,
+	chroms):
 	path = str(tmp_path / "signal.bw")
 	write_bigwig(path, {"chr1": length}, "chr1", [0],
 		numpy.ones((1, length), dtype=numpy.float32))
 	with warnings.catch_warnings(record=True) as caught:
 		warnings.simplefilter("always")
-		_checks.check_genome([path, "http://a/b.bw"], fasta, ["chr1", "chr2"])
+		_checks.check_genome([path, "http://a/b.bw"], fasta, chroms)
 	assert [("180 bp" in str(w.message), "200 bp" in str(w.message))
 		for w in caught] == [(True, True)] * (length == 180)
 
@@ -213,6 +273,42 @@ def test_the_pipeline_checks_before_it_runs(tmp_path, fasta, run_pipeline,
 	assert not run.called and not fit.called
 
 
+@pytest.mark.parametrize("override", [
+	{"fit_parameters": {"skip": True, "device": "cuda",
+		"training_chroms": ["chrZ"], "validation_chroms": ["chrZ"]}},
+	{"attribute_parameters": {"skip": True, "device": "cuda",
+		"chroms": ["chrZ"]}},
+	{"fit_parameters": {"loci": "2.bed", "training_chroms": ["chr9"]}},
+	{"attribute_parameters": {"loci": "2.bed", "chroms": ["chr9"]}},
+	{"model": "2.bed", "fit_parameters": {"summits": True}},
+	{"signals": ["s.bam", "s.cram"]}])
+def test_the_pipeline_only_checks_what_its_steps_use(tmp_path, fasta,
+	run_pipeline, monkeypatch, override):
+	monkeypatch.setattr(_checks, "_has_gpu", lambda: False)
+	monkeypatch.setattr(_checks, "check_tools", lambda names: None)
+	monkeypatch.chdir(tmp_path)
+	(tmp_path / "genome.fa").write_text("".join(">chr{}\nACGT\n".format(i)
+		for i in (2, 8, 9)))
+	loci = _bed(tmp_path, "chr2\t1\t2\nchr8\t1\t2\n")
+	_bed(tmp_path, "chr8\t1\t2\nchr9\t1\t2\n", "2.bed")
+	for name in override.get("signals", []):
+		(tmp_path / name).write_text("")
+
+	class Started(Exception):
+		pass
+
+	# What follows the checks: a conversion, the negatives or a step.
+	with mock.patch("subprocess.run", side_effect=Started), \
+			mock.patch("cherimoya_cli.commands.negatives.run",
+				side_effect=Started), \
+			mock.patch("cherimoya_cli.commands.fit.run", side_effect=Started), \
+			mock.patch("cherimoya_cli.commands.attribute.run",
+				side_effect=Started):
+		with pytest.raises(Started):
+			run_pipeline(**{**dict(sequences=fasta, dry_run=False,
+				device="cpu", loci=[loci]), **override})
+
+
 def test_the_pipeline_names_a_missing_model_and_makes_its_folder(tmp_path,
 	run_pipeline):
 	with pytest.raises(FileNotFoundError, match="model: absent.torch"):
@@ -257,13 +353,17 @@ def test_seqlets_need_the_loci_of_the_attributions(tmp_path):
 		seqlets.run(argparse.Namespace(parameters=parameters))
 
 
-def test_detect_shift_exits_2_when_it_cannot_measure(tmp_path, fasta, capsys):
-	args = argparse.Namespace(input=str(tmp_path / "absent.bam"),
+@pytest.mark.parametrize("name", ["absent.bam", "cut.tsv.gz"])
+def test_detect_shift_exits_2_when_it_cannot_measure(tmp_path, fasta, capsys,
+	name):
+	(tmp_path / "cut.tsv.gz").write_bytes(gzip.compress(
+		b"chr1\t10\t20\tA\t1\n" * 5000)[:-20])
+	args = argparse.Namespace(input=str(tmp_path / name),
 		sequences=fasta, assay="atac", chrom=None, max_reads=10, window=20)
 	with pytest.raises(SystemExit) as error:
 		detect_shift.run(args)
 	assert error.value.code == 2
-	assert "absent.bam" in capsys.readouterr().err
+	assert capsys.readouterr().err
 
 
 def test_output_to_a_file_is_written_line_by_line(tmp_path, monkeypatch):

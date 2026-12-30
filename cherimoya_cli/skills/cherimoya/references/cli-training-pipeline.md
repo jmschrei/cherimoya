@@ -121,8 +121,8 @@ figwig track that is not in its file (`"atlas.fw#name"`) is listed too.
 Remote paths (`http://`, `https://`, `s3://`, `gs://`) are skipped and streamed.
 If a path it complains about is something the pipeline will create later, set
 that key to `null`. It also stops at once if there is no GPU for `device`, if a
-program that a step calls is not installed, or if no peak is on a step's
-chromosomes, and names the key to change. Relay any warning that a key "is not
+program that a step calls is not installed, or if no peak is on the
+chromosomes of the fit or attribution step, and names the key to change. Relay any warning that a key "is not
 a setting": the key is misspelled or in the wrong section and has no effect.
 
 ## What the pipeline does, in order

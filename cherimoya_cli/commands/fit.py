@@ -169,9 +169,9 @@ def run(args):
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
 	if int(os.environ.get("LOCAL_RANK", 0)) == 0:
-		check_genome(signal_files, parameters["sequences"],
-			(parameters["training_chroms"] or [])
-			+ (parameters["validation_chroms"] or []))
+		chroms = parameters["training_chroms"], parameters["validation_chroms"]
+		check_genome(signal_files + (control_files or []),
+			parameters["sequences"], None if None in chroms else sum(chroms, []))
 	signal_inputs = _open_signals(signal_files)
 	control_inputs = _open_signals(control_files)
 	signal_dtype = _resolve_dtype(parameters["signal_dtype"], signal_inputs)
