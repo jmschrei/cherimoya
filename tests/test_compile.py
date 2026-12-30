@@ -319,24 +319,25 @@ def test_compiled_forward_sees_ema_swap_in_eval_cuda(dynamo_enabled):
 @pytest.mark.parametrize("compile", [True, False])
 def test_a_compiled_forward_runs_without_garbage_collection(compile):
 	model = Cherimoya(**_tiny_kwargs(compile=compile))
+	X = torch.zeros(1, 4, _input_window_for(model))
 	seen = []
 
 	def forward(X, X_ctl):
 		seen.append(gc.isenabled())
-		if X is None:
+		if X_ctl is not None:
 			raise RuntimeError("failed")
 
 	model._forward_fn = forward
 	assert gc.isenabled()
-	model(torch.zeros(1))
+	model(X)
 	with pytest.raises(RuntimeError, match="failed"):
-		model(None)
+		model(X, X)
 	assert seen == [not compile] * 2
 	assert gc.isenabled()
 
 	gc.disable()
 	try:
-		model(torch.zeros(1))
+		model(X)
 		assert not gc.isenabled()
 	finally:
 		gc.enable()

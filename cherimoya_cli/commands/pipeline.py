@@ -56,6 +56,7 @@ def _validate_inputs(parameters):
 	_check(parameters.get("signals"), "signals")
 	_check(parameters.get("controls"), "controls")
 	_check(parameters.get("motifs"), "motifs")
+	_check(parameters.get("model"), "model")
 	_check(parameters.get("exclusion_lists"), "exclusion_lists")
 
 	if missing:
@@ -69,6 +70,7 @@ def run(args):
 	import argparse
 	import copy
 	import json
+	import os
 	import subprocess
 	import sys
 
@@ -82,6 +84,7 @@ def run(args):
 	from . import marginalize as marginalize_cmd
 	from . import negatives as negatives_cmd
 	from . import seqlets as seqlets_cmd
+	from .. import _checks
 	from ..defaults import (
 		default_fit_parameters,
 		default_attribute_parameters,
@@ -103,7 +106,9 @@ def run(args):
 
 	preprocess_parameters = parameters["preprocessing_parameters"]
 
+	_checks.check_given(parameters, "name", "sequences", "signals")
 	_validate_inputs(parameters)
+	os.makedirs(os.path.dirname(parameters["name"]) or ".", exist_ok=True)
 
 	for key in ("loci", "negatives"):
 		if isinstance(parameters[key], str):
@@ -120,7 +125,16 @@ def run(args):
 	def _is_reads(signal):
 		return signal.endswith(ftypes) and _figwig_track(signal) is None
 
+	def _is_track(signal):
+		return (signal.lower().endswith((".bw", ".bigwig", ".fw"))
+			or _figwig_track(signal) is not None)
+
 	for key, files in ("signals", signal_files), ("controls", control_files):
+		if (files is not None and any(_is_reads(f) for f in files)
+				and any(_is_track(f) for f in files)):
+			raise ValueError("`{}` mixes files of reads, which are converted to "
+				"bigWigs, with bigWig or figwig files. Give one kind.".format(key))
+
 		if (files is not None and _is_reads(files[0]) and len(parameters[key]) > 1
 				and any(isinstance(f, (list, tuple)) for f in parameters[key])):
 			raise ValueError("The read files in `{0}` are merged into one "
@@ -128,6 +142,47 @@ def run(args):
 				"flat list of files. For several experiments, convert each to "
 				"bigWigs with `figwig bam2bw` and give those.".format(key,
 				len(parameters[key])))
+
+	if parameters["loci"] is None and not (_is_reads(signal_files[0])
+		and not any(_checks._is_remote(f) for f in signal_files
+			+ (control_files or []))):
+		raise ValueError("`loci` is null, so MACS3 would call the peaks, which it "
+			"can only do from local files of reads. Give the peaks as `loci`.")
+
+	def _setting(section, key):
+		value = section.get(key)
+		return parameters[key] if value is None else value
+
+	steps = {"attribute_parameters": ("chroms",)}
+	if parameters["model"] is None:
+		steps["fit_parameters"] = "training_chroms", "validation_chroms"
+	if parameters["motifs"] is not None:
+		steps["marginalize_parameters"] = ()
+	steps = {name: keys for name, keys in steps.items()
+		if not parameters[name].get("skip")}
+
+	if "fit_parameters" in steps:
+		section = parameters["fit_parameters"]
+		_checks.check_splits(section)
+		_checks.check_windows(_setting(section, "in_window"),
+			_setting(section, "out_window"))
+
+	if parameters["dry_run"]:
+		print("Dry run: the JSON of each step is written, and nothing is run.")
+	else:
+		for name in steps:
+			_checks.check_device(_setting(parameters[name], "device"))
+
+		tools = ["modisco"]
+		if parameters["loci"] is None:
+			tools.append("macs3")
+		if any(files is not None and _is_reads(files[0]) for files in
+			(signal_files, control_files)):
+			tools.append("figwig")
+		if ((parameters["motifs"] or parameters["annotation_parameters"]["motifs"])
+			and not parameters["annotation_parameters"].get("skip")):
+			tools.append("ttl")
+		_checks.check_tools(tools)
 
 	def _run_step(cmd_fn, json_path):
 		"""Invoke a CLI step in-process by calling its run(args) directly."""
@@ -185,6 +240,21 @@ def run(args):
 
 		if not parameters["dry_run"]:
 			subprocess.run(cmd_args, check=True)
+
+	# The chromosomes of these steps are looked for in their peaks here, since
+	# attribution would only raise after training. `fit` reports files that are
+	# empty.
+	for name, keys in steps.items():
+		section = parameters[name]
+		if keys:
+			_checks.check_loci(_setting(section, "loci"),
+				_setting(section, "sequences"),
+				{"{}.{}".format(name, key): section[key] for key in keys},
+				summits=name == "fit_parameters" and section["summits"],
+				allow_empty=True)
+	if parameters["negatives"] is None:
+		_checks.check_loci(parameters["loci"], parameters["sequences"],
+			all_chroms=True, allow_empty=True)
 
 	###
 	# Step 0.2: Convert from SAM/BAMs to bigwigs if provided

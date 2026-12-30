@@ -8,6 +8,8 @@ _CHUNK_BYTES = 2**28
 
 def run(args):
 
+	import os
+
 	import torch
 
 	from sklearn.metrics import average_precision_score
@@ -26,12 +28,20 @@ def run(args):
 	from cherimoya.io import channel_permutation_from_groups
 	from cherimoya.io import normalize_signal_groups
 	from cherimoya.performance import calculate_performance_measures
+	from .._checks import check_device
+	from .._checks import check_given
+	from .._checks import check_loci
 	from ..defaults import default_evaluate_parameters
 	from ..utils import merge_parameters
 
 	parameters = merge_parameters(args.parameters, default_evaluate_parameters)
 	if parameters["skip"]:
 		return
+
+	check_given(parameters, "model")
+	check_device(parameters["device"])
+	check_loci(parameters["loci"], parameters["sequences"],
+		summits=parameters["summits"], allow_empty=True)
 
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
@@ -66,11 +76,20 @@ def run(args):
 		compile=parameters["compile"],
 		compile_mode=parameters["compile_mode"])
 
+	out_window = parameters["in_window"] - 2 * model.trimming
+	if parameters["out_window"] != out_window:
+		raise ValueError("This model predicts {} positions from an `in_window` of "
+			"{}, but `out_window` is {}. Use the windows it was trained with."
+			.format(max(out_window, 0), parameters["in_window"],
+				parameters["out_window"]))
+
 	# `extract_loci` raises when no locus falls on `chroms`, so that case
 	# is checked first, for the loci here and for the negatives below.
 	if len(_interleave_loci(parameters["loci"], parameters["chroms"])) == 0:
-		print("No loci on chromosomes {}, so {} was not written.".format(
-			parameters["chroms"], parameters["performance_filename"]))
+		fname = parameters["performance_filename"]
+		print("No loci on chromosomes {}, so {} was not written.{}".format(
+			parameters["chroms"], fname, " The file of that name is from an "
+			"earlier run." if os.path.exists(fname) else ""))
 		return
 
 	examples = extract_loci(

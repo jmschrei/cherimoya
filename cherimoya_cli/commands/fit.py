@@ -92,7 +92,6 @@ def run(args):
 	import copy
 	import gc
 	import hashlib
-	import itertools
 	import os
 	import json
 
@@ -113,6 +112,11 @@ def run(args):
 	from tangermeme.io import extract_loci
 
 	from . import evaluate as evaluate_cmd
+	from .._checks import check_device
+	from .._checks import check_genome
+	from .._checks import check_loci
+	from .._checks import check_splits
+	from .._checks import check_windows
 	from ..defaults import default_fit_parameters
 	from ..utils import merge_parameters
 
@@ -130,16 +134,12 @@ def run(args):
 	if parameters["num_threads"] is not None:
 		torch.set_num_threads(parameters["num_threads"])
 
-	# A chromosome in two splits would score the model on data it was
-	# trained on or selected with.
-	splits = {name: parameters[name] or [] for name in ("training_chroms",
-		"validation_chroms", "test_chroms")}
-	for (a, chroms_a), (b, chroms_b) in itertools.combinations(splits.items(), 2):
-		shared = sorted(set(chroms_a) & set(chroms_b))
-		if shared:
-			raise ValueError("{} and {} share {}. Give each chromosome to at "
-				"most one split, or set test_chroms to null to skip the test "
-				"evaluation.".format(a, b, shared))
+	check_splits(parameters)
+	check_windows(parameters["in_window"], parameters["out_window"])
+	check_device(parameters["device"])
+	check_loci(parameters["loci"], parameters["sequences"], {name:
+		parameters[name] for name in ("training_chroms", "validation_chroms")},
+		summits=parameters["summits"])
 
 	if parameters["random_state"] is None:
 		seed = None
@@ -168,6 +168,10 @@ def run(args):
 	# `parameters` keeps the structured form: the evaluate JSONs are copied from it.
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
+	if int(os.environ.get("LOCAL_RANK", 0)) == 0:
+		chroms = parameters["training_chroms"], parameters["validation_chroms"]
+		check_genome(signal_files + (control_files or []),
+			parameters["sequences"], None if None in chroms else sum(chroms, []))
 	signal_inputs = _open_signals(signal_files)
 	control_inputs = _open_signals(control_files)
 	signal_dtype = _resolve_dtype(parameters["signal_dtype"], signal_inputs)

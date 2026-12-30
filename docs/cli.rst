@@ -42,6 +42,8 @@ Common conventions
   ``s3://``, ``gs://``). Remote paths are streamed by ``figwig bam2bw``
   and ``tangermeme.io`` and skipped by the pre-flight existence check
   inside ``cherimoya pipeline``.
+* A key that no command reads gives a warning that names the closest one that
+  is read. A number or a boolean in quotes is an error.
 
 
 cherimoya pipeline-json
@@ -1175,7 +1177,7 @@ length (null for single-end reads) and an ``evidence`` string.
 
 The exit code is 0 on a verdict, 1 on ``inconclusive`` and 2 when no
 measurement can be made (fewer than 1,000 starts or ends, a chromosome
-missing from the FASTA, or SAM or CRAM input).
+missing from the FASTA, SAM or CRAM input, or a file that cannot be read).
 
 
 cherimoya install-skill

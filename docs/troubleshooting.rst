@@ -236,6 +236,23 @@ called peak file), set the offending key to ``null`` instead and let
 the pipeline produce it.
 
 
+The pipeline stops before the first step
+----------------------------------------
+
+Besides missing files, ``cherimoya pipeline`` stops at once for these:
+
+* ``PyTorch finds no GPU``: ``device`` is ``"cuda"``, the default. Run on a
+  machine with a GPU, or set ``device`` to ``"cpu"``.
+* ``The pipeline runs ..., which is not installed``: a program that a step
+  calls (``modisco``, ``macs3``, ``figwig`` or ``ttl``) is neither on the
+  ``PATH`` nor next to Python.
+* ``No locus of ... is on the chromosomes of ...``: set the key it names to
+  chromosomes that your peaks are on. The defaults are hg38's.
+* ``... has loci on ..., which ... does not have``: the peaks and the FASTA
+  file name chromosomes differently (``1`` and ``chr1``), or are for different
+  genomes.
+
+
 MACS3 hangs or returns no peaks
 -------------------------------
 

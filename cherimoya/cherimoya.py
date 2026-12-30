@@ -450,6 +450,12 @@ class Cherimoya(torch.nn.Module):
 		region, because ``CheriBlock`` skips it under ``torch.compile``.
 		"""
 
+		if X.shape[-1] <= 2 * self.trimming:
+			raise ValueError("The model trims {} positions from each end, which "
+				"leaves nothing of an input of {}. Give it longer sequences "
+				"(`in_window` on the command line).".format(self.trimming,
+					X.shape[-1]))
+
 		if torch.compiler.is_compiling():
 			return self._forward_fn(X, X_ctl)
 

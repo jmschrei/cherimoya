@@ -18,6 +18,9 @@ def run(args):
 	from cherimoya import ProfileWrapper
 	from cherimoya._deep_lift_shap_engine import OUTPUTS
 	from cherimoya.deep_lift_shap import deep_lift_shap
+	from .._checks import check_device
+	from .._checks import check_given
+	from .._checks import check_loci
 	from ..defaults import default_attribute_parameters
 	from ..utils import merge_parameters
 
@@ -43,6 +46,11 @@ def run(args):
 	if not isinstance(parameters["fast"], bool):
 		raise ValueError("`fast` must be true or false, got {!r}".format(
 			parameters["fast"]))
+
+	check_given(parameters, "model")
+	check_device(parameters["device"])
+	check_loci(parameters["loci"], parameters["sequences"],
+		{"chroms": parameters["chroms"]})
 
 	###
 
