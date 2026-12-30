@@ -46,6 +46,7 @@ from .wrappers import LogCountWrapper
 from .wrappers import NegativeEntropyWrapper
 from .wrappers import ProfileWrapper
 from .wrappers import _check_group
+from .wrappers import _check_model
 
 
 _WRAPPERS = {
@@ -437,6 +438,7 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 		The predictions for each edit.
 	"""
 
+	_check_model(model)
 	if output not in _WRAPPERS:
 		raise ValueError("output must be one of {}.".format(", ".join(
 			"`{}`".format(o) for o in _WRAPPERS)))

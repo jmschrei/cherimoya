@@ -23,6 +23,8 @@ from __future__ import annotations
 import time
 import warnings
 
+from numbers import Integral
+
 import numpy
 import torch
 import tangermeme.pisa
@@ -31,12 +33,15 @@ from tangermeme.ersatz import dinucleotide_shuffle
 from tangermeme.utils import validate_input
 
 from ._pisa_engine import Engine
-from .cherimoya import Cherimoya
 from .deep_lift_shap import _CHECK_PEARSON_MIN
 from .deep_lift_shap import _CHECK_REL_L2_MAX
 from .deep_lift_shap import _agreement
+from .deep_lift_shap import _attributing_on
+from .deep_lift_shap import _can_use_fast_path
+from .deep_lift_shap import _outside_inference_mode
 from .deep_lift_shap import attribution_ops
 from .wrappers import ControlWrapper
+from .wrappers import _check_model
 
 
 _CHECK_SEQUENCES = 2
@@ -73,7 +78,7 @@ def _check_channel(model, channel):
 	profile channels."""
 
 	n_channels = sum(model.signal_groups)
-	if (isinstance(channel, bool) or not isinstance(channel, int)
+	if (isinstance(channel, bool) or not isinstance(channel, Integral)
 			or not 0 <= channel < n_channels):
 		raise ValueError("channel must be an int in [0, {}) for a model with "
 			"signal_groups={}, got {!r}".format(n_channels,
@@ -192,8 +197,13 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 		model.trimming``, the length of the profile the model predicts.
 	"""
 
+	_check_model(model)
 	_check_channel(model, channel)
 	wrapper = _ProfileChannelWrapper(model, channel)
+	if device is None:
+		device = "cuda" if torch.cuda.is_available() else "cpu"
+	X = _outside_inference_mode(X)
+	references = _outside_inference_mode(references)
 	threshold = float("inf") if warning_threshold is None else warning_threshold
 	given = isinstance(references, torch.Tensor)
 	dtype = next(model.parameters()).dtype
@@ -204,12 +214,13 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 		if isinstance(references_, torch.Tensor):
 			references_ = references_.to(dtype)
 
-		return tangermeme.pisa.pisa(wrapper, X_.to(dtype),
-			batch_size=batch_size, references=references_,
-			n_shuffles=n_shuffles, hypothetical=True,
-			warning_threshold=threshold,
-			additional_nonlinear_ops=attribution_ops(), device=device,
-			random_state=random_state, verbose=verbose)
+		with _attributing_on(device):
+			return tangermeme.pisa.pisa(wrapper, X_.to(dtype),
+				batch_size=batch_size, references=references_,
+				n_shuffles=n_shuffles, hypothetical=True,
+				warning_threshold=threshold,
+				additional_nonlinear_ops=attribution_ops(), device=device,
+				random_state=random_state, verbose=verbose)
 
 	def default_part(a, b=None):
 		return default(X[a:b], references[a:b] if given else references)
@@ -218,9 +229,8 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 		return attributions if hypothetical else attributions * X.cpu()[:,
 			None]
 
-	float32 = all(p.dtype == torch.float32 for p in model.parameters())
 	n, half = _CHECK_SEQUENCES, _CHECK_SEQUENCES // 2
-	if not (fast and isinstance(model, Cherimoya) and float32
+	if not (fast and _can_use_fast_path(model, device)
 			and isinstance(X, torch.Tensor) and len(X) > n
 			and (references is dinucleotide_shuffle or given)):
 		return finish(default(X, references))
@@ -247,14 +257,12 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 
 	if seconds * (len(X) - half) / (n - half) >= _FAST_MIN_SECONDS:
 		try:
-			if device is None:
-				device = "cuda" if torch.cuda.is_available() else "cpu"
-
-			engine = Engine(model, channel=channel, device=device,
-				n_shuffles=n_shuffles, random_state=random_state,
-				warning_threshold=warning_threshold)
-			attributions = engine.run(X, references if given else None,
-				verbose=verbose).attr
+			with _attributing_on(device):
+				engine = Engine(model, channel=channel, device=device,
+					n_shuffles=n_shuffles, random_state=random_state,
+					warning_threshold=warning_threshold)
+				attributions = engine.run(X, references if given else None,
+					verbose=verbose).attr
 			pearson, rel_l2 = _agreement(attributions[:n], checked)
 			if pearson >= _CHECK_PEARSON_MIN and rel_l2 <= _CHECK_REL_L2_MAX:
 				return finish(attributions)

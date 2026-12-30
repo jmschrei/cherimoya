@@ -204,9 +204,10 @@ changes is how they are computed:
 
 **When it is used.** The fast path applies to every ``output`` of a
 Cherimoya model computed in float32, with dinucleotide-shuffled references
-or references passed in. Other dtypes, other reference functions and jobs
-of four sequences or fewer take tangermeme's ``deep_lift_shap``, and
-saturation mutagenesis is unaffected. Where the fast path applies, every
+or references passed in. Other dtypes, calls under ``torch.autocast``,
+models with hooks, other reference functions and jobs of four sequences or
+fewer take tangermeme's ``deep_lift_shap``, and saturation mutagenesis is
+unaffected. Where the fast path applies, every
 sequence is checked first as tangermeme checks its input, so an unknown
 character raises the same error with either path; then the first four
 sequences are attributed with tangermeme's ``deep_lift_shap`` and the last
@@ -329,8 +330,9 @@ the kernels' from 128 filters up.
 
 **When it is used.** The fast path applies to a Cherimoya model with
 float32 parameters, with dinucleotide-shuffled references or references
-passed in. Other reference functions and jobs of two sequences or fewer
-take tangermeme's ``pisa``. Where the fast path applies, every sequence is
+passed in. Calls under ``torch.autocast``, models with hooks, other
+reference functions and jobs of two sequences or fewer take tangermeme's
+``pisa``. Where the fast path applies, every sequence is
 checked first as tangermeme checks its input. Then the first two
 sequences are attributed with tangermeme's ``pisa``, and the second of them
 is timed. A job that would take tangermeme's path less than thirty seconds

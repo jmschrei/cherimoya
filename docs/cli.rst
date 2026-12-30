@@ -598,13 +598,13 @@ attribute_parameters
      - Inference dtype and device.
    * - ``fast``
      - ``true``
-     - DeepLIFT/SHAP of the log-counts: whether
+     - DeepLIFT/SHAP: whether
        :func:`cherimoya.deep_lift_shap.deep_lift_shap` may take its fast
        path, which runs several times faster on a GPU, is checked against
        tangermeme's ``deep_lift_shap`` on the first sequences of every
        job that uses it, and falls back to it with a warning when the two
        disagree (see :doc:`tutorials/attribution`). ``false`` always uses
-       tangermeme's ``deep_lift_shap``. The profile, a ``dtype`` other than
+       tangermeme's ``deep_lift_shap``. A ``dtype`` other than
        ``"float32"`` and saturation mutagenesis use tangermeme's functions
        either way.
 
