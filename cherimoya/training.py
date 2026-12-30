@@ -28,6 +28,7 @@ from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.plugins.io import TorchCheckpointIO
 from lightning.pytorch.strategies import DDPStrategy
 from lightning.pytorch.utilities import move_data_to_device
+from lightning.pytorch.utilities.exceptions import SIGTERMException
 from sklearn.metrics import average_precision_score
 from sklearn.metrics import roc_auc_score
 
@@ -334,14 +335,8 @@ class CherimoyaModule(lightning.LightningModule):
 		self.ema_decay = ema_decay
 		self.verbose = verbose
 
-		# Fixed weights take `lw0`/`lw1` out of the loss entirely. Turning
-		# off their gradient here, before DDP wraps the model, is what lets
-		# DDP leave them out of its gradient reduction.
-		if loss_weights is not None:
-			self.model.lw0.requires_grad = False
-			self.model.lw1.requires_grad = False
-		self._lw_frozen = loss_weights is not None
-
+		self._lw_frozen = (loss_weights is not None
+			or not self.model.lw0.requires_grad)
 		self.ema = None
 		self.final_checkpoint = None
 		self._lw0_grad = None
@@ -413,6 +408,13 @@ class CherimoyaModule(lightning.LightningModule):
 		return [muon, adam, lw], schedulers
 
 	def setup(self, stage):
+		# Fixed weights take `lw0`/`lw1` out of the loss entirely. Turning
+		# off their gradient here, before DDP wraps the model, is what lets
+		# DDP leave them out of its gradient reduction.
+		if self.loss_weights is not None:
+			self.model.lw0.requires_grad = False
+			self.model.lw1.requires_grad = False
+
 		# Under DDP, torch.compile splits the graph at DDP's gradient buckets.
 		# With the model's CUDA-graph compile mode, that path fails when one
 		# rank recompiles for a validation batch of its own size, leaving the
@@ -660,6 +662,19 @@ class CherimoyaModule(lightning.LightningModule):
 		y_hat_logcounts = self._gather_rows(y_hat_logcounts)
 		observed = self._gather_rows(observed)
 
+		if not observed.isfinite().all():
+			raise ValueError("The validation signal has NaN or infinite values.")
+
+		# The Pearsons below turn NaN into 0, which in the first epoch would
+		# save these weights as the best so far.
+		if not y_hat_logcounts.isfinite().all():
+			raise RuntimeError("Training diverged: the model predicts NaN or "
+				"infinite counts after epoch {0}. Check the signal and the "
+				"training and validation controls for NaN, infinite or extreme "
+				"values, or lower the learning rates. {1}".format(self.current_epoch, "No checkpoint was saved."
+					if self._best_valid == float("-inf") else "{}.torch holds "
+					"the best earlier epoch.".format(self.model.name)))
+
 		count_pearson = calculate_performance_measures(
 			torch.zeros(*observed[peaks].shape, 1),
 			observed[peaks].unsqueeze(-1), y_hat_logcounts[peaks],
@@ -782,7 +797,7 @@ class CherimoyaModule(lightning.LightningModule):
 			raise ValueError("The resume file was written by a run with "
 				"different settings, which Lightning would silently "
 				"overwrite with the saved optimizer and schedule state:\n"
-				"{}".format("\n".join(changed)))
+				"{}\nDelete the file to start over.".format("\n".join(changed)))
 
 		self._resumed = state
 
@@ -853,7 +868,14 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 	one profile Pearson, count Pearson, AUROC and AUPRC column per signal
 	group. The validation measures that use negatives are NaN unless
 	``labels_valid`` (see :class:`CherimoyaModule`) marks some examples as
-	negatives.
+	negatives. The folder of ``model.name`` is created if it does not exist.
+
+	A ``RuntimeError`` is raised if the model predicts NaN or infinite counts
+	in a validation pass, and a ``ValueError`` if the validation signal has
+	such values. If the process receives SIGTERM, training stops after the
+	current step and ``SystemExit`` is raised with code 143. With several
+	devices this holds when the first process alone receives it; Lightning can
+	hang when the others do too.
 
 	With ``resume=True`` a fifth file, ``{name}.resume.ckpt``, is rewritten
 	at the end of every epoch and removed when the run finishes. It is not
@@ -942,6 +964,9 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		raise ValueError("dtype must be one of {}, got {!r}".format(
 			list(_PRECISION), dtype))
 
+	loss_balance = (model.lw0, model.lw1)
+	requires_grad = [weight.requires_grad for weight in loss_balance]
+
 	module = CherimoyaModule(model, training_data, X_valid, y_valid,
 		X_ctl_valid=X_ctl_valid, verbose=verbose, **kwargs)
 
@@ -954,9 +979,16 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 			"batch of {}, so no training step could be taken.".format(
 				len(training_data), module.batch_size))
 
+	n_peaks = int((module.labels_valid == 1).sum())
+	if n_peaks < 3:
+		warnings.warn("The validation set has {} peaks. The best epoch is chosen "
+			"by a correlation across them, which needs at least 3 to be "
+			"meaningful.".format(n_peaks))
+
 	name = model.name
 	module.final_checkpoint = "{}.final.torch".format(name)
 	directory = os.path.dirname(name) or os.getcwd()
+	os.makedirs(directory, exist_ok=True)
 
 	checkpoint = ModelCheckpoint(dirpath=directory,
 		filename=os.path.basename(name), monitor='valid_count_pearson',
@@ -1002,11 +1034,31 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 				enable_model_summary=False, default_root_dir=directory)
 			trainer.fit(module, ckpt_path=resume_file if resume
 				and os.path.exists(resume_file) else None)
+	except (SIGTERMException, RuntimeError) as exception:
+		# A scheduler also stops the data loader's workers, for which PyTorch
+		# raises a RuntimeError, often before Lightning stops the training.
+		if (isinstance(exception, RuntimeError)
+			and not (module._trainer and module.trainer.received_sigterm)):
+			raise
+
+		if module.global_rank == 0:
+			print("Training was stopped by SIGTERM before it finished.{}".format(
+				" Run the same command again to continue from {}.".format(
+				resume_file) if resume and os.path.exists(resume_file) else ""),
+				file=sys.stderr)
+
+		# Lightning's exception has no exit code, so the process would exit 0.
+		raise SystemExit(143) from exception
 	finally:
+		# Fixed loss weights turn these off for this fit alone.
+		for weight, value in zip(loss_balance, requires_grad):
+			weight.requires_grad = value
+
 		for logger, level in zip(loggers, levels):
 			logger.setLevel(level)
 
-	if resume and trainer.is_global_zero:
+	# A run of one epoch does not write the file.
+	if resume and trainer.is_global_zero and os.path.exists(resume_file):
 		os.remove(resume_file)
 
 	return trainer

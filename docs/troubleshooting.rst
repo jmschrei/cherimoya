@@ -149,8 +149,8 @@ one batch through the model before timing anything you care about.
 Training loss is NaN
 --------------------
 
-Symptom: ``profile_loss`` or ``count_loss`` becomes ``nan`` partway
-through an epoch, or the validation metrics are ``nan``.
+Symptom: ``fit`` stops with ``Training diverged: the model predicts NaN
+or infinite counts after epoch N``.
 
 The most common causes, in order:
 
@@ -169,6 +169,9 @@ The most common causes, in order:
    overflow. Fall back to ``"float32"`` to confirm; if that fixes it,
    scale your signal down (``preprocessing_parameters.scale_factor``
    when generating bigWigs).
+3. **Learning rates that are too high**. Lower ``muon_lr`` and
+   ``adam_lr``. With ``resume``, delete ``{name}.resume.ckpt`` first,
+   since a resumed run must keep the settings it started with.
 
 
 Stranded predictions come from only one strand

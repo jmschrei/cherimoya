@@ -783,6 +783,13 @@ with ``resume``; see :ref:`resuming a fit <resuming-a-fit>`):
 * ``{name}.detailed.log`` — the same, plus one profile Pearson, count
   Pearson, AUROC and AUPRC column per signal group.
 
+``fit`` stops with an error if the model predicts NaN or infinite counts
+after an epoch; ``{name}.torch`` then holds the best epoch before it, if
+there was one. If the process receives SIGTERM, as schedulers send at a
+time limit, it exits with code 143. With several devices this holds when
+the first process alone receives the signal. When the others receive it
+too, Lightning can hang until the job is killed.
+
 Validation uses the ``loci`` and every ``negatives`` locus on the
 ``validation_chroms``. The validation profile measures, the count
 Pearson and MSE, and the checkpoint and early-stopping criterion are

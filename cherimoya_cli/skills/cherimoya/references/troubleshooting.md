@@ -66,7 +66,7 @@ separately. Nothing to fix.
 
 ## "Training loss is NaN"
 
-By likelihood:
+`fit` stops with `Training diverged: the model predicts NaN or infinite counts after epoch N`. By likelihood:
 1. **Mismatched strand counts** — stranded data passed flat (or unstranded data
    as a pair) gives `y` the wrong shape. Compare the number of signal files with
    the grouping the user intends. Confirm a stranded `(+, -)` pair
@@ -75,6 +75,9 @@ By likelihood:
 2. **bf16 overflow in the count head** — with `dtype: "bfloat16"` and very large
    per-locus counts. Rerun in `float32` to confirm; if that fixes it, scale the
    signal down with `preprocessing_parameters.scale_factor`.
+3. **Learning rates that are too high** — lower `muon_lr` and `adam_lr`. With
+   `resume`, delete `{name}.resume.ckpt` first: a resumed run must keep the
+   settings it started with.
 
 ## "Stranded predictions come almost entirely from one strand"
 
