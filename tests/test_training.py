@@ -2,6 +2,7 @@
 # Contact: Jacob Schreiber <jmschreiber91@gmail.com>
 
 import contextlib
+import gc
 import os
 import warnings
 
@@ -1368,3 +1369,17 @@ def test_validation_scores_on_the_gpu(monkeypatch, signal_groups, precision,
 		assert torch.allclose(profile_terms[:, i], MNLLLoss(log_probs,
 			y_valid[peaks, channels].flatten(1)), rtol=1e-4, atol=1e-4)
 		offset += width
+
+
+def test_the_backward_runs_without_garbage_collection(tmp_path, monkeypatch):
+	seen = []
+	backward = CherimoyaModule.manual_backward
+
+	def watched(self, loss):
+		seen.append(gc.isenabled())
+		backward(self, loss)
+
+	monkeypatch.setattr(CherimoyaModule, "manual_backward", watched)
+	_resumable_fit(tmp_path)
+	assert seen and not any(seen)
+	assert gc.isenabled()

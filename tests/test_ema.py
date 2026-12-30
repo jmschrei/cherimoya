@@ -199,3 +199,77 @@ def test_eval_cache_survives_when_nothing_mutates():
 	w1, _ = block._cast_weights(torch.zeros(1, 1, 16))
 
 	assert w1 is block._w1_eval_bf16
+
+
+def _cache(block):
+	return block._w1_eval_bf16, block._w2_eval_bf16, block._w2_eval_native
+
+
+def _change(block):
+	with torch.no_grad():
+		for p in block.parameters():
+			p.add_(torch.randn_like(p))
+
+
+def _assert_cache_is_current(block):
+	w2 = block.linear2.weight * block.residual_scale
+	expected = block.linear1.weight.bfloat16(), w2.bfloat16(), w2
+	for x, y in zip(_cache(block), expected):
+		assert x.dtype == y.dtype and torch.equal(x, y)
+
+
+def test_every_evaluation_caches_in_the_same_memory():
+	"""A CUDA graph is recorded again when a weight it reads has moved."""
+
+	from cherimoya import CheriBlock
+
+	block = CheriBlock(n_filters=16, dilation=1).eval()
+	before = [x.data_ptr() for x in _cache(block)]
+	for _ in range(2):
+		block.train()
+		assert _cache(block) == (None, None, None)
+		_change(block)
+		block.eval()
+		assert [x.data_ptr() for x in _cache(block)] == before
+		_assert_cache_is_current(block)
+
+
+def test_the_cache_follows_a_change_of_dtype_and_inference_mode():
+	"""Memory of another dtype does not fit, and memory made in
+	`torch.inference_mode` cannot be written outside of it."""
+
+	from cherimoya import CheriBlock
+
+	block = CheriBlock(n_filters=16, dilation=1).eval()
+	for change in block.double, block.float:
+		change()
+		block.eval()
+		_assert_cache_is_current(block)
+
+	block.double().float()
+	with torch.inference_mode():
+		block.eval()
+	assert block._w1_eval_bf16.is_inference()
+	_change(block)
+	block.eval()
+	_assert_cache_is_current(block)
+
+
+def test_the_cache_of_a_bf16_block_is_not_its_weight():
+	"""`Tensor.to` returns a tensor that has the dtype already, and a weight
+	kept as the cache would be in the state dict twice, and written to after
+	it was replaced."""
+
+	from cherimoya import CheriBlock
+
+	block = CheriBlock(n_filters=16, dilation=1).to(torch.bfloat16)
+	keys = list(block.state_dict())
+	block.eval()
+	assert list(block.state_dict()) == keys
+
+	old = block.linear1.weight
+	kept = old.detach().clone()
+	block.linear1.weight = torch.nn.Parameter(torch.zeros_like(old))
+	block.eval()
+	assert torch.equal(old, kept)
+	_assert_cache_is_current(block)

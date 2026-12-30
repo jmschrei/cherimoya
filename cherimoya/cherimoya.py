@@ -6,6 +6,9 @@ An implementation of the Cherimoya deep learning model, a compact
 architecture for predicting genomic modalities from sequence alone.
 """
 
+import contextlib
+import gc
+
 import torch
 
 from .cheri import CheriBlock
@@ -20,6 +23,23 @@ if HAS_TRITON:
 
 torch.backends.cudnn.benchmark = True
 torch.set_float32_matmul_precision('high')
+
+
+@contextlib.contextmanager
+def _paused_gc():
+	"""Hold off Python's garbage collector.
+
+	It can free a compiled kernel, which CUDA refuses while a CUDA graph is
+	being recorded, and the recording fails. `torch.compile` records inside
+	some of the calls to a compiled forward and its backward."""
+
+	enabled = gc.isenabled()
+	gc.disable()
+	try:
+		yield
+	finally:
+		if enabled:
+			gc.enable()
 
 
 def _is_same_padded(module):
@@ -430,13 +450,16 @@ class Cherimoya(torch.nn.Module):
 		region, because ``CheriBlock`` skips it under ``torch.compile``.
 		"""
 
-		if not torch.compiler.is_compiling():
-			for block in self.blocks:
-				if (not block.training and block._eval_cache_version
-					!= block._weight_versions()):
-					block.train(False)
+		if torch.compiler.is_compiling():
+			return self._forward_fn(X, X_ctl)
 
-		return self._forward_fn(X, X_ctl)
+		for block in self.blocks:
+			if (not block.training and block._eval_cache_version
+				!= block._weight_versions()):
+				block.train(False)
+
+		with _paused_gc() if self._compile else contextlib.nullcontext():
+			return self._forward_fn(X, X_ctl)
 
 	def _can_use_products(self, X, X_ctl):
 		"""Return True iff the stem and the profile head run as products.
