@@ -12,12 +12,15 @@ across them by :class:`~cherimoya.io.ShardedEpochSampler` and DDP averages
 the gradients, so every step sees the examples one device would have.
 """
 
+import collections
 import copy
 import logging
 import os
 import sys
 import time
 import warnings
+
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy
 import torch
@@ -42,6 +45,7 @@ from ._muon import _BatchedMuon
 from .cherimoya import EMA
 from .cherimoya import _group_depths
 from .cherimoya import _paused_gc
+from .io import PeakNegativeSampler
 from .io import ShardedEpochSampler
 from .io import _signed_view
 from .io import _to_float
@@ -178,6 +182,35 @@ class _ContiguousShardSampler(torch.utils.data.Sampler):
 		return iter(range(self.start, self.stop))
 
 
+class _ThreadedLoader(torch.utils.data.DataLoader):
+	"""A `DataLoader` without workers whose batches a thread makes ahead.
+
+	A worker process has to pass each batch to this one, which takes longer
+	than making it when there are many tracks. The sampler's work is copies
+	and flips of arrays, most of which run without Python's lock.
+	"""
+
+	_AHEAD = 2
+
+	def __iter__(self):
+		batches = super().__iter__()
+
+		# Memory is pinned through the current GPU, which each thread has its
+		# own setting of.
+		setup = ((torch.cuda.set_device, (torch.cuda.current_device(),))
+			if self.pin_memory and torch.cuda.is_available() else (None, ()))
+
+		pool = ThreadPoolExecutor(1, "cherimoya-loader", *setup)
+		try:
+			ahead = collections.deque(pool.submit(next, batches, None)
+				for _ in range(self._AHEAD))
+			while (batch := ahead.popleft().result()) is not None:
+				ahead.append(pool.submit(next, batches, None))
+				yield batch
+		finally:
+			pool.shutdown(cancel_futures=True)
+
+
 class _CherimoyaCheckpointIO(TorchCheckpointIO):
 	"""Write checkpoints in the `Cherimoya.save` format.
 
@@ -268,7 +301,8 @@ class CherimoyaModule(lightning.LightningModule):
 		size each device validates with. Default is 64.
 
 	num_workers: int, optional
-		Data-loading workers per device. Default is 1.
+		Data-loading workers per device. With 1, a :class:`PeakNegativeSampler`
+		is read by a thread rather than a process. Default is 1.
 
 	n_warmup_steps: int, optional
 		Steps of linear learning-rate warmup, from 1% of each rate. Default
@@ -353,10 +387,16 @@ class CherimoyaModule(lightning.LightningModule):
 		# Lightning starts worker prefetching before it sets the epoch.
 		sampler.set_epoch(self.trainer.fit_loop.epoch_progress.current.processed)
 
-		return torch.utils.data.DataLoader(self.training_data, sampler=sampler,
-			batch_size=sampler.local_batch_size, num_workers=self.num_workers,
+		# Another dataset may hold Python's lock, which a process does not share.
+		threaded = (self.num_workers == 1
+			and type(self.training_data) is PeakNegativeSampler)
+		loader = _ThreadedLoader if threaded else torch.utils.data.DataLoader
+		num_workers = 0 if threaded else self.num_workers
+
+		return loader(self.training_data, sampler=sampler,
+			batch_size=sampler.local_batch_size, num_workers=num_workers,
 			pin_memory=self.device.type != "cpu",
-			persistent_workers=self.num_workers > 0)
+			persistent_workers=num_workers > 0)
 
 	def val_dataloader(self):
 		# Each batch carries the indexes of its rows, with which

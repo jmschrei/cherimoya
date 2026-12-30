@@ -381,7 +381,10 @@ default, with these exceptions. ``test_chroms``, ``min_total_steps``,
      - Negatives per peak per epoch.
    * - ``num_workers``
      - 1
-     - Data-loading workers per device.
+     - Data-loading workers per device. With 1, a thread of the training
+       process makes the batches. With more, processes do, which each hold
+       a few batches of their own. With 0, the training loop makes them
+       itself and waits for each. The batches are the same.
    * - ``num_threads``
      - 4
      - Threads PyTorch uses for CPU operations in each device's process,

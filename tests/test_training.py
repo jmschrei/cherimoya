@@ -5,6 +5,8 @@ import contextlib
 import gc
 import os
 import signal
+import threading
+import time
 import warnings
 
 import numpy
@@ -30,6 +32,7 @@ from cherimoya.training import fit
 from cherimoya.training import _split_parameters
 from cherimoya.training import _shard_bounds
 from cherimoya.training import _strategy
+from cherimoya.training import _ThreadedLoader
 from cherimoya.training import CherimoyaModule
 
 
@@ -1130,6 +1133,94 @@ def test_a_resumed_fit_with_a_loader_worker_is_the_uninterrupted_fit(tmp_path,
 
 	resumed = _resumable_fit(tmp_path / "died", num_workers=1)
 	_assert_same_run(whole, resumed)
+
+
+class _Dataset(torch.utils.data.Dataset):
+	"""Records the thread that reads it, and can fail at an index."""
+
+	def __init__(self, n=40, fails_at=None):
+		self.n, self.fails_at, self.read = n, fails_at, []
+
+	def __len__(self):
+		return self.n
+
+	def __getitem__(self, i):
+		if i == self.fails_at:
+			raise ValueError("example {} is broken".format(i))
+		self.read.append((i, threading.current_thread().name))
+		return torch.tensor(i)
+
+
+def _loader_threads():
+	return [t for t in threading.enumerate()
+		if t.name.startswith("cherimoya-loader")]
+
+
+def test_the_threaded_loader_gives_the_batches_in_order():
+	dataset = _Dataset()
+	loader = _ThreadedLoader(dataset, batch_size=4)
+	for _ in range(2):
+		assert torch.equal(torch.cat(list(loader)), torch.arange(40))
+	assert {name for _, name in dataset.read} == {"cherimoya-loader_0"}
+	assert _loader_threads() == []
+
+
+def test_the_threaded_loader_reads_a_few_batches_ahead():
+	dataset = _Dataset()
+	batches = iter(_ThreadedLoader(dataset, batch_size=4))
+	next(batches)
+	deadline = time.time() + 10
+	while len(dataset.read) < 12 and time.time() < deadline:
+		time.sleep(0.01)
+	time.sleep(0.1)
+	assert len(dataset.read) == 12
+
+	batches.close()
+	assert _loader_threads() == []
+	assert len(dataset.read) == 12
+
+
+def test_the_threaded_loader_raises_the_error_of_an_example():
+	batches = iter(_ThreadedLoader(_Dataset(fails_at=9), batch_size=4))
+	assert len(next(batches)) == len(next(batches)) == 4
+	with pytest.raises(ValueError, match="example 9 is broken"):
+		next(batches)
+	assert _loader_threads() == []
+
+
+class _OwnSampler(PeakNegativeSampler):
+	pass
+
+
+@pytest.mark.parametrize("num_workers,own,threaded", [(0, False, False),
+	(1, False, True), (2, False, False), (1, True, False)])
+def test_one_worker_is_a_thread_for_the_sampler(tmp_path, monkeypatch,
+	num_workers, own, threaded):
+	"""A dataset of another type keeps its process."""
+
+	used, original = [], CherimoyaModule.train_dataloader
+
+	def recorded(self):
+		if own:
+			self.training_data.__class__ = _OwnSampler
+		used.append(original(self))
+		return used[-1]
+
+	monkeypatch.setattr(CherimoyaModule, "train_dataloader", recorded)
+	fitted = _resumable_fit(tmp_path, resume=False, num_workers=num_workers)
+	assert (type(used[0]) is _ThreadedLoader) == threaded
+	assert used[0].num_workers == (0 if threaded else num_workers)
+
+	(tmp_path / "expected").mkdir()
+	monkeypatch.setattr(CherimoyaModule, "train_dataloader", original)
+	_assert_same_run(_resumable_fit(tmp_path / "expected", resume=False),
+		fitted)
+
+
+@pytest.mark.cuda
+def test_the_threaded_loader_pins_memory():
+	batch, *_ = _ThreadedLoader(_Dataset(), batch_size=4, pin_memory=True)
+	assert batch.is_pinned()
 
 
 @pytest.mark.parametrize("devices,resume,expected", [
