@@ -56,6 +56,7 @@ def _validate_inputs(parameters):
 	_check(parameters.get("signals"), "signals")
 	_check(parameters.get("controls"), "controls")
 	_check(parameters.get("motifs"), "motifs")
+	_check(parameters.get("model"), "model")
 	_check(parameters.get("exclusion_lists"), "exclusion_lists")
 
 	if missing:
@@ -69,6 +70,7 @@ def run(args):
 	import argparse
 	import copy
 	import json
+	import os
 	import subprocess
 	import sys
 
@@ -82,6 +84,7 @@ def run(args):
 	from . import marginalize as marginalize_cmd
 	from . import negatives as negatives_cmd
 	from . import seqlets as seqlets_cmd
+	from .. import _checks
 	from ..defaults import (
 		default_fit_parameters,
 		default_attribute_parameters,
@@ -103,7 +106,9 @@ def run(args):
 
 	preprocess_parameters = parameters["preprocessing_parameters"]
 
+	_checks.check_given(parameters, "name", "sequences", "signals")
 	_validate_inputs(parameters)
+	os.makedirs(os.path.dirname(parameters["name"]) or ".", exist_ok=True)
 
 	for key in ("loci", "negatives"):
 		if isinstance(parameters[key], str):
@@ -121,6 +126,10 @@ def run(args):
 		return signal.endswith(ftypes) and _figwig_track(signal) is None
 
 	for key, files in ("signals", signal_files), ("controls", control_files):
+		if files is not None and len({_is_reads(f) for f in files}) > 1:
+			raise ValueError("`{}` mixes files of reads, which are converted to "
+				"bigWigs, with bigWig or figwig files. Give one kind.".format(key))
+
 		if (files is not None and _is_reads(files[0]) and len(parameters[key]) > 1
 				and any(isinstance(f, (list, tuple)) for f in parameters[key])):
 			raise ValueError("The read files in `{0}` are merged into one "
@@ -128,6 +137,37 @@ def run(args):
 				"flat list of files. For several experiments, convert each to "
 				"bigWigs with `figwig bam2bw` and give those.".format(key,
 				len(parameters[key])))
+
+	if parameters["loci"] is None and not (_is_reads(signal_files[0])
+		and not any(_checks._is_remote(f) for f in signal_files
+			+ (control_files or []))):
+		raise ValueError("`loci` is null, so MACS3 would call the peaks, which it "
+			"can only do from local files of reads. Give the peaks as `loci`.")
+
+	sections = [parameters["attribute_parameters"]]
+	if parameters["model"] is None:
+		sections.append(parameters["fit_parameters"])
+		_checks.check_splits(parameters["fit_parameters"])
+		_checks.check_windows(parameters["in_window"], parameters["out_window"])
+	if parameters["motifs"] is not None:
+		sections.append(parameters["marginalize_parameters"])
+
+	if parameters["dry_run"]:
+		print("Dry run: the JSON of each step is written, and nothing is run.")
+	else:
+		for section in sections:
+			_checks.check_device(section.get("device") or parameters["device"])
+
+		tools = ["modisco"]
+		if parameters["loci"] is None:
+			tools.append("macs3")
+		if any(files is not None and _is_reads(files[0]) for files in
+			(signal_files, control_files)):
+			tools.append("figwig")
+		if ((parameters["motifs"] or parameters["annotation_parameters"]["motifs"])
+			and not parameters["annotation_parameters"].get("skip")):
+			tools.append("ttl")
+		_checks.check_tools(tools)
 
 	def _run_step(cmd_fn, json_path):
 		"""Invoke a CLI step in-process by calling its run(args) directly."""
@@ -185,6 +225,20 @@ def run(args):
 
 		if not parameters["dry_run"]:
 			subprocess.run(cmd_args, check=True)
+
+	# Every step's chromosomes are looked for in the peaks here, since the later
+	# steps would only raise after training. `fit` reports files that are empty.
+	splits = {"attribute_parameters.chroms":
+		parameters["attribute_parameters"]["chroms"]}
+	if parameters["model"] is None:
+		splits.update({"fit_parameters." + name:
+			parameters["fit_parameters"][name] for name in ("training_chroms",
+			"validation_chroms")})
+	_checks.check_loci([path for path in parameters["loci"]
+		if not os.path.isfile(path) or os.path.getsize(path) > 0],
+		parameters["sequences"], splits,
+		summits=parameters["fit_parameters"]["summits"],
+		all_chroms=parameters["negatives"] is None)
 
 	###
 	# Step 0.2: Convert from SAM/BAMs to bigwigs if provided

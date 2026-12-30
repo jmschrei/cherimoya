@@ -11,6 +11,9 @@ def run(args):
 
 	from cherimoya import Cherimoya
 	from cherimoya import ControlWrapper
+	from .._checks import check_device
+	from .._checks import check_given
+	from .._checks import check_loci
 	from ..defaults import default_marginalize_parameters
 	from ..utils import merge_parameters
 
@@ -18,11 +21,17 @@ def run(args):
 	if parameters["skip"]:
 		return
 
+	check_given(parameters, "model")
+	check_device(parameters["device"])
+	check_loci(parameters["loci"], parameters["sequences"],
+		{"chroms": parameters["chroms"]})
+
 	###
 
 	model = Cherimoya.load(parameters["model"], device=parameters["device"],
 		compile=parameters["compile"],
 		compile_mode=parameters["compile_mode"])
+	check_given(parameters, "motifs")
 
 	if model.n_control_tracks > 0:
 		model = ControlWrapper(model)

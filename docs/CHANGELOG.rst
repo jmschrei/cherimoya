@@ -302,6 +302,20 @@ Command line
 * A pipeline whose ``name`` or folder has a space runs TF-MoDISco, which
   failed after training, and ``modisco_motifs_parameters.verbose`` can be
   false when the pipeline's is true.
+* The commands that read a JSON warn about a key that no command reads, and
+  name the closest one that is read. They raise an error for a number or a
+  boolean in quotes, and take ``1e5`` for a whole number.
+* ``cherimoya pipeline`` checks more before it runs anything: a GPU if
+  ``device`` is one, the programs that its steps call, the windows, the
+  chromosome splits, and that the peaks have loci on the chromosomes of the
+  fit and attribution steps. It makes the folder in ``name`` if there is none.
+* ``fit``, ``evaluate``, ``attribute``, ``marginalize`` and ``negatives``
+  name what is wrong with a BED file that they cannot use, and ``fit`` warns
+  if a bigWig's chromosome lengths are not those of the FASTA file.
+* A model raises a ``ValueError`` for a sequence no longer than what it trims,
+  and ``evaluate`` for an ``out_window`` other than what the model predicts.
+* ``cherimoya detect-shift`` exits with 2 when it cannot read its input. It
+  exited with 1, which means ``inconclusive``.
 
 
 v0.3.1

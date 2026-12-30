@@ -15,6 +15,14 @@ import pytest
 PIPELINE_INPUTS = ("g.fa", "x.bed", "n.bed", "s.bw", "m.meme")
 
 
+@pytest.fixture(autouse=True)
+def a_gpu_is_found(monkeypatch):
+	"""The commands refuse `device` "cuda", the default, without a GPU. The tests
+	here that use it run no model."""
+
+	monkeypatch.setattr("cherimoya_cli._checks._has_gpu", lambda: True)
+
+
 @pytest.fixture
 def pipeline_json(tmp_path):
 	"""Factory writing a pipeline JSON that names real input files, with

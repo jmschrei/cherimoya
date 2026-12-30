@@ -23,6 +23,10 @@ def run(args):
 	idxs = numpy.load(parameters["idx_filename"])
 
 	loci = _interleave_loci(parameters["loci"], parameters["chroms"])
+	if len(idxs) != len(loci):
+		raise ValueError("The attributions are for {} loci, but `loci` and "
+			"`chroms` give {}. Use those of the attribution step.".format(
+				len(idxs), len(loci)))
 	loci = loci.iloc[idxs]
 
 	X = numpy.load(parameters["ohe_filename"])["arr_0"]

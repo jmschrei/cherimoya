@@ -3,6 +3,7 @@
 
 import argparse
 import importlib
+import sys
 from importlib.metadata import version, PackageNotFoundError
 
 desc = """A command-line tool for the training and usage of Cherimoya models."""
@@ -307,6 +308,11 @@ def _setup_parsers() -> argparse.ArgumentParser:
 
 
 def main():
+	# Python buffers what it writes to a file and the programs that the pipeline
+	# runs do not wait for it, so the lines of a log would be out of order.
+	if hasattr(sys.stdout, "reconfigure"):
+		sys.stdout.reconfigure(line_buffering=True)
+
 	parser = _setup_parsers()
 	args = parser.parse_args()
 

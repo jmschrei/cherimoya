@@ -1,0 +1,276 @@
+"""Tests that mistakes in the settings and inputs are reported before the
+slow parts of a command, by an error that names what to change."""
+
+import argparse
+import json
+import os
+import sys
+import warnings
+
+from unittest import mock
+
+import numpy
+import pytest
+import torch
+
+from figwig import write_bigwig
+
+from cherimoya import Cherimoya
+from cherimoya_cli import __main__ as cli
+from cherimoya_cli import _checks
+from cherimoya_cli.commands import detect_shift
+from cherimoya_cli.commands import evaluate
+from cherimoya_cli.commands import seqlets
+from cherimoya_cli.defaults import default_evaluate_parameters
+from cherimoya_cli.defaults import default_fit_parameters
+from cherimoya_cli.defaults import default_pipeline_parameters
+from cherimoya_cli.defaults import default_seqlet_parameters
+from cherimoya_cli.utils import merge_parameters
+
+
+@pytest.fixture
+def fasta(tmp_path):
+	path = tmp_path / "genome.fa"
+	path.write_text("".join(">{}\n{}\n".format(name, "ACGT" * 50) for name in
+		("chr1", "chr2")))
+	return str(path)
+
+
+def _bed(tmp_path, text="chr1\t10\t20\nchr2\t10\t20\n", name="peaks.bed"):
+	(tmp_path / name).write_text(text)
+	return str(tmp_path / name)
+
+
+#	The JSON
+
+def _merge(tmp_path, defaults, text=None, **parameters):
+	path = tmp_path / "settings.json"
+	path.write_text(json.dumps(parameters) if text is None else text)
+	with warnings.catch_warnings(record=True) as caught:
+		warnings.simplefilter("always")
+		merged = merge_parameters(str(path), defaults)
+	return merged, [str(w.message) for w in caught]
+
+
+def _fit_inputs():
+	return dict(sequences="g.fa", loci="p.bed", negatives=None, signals=[],
+		name="run")
+
+
+def test_an_unknown_key_is_named_with_the_nearest_known_one(tmp_path):
+	_, messages = _merge(tmp_path, default_fit_parameters, max_epoch=5,
+		**_fit_inputs())
+	assert len(messages) == 1
+	assert "`max_epoch`" in messages[0]
+	assert "Did you mean `max_epochs`?" in messages[0]
+
+
+def test_unknown_keys_of_a_pipeline_json(tmp_path):
+	parameters = dict(default_pipeline_parameters, n_filters=64,
+		fit_params={}, fit_parameters={"max_epoch": 5})
+	_, messages = _merge(tmp_path, default_pipeline_parameters, **parameters)
+	assert len(messages) == 3
+	assert "It belongs in `fit_parameters`." in messages[0]
+	assert "Did you mean `fit_parameters`?" in messages[1]
+	assert "Did you mean `fit_parameters.max_epochs`?" in messages[2]
+
+
+def test_the_jsons_the_package_writes_have_no_unknown_keys(tmp_path,
+	run_pipeline):
+	"""`fit` writes all of its settings into the JSONs of `evaluate`."""
+
+	_, messages = _merge(tmp_path, default_pipeline_parameters,
+		**default_pipeline_parameters)
+	assert messages == []
+	_, messages = _merge(tmp_path, default_evaluate_parameters,
+		**dict(default_fit_parameters, chroms=None, model="m.torch",
+		performance_filename="p.tsv"))
+	assert messages == []
+
+
+def test_invalid_json_names_the_file_and_the_line(tmp_path):
+	with pytest.raises(ValueError, match="settings.json is not valid JSON.*"
+		"line 3"):
+		_merge(tmp_path, {}, text='{\n"a": 1\n"b": 2\n}')
+
+
+@pytest.mark.parametrize("key,value,message", [
+	("batch_size", "64", "`batch_size` must be a number without quotes"),
+	("summits", "false", "`summits` must be true or false without quotes")])
+def test_values_in_quotes_are_refused(tmp_path, key, value, message):
+	with pytest.raises(ValueError, match=message):
+		_merge(tmp_path, default_fit_parameters, **{key: value},
+			**_fit_inputs())
+
+
+def test_whole_numbers_become_integers(tmp_path):
+	merged, _ = _merge(tmp_path, default_fit_parameters, n_filters=16.0,
+		min_total_steps=1e4, muon_lr=1.0, devices="auto", **_fit_inputs())
+	assert type(merged["n_filters"]) is type(merged["min_total_steps"]) is int
+	assert type(merged["muon_lr"]) is float
+	assert merged["devices"] == "auto"
+
+
+#	The loci
+
+@pytest.mark.parametrize("text,message", [
+	("", "has no loci"),
+	("chrom\tstart\tend\nchr1\t10\t20\n", "start is not a whole number"),
+	("chr1 10 20\nchr1 30 40\n", "at least 3 tab-separated columns"),
+	("1\t10\t20\n", "named chr1, chr2"),
+	("chr2\t10\t20\n", "No locus of .* `training_chroms`, chr1. .* on chr2")])
+def test_loci_that_cannot_be_used(tmp_path, fasta, text, message):
+	with pytest.raises(ValueError, match=message):
+		_checks.check_loci(_bed(tmp_path, text), fasta,
+			{"training_chroms": ["chr1"]})
+
+
+def test_summits_need_a_tenth_column(tmp_path, fasta):
+	with pytest.raises(ValueError, match="at least 10 .* `summits`"):
+		_checks.check_loci(_bed(tmp_path), fasta, summits=True)
+
+
+def test_loci_that_can_be_used(tmp_path, fasta):
+	files = [_bed(tmp_path), _bed(tmp_path, "chrUn\t1\t2\n", "more.bed")]
+	_checks.check_loci(files, fasta, {"a": ["chr1", "chr9"], "b": None})
+	_checks.check_loci(files[0], fasta, all_chroms=True)
+	_checks.check_loci("absent.bed", fasta)
+	_checks.check_loci(None, fasta)
+	with pytest.raises(ValueError, match="chrUn"):
+		_checks.check_loci(files, fasta, all_chroms=True)
+
+
+@pytest.mark.parametrize("length", [200, 180])
+def test_a_bigwig_for_another_genome_gives_a_warning(tmp_path, fasta, length):
+	path = str(tmp_path / "signal.bw")
+	write_bigwig(path, {"chr1": length}, "chr1", [0],
+		numpy.ones((1, length), dtype=numpy.float32))
+	with warnings.catch_warnings(record=True) as caught:
+		warnings.simplefilter("always")
+		_checks.check_genome([path, "http://a/b.bw"], fasta, ["chr1", "chr2"])
+	assert [("180 bp" in str(w.message), "200 bp" in str(w.message))
+		for w in caught] == [(True, True)] * (length == 180)
+
+
+#	The windows, the device and the tools
+
+def test_windows():
+	_checks.check_windows(2114, 1000)
+	_checks.check_windows(1000, 1000)
+	for windows in (2115, 1000), (1000, 2114):
+		with pytest.raises(ValueError, match="even number"):
+			_checks.check_windows(*windows)
+
+
+def test_a_missing_gpu(monkeypatch):
+	monkeypatch.setattr(_checks, "_has_gpu", lambda: False)
+	_checks.check_device("cpu")
+	for device in "cuda", "cuda:1":
+		with pytest.raises(RuntimeError, match="set `device` to \"cpu\""):
+			_checks.check_device(device)
+
+
+def test_tools_next_to_python_are_found(tmp_path, monkeypatch):
+	(tmp_path / "bin").mkdir()
+	tool = tmp_path / "bin" / "a-tool"
+	tool.write_text("#!/bin/sh\n")
+	tool.chmod(0o755)
+	monkeypatch.setenv("PATH", "/nowhere")
+	with pytest.raises(FileNotFoundError, match="`a-tool`"):
+		_checks.check_tools(["a-tool"])
+
+	monkeypatch.setattr(sys, "executable", str(tmp_path / "bin" / "python"))
+	_checks.check_tools(["a-tool"])
+	assert os.environ["PATH"].startswith("/nowhere")
+
+
+#	The commands
+
+@pytest.mark.parametrize("override,message", [
+	({"name": None}, "`name` must be given"),
+	({"loci": None}, "MACS3"),
+	({"signals": ["s.bw", "s.bam"]}, "mixes"),
+	({"in_window": 2115}, "even number"),
+	({"fit_parameters": {"test_chroms": ["chr2"]}}, "share"),
+	({"fit_parameters": {"training_chroms": ["chrZ"]}},
+		"`fit_parameters.training_chroms`, chrZ"),
+	({"attribute_parameters": {"chroms": ["chrZ"]}},
+		"`attribute_parameters.chroms`, chrZ")])
+def test_the_pipeline_checks_before_it_runs(tmp_path, fasta, run_pipeline,
+	override, message):
+	(tmp_path / "s.bam").write_text("")
+	settings = dict(sequences=fasta, dry_run=False, loci=[_bed(tmp_path,
+		"chr2\t10\t20\nchr8\t10\t20\n")])
+	settings.update(override)
+	if "signals" in override:
+		settings["signals"] = [str(tmp_path / name) for name in
+			override["signals"]]
+
+	with mock.patch("subprocess.run") as run, \
+			mock.patch("cherimoya_cli.commands.fit.run") as fit:
+		with pytest.raises(ValueError, match=message):
+			run_pipeline(**settings)
+	assert not run.called and not fit.called
+
+
+def test_the_pipeline_names_a_missing_model_and_makes_its_folder(tmp_path,
+	run_pipeline):
+	with pytest.raises(FileNotFoundError, match="model: absent.torch"):
+		run_pipeline(model="absent.torch")
+	run_pipeline(name="new/folder/demo")
+	assert (tmp_path / "new" / "folder" / "demo.fit.json").exists()
+
+
+def test_a_dry_run_says_that_nothing_is_run(run_pipeline, capsys):
+	run_pipeline()
+	assert "nothing is run" in capsys.readouterr().out
+
+
+def test_an_input_that_is_trimmed_away_is_refused():
+	model = Cherimoya(n_filters=8, n_layers=2, compile=False, verbose=False)
+	length = 2 * model.trimming
+	with pytest.raises(ValueError, match="nothing of an input of {}".format(
+		length)):
+		model(torch.zeros(1, 4, length))
+	assert model(torch.zeros(1, 4, length + 1))[0].shape[-1] == 1
+
+
+@pytest.mark.parametrize("model,message", [(None, "`model` must be given"),
+	("m.torch", "predicts 908 positions .* `out_window` is 1000")])
+def test_evaluate_checks_the_model(tmp_path, monkeypatch, model, message):
+	monkeypatch.chdir(tmp_path)
+	Cherimoya(n_filters=8, n_layers=2, trimming=46, compile=False,
+		verbose=False).save("m.torch")
+	parameters = dict(default_evaluate_parameters, sequences="g.fa",
+		loci="p.bed", signals=["s.bw"], device="cpu", in_window=1000,
+		model=model)
+	with pytest.raises(ValueError, match=message):
+		evaluate.run(argparse.Namespace(parameters=parameters))
+
+
+def test_seqlets_need_the_loci_of_the_attributions(tmp_path):
+	idxs = str(tmp_path / "idxs.npy")
+	numpy.save(idxs, numpy.ones(3, dtype=bool))
+	parameters = dict(default_seqlet_parameters, chroms=["chr1"],
+		loci=_bed(tmp_path), idx_filename=idxs)
+	with pytest.raises(ValueError, match="for 3 loci, .* give 1"):
+		seqlets.run(argparse.Namespace(parameters=parameters))
+
+
+def test_detect_shift_exits_2_when_it_cannot_measure(tmp_path, fasta, capsys):
+	args = argparse.Namespace(input=str(tmp_path / "absent.bam"),
+		sequences=fasta, assay="atac", chrom=None, max_reads=10, window=20)
+	with pytest.raises(SystemExit) as error:
+		detect_shift.run(args)
+	assert error.value.code == 2
+	assert "absent.bam" in capsys.readouterr().err
+
+
+def test_output_to_a_file_is_written_line_by_line(tmp_path, monkeypatch):
+	with open(tmp_path / "log", "w") as log:
+		monkeypatch.setattr(sys, "stdout", log)
+		monkeypatch.setattr(sys, "argv", ["cherimoya", "fit", "-p", "x"])
+		with mock.patch("cherimoya_cli.commands.fit.run",
+			side_effect=lambda args: print("a line")):
+			cli.main()
+		assert (tmp_path / "log").read_text() == "a line\n"

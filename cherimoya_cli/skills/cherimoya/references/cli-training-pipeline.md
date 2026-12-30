@@ -53,10 +53,11 @@ Common novice edits — always explain the change you make:
 
 - **Not hg38?** The default `fit_parameters.training_chroms` /
   `validation_chroms` / `test_chroms` are hg38 names. Update all three to the
-  user's genome or validation is silently empty; `fit` refuses to start if two
-  of them share a chromosome, and `test_chroms: null` skips the test
-  evaluation. Set `attribute_parameters.chroms` and
-  `marginalize_parameters.chroms` too (`null` for all). (For mouse, also set
+  user's genome. `fit` refuses to start if no peak is on the training or the
+  validation chromosomes, or if two of the lists share a chromosome, and
+  `test_chroms: null` skips the test evaluation. Set
+  `attribute_parameters.chroms` and `marginalize_parameters.chroms` too
+  (`null` for all). (For mouse, also set
   `preprocessing_parameters.callpeaks_gsize` to `"mm"`.)
 - **Out of GPU memory?** Lower `fit_parameters.batch_size` (64 → 32/16) or
   `fit_parameters.n_filters` (128 → 64), or set `fit_parameters.dtype` to
@@ -119,7 +120,10 @@ and hard-fails with a list of everything missing before any expensive work. A
 figwig track that is not in its file (`"atlas.fw#name"`) is listed too.
 Remote paths (`http://`, `https://`, `s3://`, `gs://`) are skipped and streamed.
 If a path it complains about is something the pipeline will create later, set
-that key to `null`.
+that key to `null`. It also stops at once if there is no GPU for `device`, if a
+program that a step calls is not installed, or if no peak is on a step's
+chromosomes, and names the key to change. Relay any warning that a key "is not
+a setting": the key is misspelled or in the wrong section and has no effect.
 
 ## What the pipeline does, in order
 

@@ -8,6 +8,10 @@ def run(args):
 	from tangermeme.io import _read_bed
 	from tangermeme.match import extract_matching_loci
 
+	from .._checks import check_loci
+
+	check_loci(args.peaks, args.fasta, all_chroms=True)
+
 	loci = args.peaks
 	if isinstance(loci, list):
 		loci = pandas.concat([_read_bed(fname, [0, 1, 2], ["chrom", "start",
