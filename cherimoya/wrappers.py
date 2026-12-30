@@ -5,6 +5,9 @@
 A set of wrappers to help in using Cherimoya models.
 """
 
+import contextlib
+import copy
+
 from numbers import Integral
 
 import torch
@@ -75,6 +78,32 @@ def _check_model(model):
 		raise TypeError("model must be a Cherimoya, got a {}. Pass the model "
 			"without a wrapper; control tracks and the choice of output are "
 			"handled by the function.".format(type(model).__name__))
+
+
+def _outside_inference_mode(x):
+	"""A tensor or a model, or a copy that can take part in a gradient if it was
+	made in `torch.inference_mode`."""
+
+	made_inside = (x.is_inference() if isinstance(x, torch.Tensor)
+		else isinstance(x, torch.nn.Module)
+			and any(p.is_inference() for p in x.parameters()))
+	if not made_inside:
+		return x
+
+	with torch.inference_mode(False):
+		return x.clone() if isinstance(x, torch.Tensor) else copy.deepcopy(x)
+
+
+@contextlib.contextmanager
+def _running_on(device):
+	"""Triton launches kernels on the current device. `torch.inference_mode`
+	turns off the gradients that attributions need, and a model moved inside it
+	could not be trained afterwards."""
+
+	current = (torch.cuda.device(device)
+		if torch.device(device).type == "cuda" else contextlib.nullcontext())
+	with current, torch.inference_mode(False):
+		yield
 
 
 def _check_group(model, group):

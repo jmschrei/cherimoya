@@ -21,6 +21,7 @@ import os
 import time
 import warnings
 
+from collections.abc import Mapping
 from typing import NamedTuple
 
 import numpy
@@ -46,6 +47,7 @@ from ._variant_effect_exact import supports as exact_supports
 from .cheri import HAS_TRITON
 from .wrappers import _check_group
 from .wrappers import _check_model
+from .wrappers import _running_on
 
 if HAS_TRITON:
 	from triton.runtime.errors import OutOfResources
@@ -540,7 +542,8 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 		for the average over the groups' log-counts. Default is 0.
 
 	in_window: int, optional
-		The length of the reference sequence. Default is 2114.
+		The length of the reference sequence, longer than ``2 *
+		model.trimming``. Default is 2114.
 
 	batch_size: int, optional
 		The number of variants per batch on the exact path. The fast path sizes
@@ -578,7 +581,7 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 	if in_window <= 2 * model.trimming:
 		raise ValueError("in_window must be longer than {}, twice the model's "
 			"trimming, got {}".format(2 * model.trimming, in_window))
-	if isinstance(sequences, dict):
+	if isinstance(sequences, Mapping):
 		sequences = {str(name): x for name, x in sequences.items()}
 	if device is None:
 		device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -588,14 +591,12 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 	if isinstance(sequences, (str, os.PathLike)):
 		opened = pyfaidx.Fasta(os.fspath(sequences))
 
-	# Triton launches kernels on the current device.
-	current = (torch.cuda.device(device) if device.type == "cuda"
-		else contextlib.nullcontext())
 	if device.type == "cuda" and device.index is None:
 		device = torch.device("cuda", torch.cuda.current_device())
 
-	with (opened as opened, current, _preserve_model_state(model, device),
-			torch.autocast(device.type, enabled=False), _without_tf32()):
+	with (opened as opened, _running_on(device),
+			_preserve_model_state(model, device), torch.autocast(device.type,
+			enabled=False), _without_tf32()):
 		if isinstance(opened, pyfaidx.Fasta):
 			lengths = {name: len(opened[name]) for name in opened.keys()}
 		else:

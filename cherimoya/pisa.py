@@ -20,6 +20,7 @@ sequence in float32 for a model with the default trimming over 2,114 bp.
 
 from __future__ import annotations
 
+import contextlib
 import time
 import warnings
 
@@ -36,12 +37,12 @@ from ._pisa_engine import Engine
 from .deep_lift_shap import _CHECK_PEARSON_MIN
 from .deep_lift_shap import _CHECK_REL_L2_MAX
 from .deep_lift_shap import _agreement
-from .deep_lift_shap import _attributing_on
 from .deep_lift_shap import _can_use_fast_path
-from .deep_lift_shap import _outside_inference_mode
 from .deep_lift_shap import attribution_ops
 from .wrappers import ControlWrapper
 from .wrappers import _check_model
+from .wrappers import _outside_inference_mode
+from .wrappers import _running_on
 
 
 _CHECK_SEQUENCES = 2
@@ -111,8 +112,9 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 	rounding, which on a GPU is the rounding of TF32, which ``import
 	cherimoya`` turns on for matrix products.
 
-	The fast path is used when `fast` is True, `model` is a `Cherimoya` with
-	float32 parameters, `X` is a tensor of more than two sequences, and
+	The fast path is used when `fast` is True, `model` is a `Cherimoya`
+	without hooks that has float32 parameters and is not called under
+	`torch.autocast`, `X` is a tensor of more than two sequences, and
 	`references` is `dinucleotide_shuffle` or a tensor. All of `X` and the
 	references are then checked as tangermeme checks them, so an unknown
 	character raises before either path runs, and the first two sequences
@@ -199,6 +201,7 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 
 	_check_model(model)
 	_check_channel(model, channel)
+	model = _outside_inference_mode(model)
 	wrapper = _ProfileChannelWrapper(model, channel)
 	if device is None:
 		device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -211,10 +214,16 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 	# tangermeme's pisa takes gradients with respect to X and the references
 	# as they are given, so they must be floating point.
 	def default(X_, references_):
-		if isinstance(references_, torch.Tensor):
-			references_ = references_.to(dtype)
+		# tangermeme goes back through one graph several times, which a forward
+		# that was compiled under autocast does not allow.
+		uncompiled = (torch.compiler.set_stance("force_eager")
+			if torch.is_autocast_enabled(torch.device(device).type)
+			else contextlib.nullcontext())
 
-		with _attributing_on(device):
+		with uncompiled, _running_on(device):
+			if isinstance(references_, torch.Tensor):
+				references_ = references_.to(dtype)
+
 			return tangermeme.pisa.pisa(wrapper, X_.to(dtype),
 				batch_size=batch_size, references=references_,
 				n_shuffles=n_shuffles, hypothetical=True,
@@ -257,7 +266,7 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 
 	if seconds * (len(X) - half) / (n - half) >= _FAST_MIN_SECONDS:
 		try:
-			with _attributing_on(device):
+			with _running_on(device):
 				engine = Engine(model, channel=channel, device=device,
 					n_shuffles=n_shuffles, random_state=random_state,
 					warning_threshold=warning_threshold)

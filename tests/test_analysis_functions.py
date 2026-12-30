@@ -5,12 +5,14 @@ with."""
 import subprocess
 import sys
 import threading
+import types
 
 import numpy
 import pandas
 import pytest
 import torch
 
+from cherimoya import Cherimoya
 from cherimoya import ControlWrapper
 from cherimoya import LogCountWrapper
 from cherimoya._saturation_mutagenesis_engine import _without_tf32
@@ -96,6 +98,32 @@ def test_attributions_in_inference_mode(model, X, engines, name, fast):
 
 
 @pytest.mark.parametrize("name", ATTRIBUTIONS)
+def test_a_model_and_references_made_in_inference_mode(model, X, name):
+	function = ATTRIBUTIONS[name]
+	references = X[:, None].roll(7, dims=-1).to(torch.int8)
+	expected = function(model, X, references=references, device="cpu", **KWARGS)
+	with torch.inference_mode():
+		made_inside = tiny.tiny_model("A")
+		ours = function(made_inside, X, references=references.clone(),
+			device="cpu", **KWARGS)
+	assert torch.equal(ours, expected)
+	assert torch.equal(function(made_inside, X, references=references,
+		device="cpu", **KWARGS), expected)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("function", [saturation_mutagenesis,
+	lambda model, X, **kwargs: variant_effect(model, _variants(), _genome(),
+		in_window=256, **kwargs)])
+def test_a_model_moved_in_inference_mode_can_still_be_trained(X, function):
+	model = tiny.tiny_model("A")
+	with torch.inference_mode():
+		function(model, X[:1], device="cuda")
+	model(X.float())[1].sum().backward()
+	assert model.linear.weight.grad is not None
+
+
+@pytest.mark.parametrize("name", ATTRIBUTIONS)
 def test_a_model_with_a_hook_takes_the_default_path(X, engines, name):
 	model, calls = tiny.tiny_model("A"), []
 	model.blocks[0].register_forward_hook(lambda *args: calls.append(1))
@@ -111,6 +139,24 @@ def test_autocast_takes_the_default_path(model, X, engines, name):
 			for fast in (True, False))
 	assert engines == []
 	assert torch.equal(ours, theirs)
+
+
+@pytest.mark.triton
+@pytest.mark.parametrize("name", ATTRIBUTIONS)
+def test_a_compiled_model_under_autocast(X, monkeypatch, name):
+	monkeypatch.setenv("TORCHDYNAMO_DISABLE", "0")
+	ys = []
+	with torch._dynamo.config.patch(disable=False):
+		for compile in (False, True):
+			torch._dynamo.reset()
+			model = Cherimoya(n_filters=32, n_layers=2, compile=compile,
+				compile_mode="default", random_state=0)
+			torch.nn.init.ones_(model.fconv.weight)
+			torch.nn.init.ones_(model.linear.weight)
+			with torch.autocast("cuda", torch.bfloat16):
+				ys.append(ATTRIBUTIONS[name](model, X, device="cuda", **KWARGS))
+	torch._dynamo.reset()
+	assert float((ys[0] - ys[1]).norm() / ys[0].norm()) <= 0.05
 
 
 @pytest.mark.cuda
@@ -148,9 +194,10 @@ def test_variant_effect_takes_integer_chromosome_names(model):
 	effects = [variant_effect(model, _variants(chrom), _genome(name),
 		in_window=256, device="cpu")[0] for chrom, name in
 		(("1", "1"), (1, 1), ("1", 1))]
+	effects.append(variant_effect(model, _variants(),
+		types.MappingProxyType(_genome(1)), in_window=256, device="cpu")[0])
 	assert len(effects[0]) == 1
-	assert torch.equal(effects[0], effects[1])
-	assert torch.equal(effects[0], effects[2])
+	assert all(torch.equal(effects[0], effect) for effect in effects[1:])
 
 
 def test_overlapping_threads_restore_the_tf32_flags():

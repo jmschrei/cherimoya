@@ -61,18 +61,16 @@ Attribution
   of model size and sequence length in one process. Every later one
   reached PyTorch's recompile limit, so the call warned and used
   tangermeme's slower path.
-* :func:`cherimoya.deep_lift_shap.deep_lift_shap` and
-  :func:`cherimoya.pisa.pisa` work on a GPU that is not the current one, where
-  they raised ``ValueError``, and inside ``torch.inference_mode()``, where
-  they raised ``RuntimeError``. Under ``torch.autocast``, and for a model
-  with hooks, they use tangermeme's functions. Under autocast the fast path
-  could run and then fail its check, and a model's hooks were not called.
+* :func:`cherimoya.deep_lift_shap.deep_lift_shap` works on a GPU that is not
+  the current one, where it raised ``ValueError``, and inside
+  ``torch.inference_mode()`` or with a model made there, where it raised
+  ``RuntimeError``. Under ``torch.autocast``, and for a model with hooks, it
+  uses tangermeme's function. Under autocast the fast path could run and then
+  fail its check, and a model's hooks were not called.
 * The attribution functions, ``saturation_mutagenesis`` and
   ``variant_effect`` raise a ``TypeError`` that says to pass the model itself
   when they are given a wrapped one, and take numpy integers for ``group``
   and ``channel``.
-* Threads that call the fast paths at the same time leave PyTorch's TF32
-  settings as they were. They could stay off for the rest of the process.
 
 Variant effects
 ~~~~~~~~~~~~~~~

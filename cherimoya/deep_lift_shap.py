@@ -35,7 +35,6 @@ without getting the fusion.
 
 from __future__ import annotations
 
-import contextlib
 import time
 import warnings
 
@@ -61,6 +60,8 @@ from .wrappers import LogCountWrapper
 from .wrappers import NegativeEntropyWrapper
 from .wrappers import ProfileWrapper
 from .wrappers import _check_model
+from .wrappers import _outside_inference_mode
+from .wrappers import _running_on
 
 
 def conv_norm_op(module, grad_input, grad_output):
@@ -226,28 +227,6 @@ def _make_wrapper(model, output, group):
 	return ProfileWrapper(inner, group=group)
 
 
-def _outside_inference_mode(X):
-	"""`X`, or a copy that can take part in a gradient if `X` was made in
-	`torch.inference_mode`."""
-
-	if not (isinstance(X, torch.Tensor) and X.is_inference()):
-		return X
-
-	with torch.inference_mode(False):
-		return X.clone()
-
-
-@contextlib.contextmanager
-def _attributing_on(device):
-	"""Attributions need gradients, which `torch.inference_mode` turns off, and
-	Triton launches kernels on the current device."""
-
-	current = (torch.cuda.device(device)
-		if torch.device(device).type == "cuda" else contextlib.nullcontext())
-	with current, torch.inference_mode(False):
-		yield
-
-
 def _can_use_fast_path(model, device):
 	"""Whether a fast path may stand in for calls to the model. It computes in
 	float32, whatever the caller's autocast, and calls no module, so a hook
@@ -298,9 +277,9 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	cherimoya`` turns on for matrix products.
 
 	The fast path is used when `fast` is True,
-	`model` is a `Cherimoya` that runs in float32, `X` is a tensor of more
-	than four sequences, and `references` is `dinucleotide_shuffle` or a
-	tensor. All of `X` and the references are then checked as tangermeme
+	`model` is a `Cherimoya` without hooks that runs in float32 and not under
+	`torch.autocast`, `X` is a tensor of more than four sequences, and
+	`references` is `dinucleotide_shuffle` or a tensor. All of `X` and the references are then checked as tangermeme
 	checks them, so an unknown character raises before either path runs,
 	and the first four sequences are attributed with the default path, the
 	last two of them timed. When the whole job would take the default path less
@@ -396,6 +375,7 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	"""
 
 	_check_model(model)
+	model = _outside_inference_mode(model)
 	wrapper = _make_wrapper(model, output, group)
 	if device is None:
 		device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -405,7 +385,7 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	given = isinstance(references, torch.Tensor)
 
 	def default(X_, references_):
-		with _attributing_on(device):
+		with _running_on(device):
 			return tangermeme.deep_lift_shap.deep_lift_shap(wrapper, X_,
 				batch_size=batch_size, references=references_,
 				n_shuffles=n_shuffles, hypothetical=True,
@@ -448,7 +428,7 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 
 	if seconds * (len(X) - half) / (n - half) >= _FAST_MIN_SECONDS:
 		try:
-			with _attributing_on(device):
+			with _running_on(device):
 				engine = Engine(model, output=output, group=group,
 					device=device, n_shuffles=n_shuffles,
 					random_state=random_state,
