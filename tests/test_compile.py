@@ -9,6 +9,7 @@ Background:
 	back-compat and forward parity.
 """
 
+import gc
 import inspect
 
 import pytest
@@ -313,3 +314,66 @@ def test_compiled_forward_sees_ema_swap_in_eval_cuda(dynamo_enabled):
 
 	_assert_close(y_swap_p, y_fresh_p)
 	_assert_close(y_swap_c, y_fresh_c)
+
+
+@pytest.mark.parametrize("compile", [True, False])
+def test_a_compiled_forward_runs_without_garbage_collection(compile):
+	model = Cherimoya(**_tiny_kwargs(compile=compile))
+	seen = []
+
+	def forward(X, X_ctl):
+		seen.append(gc.isenabled())
+		if X is None:
+			raise RuntimeError("failed")
+
+	model._forward_fn = forward
+	assert gc.isenabled()
+	model(torch.zeros(1))
+	with pytest.raises(RuntimeError, match="failed"):
+		model(None)
+	assert seen == [not compile] * 2
+	assert gc.isenabled()
+
+	gc.disable()
+	try:
+		model(torch.zeros(1))
+		assert not gc.isenabled()
+	finally:
+		gc.enable()
+
+
+@pytest.mark.triton
+def test_evaluating_new_weights_records_no_new_cuda_graph(dynamo_enabled,
+	monkeypatch):
+	"""`fit` evaluates the model after every epoch."""
+
+	recorded = []
+	enter = torch.cuda.graph.__enter__
+	monkeypatch.setattr(torch.cuda.graph, "__enter__",
+		lambda self: (recorded.append(1), enter(self))[1])
+
+	torch.manual_seed(0)
+	model = Cherimoya(**_tiny_kwargs(n_filters=32,
+		compile_mode='reduce-overhead')).cuda()
+	eager = Cherimoya(**_tiny_kwargs(n_filters=32, compile=False)).cuda()
+	X = torch.randn(2, 4, _input_window_for(model), device='cuda')
+
+	counts = []
+	for _ in range(5):
+		model.train()
+		with torch.no_grad():
+			for p in model.parameters():
+				p.add_(0.01 * torch.randn_like(p))
+		model.eval()
+		eager.load_state_dict(model.state_dict())
+		eager.eval()
+		with torch.no_grad():
+			for _ in range(3):
+				torch.compiler.cudagraph_mark_step_begin()
+				y = [y_.clone() for y_ in model(X)]
+			for y_, expected in zip(y, eager(X)):
+				_assert_close(y_, expected)
+		counts.append(len(recorded))
+
+	assert counts[0] > 0
+	assert counts[-1] == counts[0]

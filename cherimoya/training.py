@@ -40,6 +40,7 @@ from torch.optim.lr_scheduler import SequentialLR
 from ._muon import _BatchedMuon
 from .cherimoya import EMA
 from .cherimoya import _group_depths
+from .cherimoya import _paused_gc
 from .io import ShardedEpochSampler
 from .io import _signed_view
 from .io import _to_float
@@ -509,7 +510,9 @@ class CherimoyaModule(lightning.LightningModule):
 		profile_loss, count_loss = _mixture_loss(y, y_hat_logits.float(),
 			y_hat_logcounts.float(), signal_groups=self.model.signal_groups)
 
-		self.manual_backward(self._loss(y, profile_loss, count_loss))
+		loss = self._loss(y, profile_loss, count_loss)
+		with _paused_gc():
+			self.manual_backward(loss)
 
 		# Lightning clears the gradients before validating, so the epoch-end
 		# check on the Kendall weights reads the last step's value from here.

@@ -238,6 +238,12 @@ Training
   as before on an H200; other GPUs could round differently. Checkpoints of
   either version resume in the other, and training on a CPU gives the same
   bits as before.
+* Fits on a GPU no longer stop with ``operation failed due to a previous
+  error during capture``. Every validation recorded new CUDA graphs, because
+  the weights that the inference kernels read moved in memory, and a
+  recording failed if Python's garbage collector freed a compiled kernel
+  during it. These weights now keep their place between epochs, and the
+  collector does not run during a compiled forward or its backward.
 
 Prediction
 ~~~~~~~~~~
@@ -261,6 +267,8 @@ Prediction
   times for the log-counts, and at most 1.14 and 1.59 times. Under
   bfloat16 autocast the medians are 0.79 and 1.00 times, and the largest
   ratios 1.21 and 1.20.
+* The ``state_dict`` of a model with bfloat16 weights has the same keys in
+  evaluation mode as in training mode. Each block added ``_w1_eval_bf16``.
 
 Command line
 ~~~~~~~~~~~~

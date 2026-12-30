@@ -262,7 +262,9 @@ behavior is observable:
   time as three non-persistent buffers (``_w1_eval_bf16``,
   ``_w2_eval_bf16``, ``_w2_eval_native``) so it lives outside the
   compiled forward and survives ``torch.compile`` cudagraph
-  replays. Calling ``.train(True)`` clears the cache;
+  replays. Calling ``.train(True)`` clears the cache, but the block keeps
+  its memory for the next ``.eval()``, so that a CUDA graph finds the
+  weights where they were;
   ``load_state_dict`` while in eval mode refreshes it via a post-hook.
 * The buffers are registered with ``persistent=False`` and so are
   **not** part of the state dict.

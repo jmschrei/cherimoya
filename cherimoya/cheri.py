@@ -1091,6 +1091,12 @@ class CheriBlock(torch.nn.Module):
 		# stay out of the state dict.
 		self._eval_cache_version = None
 
+		# The tensors behind the three buffers, kept while training so that
+		# the next evaluation writes to the same memory. A CUDA graph reads
+		# weights at fixed addresses, and `torch.compile` records it again
+		# when they move.
+		self._eval_memory = None
+
 		# Refresh the eval cache after this block's parameters are
 		# loaded directly via load_state_dict (standalone CheriBlock
 		# use). When the block is nested inside Cherimoya, the parent's
@@ -1143,6 +1149,7 @@ class CheriBlock(torch.nn.Module):
 
 		super()._apply(fn, recurse)
 		_renew_converted_weights(self)
+		self._eval_memory = None
 		return self
 
 	def train(self, mode=True):
@@ -1150,9 +1157,10 @@ class CheriBlock(torch.nn.Module):
 
 		Entering eval mode materializes bf16 casts of the MLP weights
 		so the inference megakernel can read them as stable inputs.
-		Entering train mode clears them. A ``load_state_dict`` call
-		while in eval mode automatically refreshes the cache via the
-		post-hook registered in ``__init__``.
+		Entering train mode clears them, but keeps their memory for the
+		next time. A ``load_state_dict`` call while in eval mode
+		automatically refreshes the cache via the post-hook registered in
+		``__init__``.
 		"""
 
 		super().train(mode)
@@ -1164,11 +1172,29 @@ class CheriBlock(torch.nn.Module):
 		else:
 			with torch.no_grad():
 				w2_folded = self.linear2.weight * self.residual_scale
-				self._w1_eval_bf16 = self.linear1.weight.to(torch.bfloat16)
-				self._w2_eval_bf16 = w2_folded.to(torch.bfloat16)
-				self._w2_eval_native = w2_folded
+				(self._w1_eval_bf16, self._w2_eval_bf16,
+					self._w2_eval_native) = self._in_eval_memory((
+					self.linear1.weight.to(torch.bfloat16, copy=True),
+					w2_folded.to(torch.bfloat16), w2_folded))
 			self._eval_cache_version = self._weight_versions()
 		return self
+
+	def _in_eval_memory(self, tensors):
+		"""The tensors, copied to the memory of the last evaluation's if it
+		fits. Memory from `torch.inference_mode` cannot be written outside of
+		it."""
+
+		held = self._eval_memory
+		if held is None or any(h.shape != t.shape or h.dtype != t.dtype
+				or h.device != t.device or (h.is_inference()
+				and not torch.is_inference_mode_enabled())
+				for h, t in zip(held, tensors)):
+			self._eval_memory = tensors
+			return tensors
+
+		for h, t in zip(held, tensors):
+			h.copy_(t)
+		return held
 
 	def _weight_versions(self):
 		"""The version counters of the two weights the cache derives from.
