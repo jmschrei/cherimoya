@@ -344,8 +344,8 @@ class Cherimoya(torch.nn.Module):
 	def __getstate__(self):
 		# The compiled forward runs the weights of the model it was made from,
 		# so `copy.deepcopy` leaves it out and the copy makes its own.
-		state = self.__dict__.copy()
-		del state['_forward_fn']
+		state = super().__getstate__()
+		state.pop('_forward_fn', None)
 		return state
 
 	def __setstate__(self, state):
@@ -458,10 +458,11 @@ class Cherimoya(torch.nn.Module):
 		kwarg). Kept as a class-level method so that subclasses overriding
 		``forward`` can still call ``super().forward(...)``.
 
-		Before dispatching, any block whose eval-time weight cache is
-		older than its weights (e.g. after an EMA swap in eval mode) has
-		the cache rebuilt. The check runs here, outside the compiled
-		region, because ``CheriBlock`` skips it under ``torch.compile``.
+		Before dispatching, any ``CheriBlock`` in the model, including one
+		inside another module, whose eval-time weight cache is older than
+		its weights (e.g. after an EMA swap in eval mode) has the cache
+		rebuilt. The check runs here, outside the compiled region, because
+		``CheriBlock`` skips it under ``torch.compile``.
 		"""
 
 		if X.shape[-1] <= 2 * self.trimming:
@@ -473,7 +474,7 @@ class Cherimoya(torch.nn.Module):
 		if torch.compiler.is_compiling():
 			return self._forward_fn(X, X_ctl)
 
-		for block in self.blocks:
+		for block in self.modules():
 			if (isinstance(block, CheriBlock) and not block.training
 				and block._eval_cache_version != block._weight_versions()):
 				block.train(False)

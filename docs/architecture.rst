@@ -238,7 +238,8 @@ what keeps it matching now that the parameter is named
 ``blocks.N.conv.conv_weight`` in ``named_parameters()``. Separately,
 ``lw0`` and ``lw1`` are routed to SGD by exact name
 match. Any 2D projection weight inside a custom block will go to Muon
-automatically. Override this in your own training script if you want
+automatically. ``fit`` needs at least one, as an optimizer without
+parameters raises a ``ValueError``. Override this in your own training script if you want
 different routing.
 
 

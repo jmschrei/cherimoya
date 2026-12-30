@@ -276,7 +276,9 @@ Prediction
   as many in-place edits as the original had seen, compiled or not.
 * A model whose ``blocks`` are not :class:`cherimoya.CheriBlock`, as
   :doc:`architecture` describes, runs in evaluation mode. It raised
-  ``AttributeError``, so ``fit`` failed at its first validation.
+  ``AttributeError``, also in the first validation of ``fit``. A
+  ``CheriBlock`` inside another module uses its current weights after an
+  in-place edit, as those directly in ``blocks`` do.
 
 Command line
 ~~~~~~~~~~~~

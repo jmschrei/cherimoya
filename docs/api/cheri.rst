@@ -273,9 +273,12 @@ behavior is observable:
   swap — leaves those buffers holding the previous weights. The block
   detects this by comparing the weights' ``Tensor._version`` against
   the values recorded when the cache was built, and falls back to an
-  inline cast, so the kernel is always given the weights the module
-  currently holds. Calling ``.eval()`` again rebuilds the cache and
-  restores the fast path.
+  inline cast. Calling ``.eval()`` again rebuilds the cache and
+  restores the fast path. Code compiled with ``torch.compile`` skips the
+  check and trusts the cache. :class:`~cherimoya.Cherimoya` rebuilds the
+  stale caches of all its blocks, including those inside other modules,
+  before each call, but a block compiled and called on its own needs
+  ``.eval()`` after such a write.
 * If the inference path is reached under ``no_grad`` *without* a
   prior ``.eval()`` call, the megakernel still fires correctly; it
   just recomputes the bf16 cast inline per call. See
