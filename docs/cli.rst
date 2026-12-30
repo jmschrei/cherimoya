@@ -627,6 +627,10 @@ seqlet_parameters
    * - ``additional_flanks``
      - 3
      - Flanking bases retained on each side.
+   * - ``loci`` / ``chroms``
+     - inherit from ``attribute_parameters``
+     - The loci that were attributed, which give the seqlets their
+       coordinates.
    * - ``ohe_filename`` / ``attr_filename`` / ``idx_filename``
      - inherit from ``attribute_parameters``
      - Inputs from the attribute step.

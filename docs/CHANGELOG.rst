@@ -341,6 +341,13 @@ Command line
 * A pipeline whose ``name`` or folder has a space runs TF-MoDISco, which
   failed after training, and ``modisco_motifs_parameters.verbose`` can be
   false when the pipeline's is true.
+* The files that a section of a pipeline JSON names reach the steps that read
+  them. The seqlet step reads the ``ohe_filename``, ``attr_filename``,
+  ``idx_filename`` and ``loci`` of ``attribute_parameters``, and the
+  annotation step the ``output_filename`` of ``seqlet_parameters``, unless
+  their own sections name others. They read the files that the pipeline names
+  by default, so such a run failed after attribution, or gave the seqlets the
+  coordinates of other loci when both lists had the same length.
 * The commands that read a JSON warn about a key that no command reads, and
   name the closest one that is read. They raise an error for a number or a
   boolean in quotes, and take ``1e5`` for a whole number.
