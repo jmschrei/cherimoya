@@ -1534,3 +1534,26 @@ def test_the_backward_runs_without_garbage_collection(tmp_path, monkeypatch):
 	_resumable_fit(tmp_path)
 	assert seen and not any(seen)
 	assert gc.isenabled()
+
+
+class _LinearBlock(torch.nn.Module):
+	def __init__(self, n_filters):
+		super().__init__()
+		self.linear = torch.nn.Linear(n_filters, n_filters)
+
+	def forward(self, X):
+		return X + self.linear(X)
+
+
+def test_a_model_with_custom_blocks_can_be_fit(tmp_path):
+	model = _model([1])
+	model.blocks = torch.nn.ModuleList([_LinearBlock(model.n_filters)
+		for _ in model.blocks])
+	model.name = str(tmp_path / "run")
+	before = model.blocks[0].linear.weight.detach().clone()
+
+	training_data, X_valid, y_valid, _ = _data([1], 4)
+	fit(model, training_data, X_valid, y_valid, max_epochs=1,
+		accelerator='cpu', batch_size=BATCH_SIZE, num_workers=0)
+
+	assert not torch.equal(model.blocks[0].linear.weight, before)

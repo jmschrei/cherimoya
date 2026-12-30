@@ -1,5 +1,6 @@
 """Tests for the CheriBlock and the fused dilated conv + norm dispatcher."""
 
+import copy
 import pytest
 import torch
 
@@ -1093,3 +1094,25 @@ def test_cheri_block_generator_seeds_initialization():
 		assert torch.equal(pa, pb), (
 			"{} differs between two blocks built from the same generator "
 			"seed".format(name))
+
+
+def test_a_copied_block_does_not_trust_the_weight_cache_of_the_original():
+	"""A copy's version counters start again, so as many edits as the original
+	had seen would make its cache look current."""
+
+	block = CheriBlock(16, 1)
+	with torch.no_grad():
+		block.linear1.weight.mul_(2)
+		block.linear2.weight.mul_(2)
+	block.eval()
+	edits = block._weight_versions()
+
+	copied = copy.deepcopy(block)
+	with torch.no_grad():
+		for weight, n in zip((copied.linear1.weight, copied.linear2.weight),
+			edits):
+			for _ in range(n):
+				weight.add_(1)
+
+	w1, w2 = copied._cast_weights(torch.zeros(1, 8, 16))
+	assert torch.equal(w1, copied.linear1.weight.to(torch.bfloat16))

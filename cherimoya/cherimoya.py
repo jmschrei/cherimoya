@@ -333,10 +333,24 @@ class Cherimoya(torch.nn.Module):
 		# `super().forward(...)`.
 		self._compile      = bool(compile)
 		self._compile_mode = compile_mode
+		self._set_forward_fn()
+
+	def _set_forward_fn(self):
 		self._forward_fn = (
 			torch.compile(self._forward_impl, mode=self._compile_mode)
 			if self._compile else self._forward_impl
 		)
+
+	def __getstate__(self):
+		# The compiled forward runs the weights of the model it was made from,
+		# so `copy.deepcopy` leaves it out and the copy makes its own.
+		state = super().__getstate__()
+		state.pop('_forward_fn', None)
+		return state
+
+	def __setstate__(self, state):
+		super().__setstate__(state)
+		self._set_forward_fn()
 
 	def _init_kwargs(self):
 		"""Return the kwargs needed to reconstruct this model."""
@@ -444,10 +458,11 @@ class Cherimoya(torch.nn.Module):
 		kwarg). Kept as a class-level method so that subclasses overriding
 		``forward`` can still call ``super().forward(...)``.
 
-		Before dispatching, any block whose eval-time weight cache is
-		older than its weights (e.g. after an EMA swap in eval mode) has
-		the cache rebuilt. The check runs here, outside the compiled
-		region, because ``CheriBlock`` skips it under ``torch.compile``.
+		Before dispatching, any ``CheriBlock`` in the model, including one
+		inside another module, whose eval-time weight cache is older than
+		its weights (e.g. after an EMA swap in eval mode) has the cache
+		rebuilt. The check runs here, outside the compiled region, because
+		``CheriBlock`` skips it under ``torch.compile``.
 		"""
 
 		if X.shape[-1] <= 2 * self.trimming:
@@ -459,9 +474,9 @@ class Cherimoya(torch.nn.Module):
 		if torch.compiler.is_compiling():
 			return self._forward_fn(X, X_ctl)
 
-		for block in self.blocks:
-			if (not block.training and block._eval_cache_version
-				!= block._weight_versions()):
+		for block in self.modules():
+			if (isinstance(block, CheriBlock) and not block.training
+				and block._eval_cache_version != block._weight_versions()):
 				block.train(False)
 
 		with _paused_gc() if self._compile else contextlib.nullcontext():

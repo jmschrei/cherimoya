@@ -9,6 +9,7 @@ Background:
 	back-compat and forward parity.
 """
 
+import copy
 import gc
 import inspect
 
@@ -228,6 +229,30 @@ def test_subclass_super_forward_resolution():
 	assert torch.isfinite(y_count).all()
 
 
+@pytest.mark.parametrize("compiled", ["neither", "forward", "module"])
+def test_a_copy_runs_its_own_weights(dynamo_enabled, compiled):
+	model = Cherimoya(**_tiny_kwargs(n_layers=1), compile_mode="default",
+		compile=compiled == "forward").eval()
+	if compiled == "module":
+		model.compile()
+	X = torch.randn(1, 4, _input_window_for(model))
+
+	with torch.no_grad():
+		y = model(X)[1]
+		copied = copy.deepcopy(model)
+		copied.linear.bias += 5
+		assert torch.allclose(copied(X)[1], y + 5, atol=1e-4)
+		assert torch.allclose(model(X)[1], y, atol=1e-4)
+
+
+def test_a_model_without_a_compiled_forward_can_be_copied():
+	"""A subclass that overrides `forward` may drop the attribute."""
+
+	model = Cherimoya(**_tiny_kwargs())
+	del model._forward_fn
+	assert torch.equal(copy.deepcopy(model).linear.weight, model.linear.weight)
+
+
 _CUDA_KWARGS = dict(n_filters=32, n_layers=2)
 
 
@@ -314,6 +339,58 @@ def test_compiled_forward_sees_ema_swap_in_eval_cuda(dynamo_enabled):
 
 	_assert_close(y_swap_p, y_fresh_p)
 	_assert_close(y_swap_c, y_fresh_c)
+
+
+class _Wrapped(torch.nn.Module):
+	def __init__(self, block):
+		super().__init__()
+		self.block = block
+
+	def forward(self, X):
+		return self.block(X)
+
+
+def _edit_blocks_and_compare(model, X):
+	"""Edit the block weights in place, then compare the predictions with
+	those after `eval` has rebuilt every cache."""
+
+	for name, p in model.named_parameters():
+		if "linear1" in name:
+			p.mul_(40)
+
+	y = model(X)[0].clone()
+	model.eval()
+	_assert_close(y, model(X)[0])
+
+
+@pytest.mark.triton
+@pytest.mark.parametrize("wrap", [_Wrapped, torch.compile])
+def test_wrapped_blocks_see_weight_edits_in_eval_cuda(dynamo_enabled, wrap):
+	"""Compiled code trusts the weight caches, so the model has to find the
+	stale ones of blocks inside other modules too."""
+
+	model = Cherimoya(**_tiny_kwargs(**_CUDA_KWARGS), compile_mode="default")
+	model.blocks = torch.nn.ModuleList([wrap(b) for b in model.blocks])
+	model.cuda().eval()
+	X = torch.randn(2, 4, _input_window_for(model), device="cuda")
+
+	with torch.no_grad():
+		model(X)
+		_edit_blocks_and_compare(model, X)
+
+
+@pytest.mark.triton
+@pytest.mark.parametrize("no_grad", [torch.no_grad, torch.inference_mode])
+def test_a_compiled_copy_sees_its_weight_edits_cuda(dynamo_enabled, no_grad):
+	"""Weights copied in inference mode have no version counter."""
+
+	model = Cherimoya(**_tiny_kwargs(**_CUDA_KWARGS), compile_mode="default"
+		).cuda().eval()
+	X = torch.randn(2, 4, _input_window_for(model), device="cuda")
+
+	with no_grad():
+		model(X)
+		_edit_blocks_and_compare(copy.deepcopy(model), X)
 
 
 @pytest.mark.parametrize("compile", [True, False])
