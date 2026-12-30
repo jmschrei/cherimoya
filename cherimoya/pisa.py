@@ -34,10 +34,9 @@ from tangermeme.ersatz import dinucleotide_shuffle
 from tangermeme.utils import validate_input
 
 from ._pisa_engine import Engine
-from .deep_lift_shap import _CHECK_PEARSON_MIN
-from .deep_lift_shap import _CHECK_REL_L2_MAX
-from .deep_lift_shap import _agreement
 from .deep_lift_shap import _can_use_fast_path
+from .deep_lift_shap import _disagreement
+from .deep_lift_shap import _times_input
 from .deep_lift_shap import attribution_ops
 from .wrappers import ControlWrapper
 from .wrappers import _check_model
@@ -235,8 +234,8 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 		return default(X[a:b], references[a:b] if given else references)
 
 	def finish(attributions):
-		return attributions if hypothetical else attributions * X.cpu()[:,
-			None]
+		return attributions if hypothetical else _times_input(attributions,
+			X.cpu()[:, None])
 
 	n, half = _CHECK_SEQUENCES, _CHECK_SEQUENCES // 2
 	if not (fast and _can_use_fast_path(model, device)
@@ -271,15 +270,11 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 					n_shuffles=n_shuffles, random_state=random_state,
 					warning_threshold=warning_threshold)
 				attributions = engine.run(X, references if given else None,
-					verbose=verbose).attr
-			pearson, rel_l2 = _agreement(attributions[:n], checked)
-			if pearson >= _CHECK_PEARSON_MIN and rel_l2 <= _CHECK_REL_L2_MAX:
+					verbose=verbose, n_accept=n, accept=lambda attr:
+					_disagreement(attr, checked) is None).attr
+			reason = _disagreement(attributions[:n], checked)
+			if reason is None:
 				return finish(attributions)
-
-			reason = ("its attributions of the first {} sequences had a "
-				"Pearson correlation as low as {:.6f} and a relative L2 "
-				"distance as high as {:.3g} with the default path's".format(n,
-				pearson, rel_l2))
 		except Exception as exc:
 			reason = "it raised {}: {}".format(type(exc).__name__,
 				str(exc).strip().split("\n")[0])

@@ -126,6 +126,14 @@ class Result(NamedTuple):
 	y_r: torch.Tensor  # (N, K) the attributed output of each reference
 
 
+class _Rejected(Exception):
+	"""Raised within `Engine.run` to end it when `accept` returns False."""
+
+	def __init__(self, n_done):
+		super().__init__(n_done)
+		self.n_done = n_done
+
+
 def dw3(h, cw, d):
 	"""The 3-tap dilated depthwise convolution as a shift-add.
 
@@ -547,7 +555,7 @@ class Engine:
 
 		self.forward, self.backward, self.epilogue = passes
 
-	def run(self, X, references=None, verbose=False):
+	def run(self, X, references=None, verbose=False, n_accept=0, accept=None):
 		"""The hypothetical attributions of X averaged over each sequence's
 		references, as ``deep_lift_shap(..., hypothetical=True)`` returns
 		them, with each pair's convergence delta and outputs.
@@ -570,6 +578,14 @@ class Engine:
 
 		verbose: bool, optional
 			Whether to show a progress bar. Default is False.
+
+		n_accept: int, optional
+			How many sequences `accept` judges. Default is 0.
+
+		accept: callable or None, optional
+			Given the attributions of the first `n_accept` sequences as soon as
+			they are done, whether to go on. If not, the result holds only the
+			sequences done by then. Default is None, to go on.
 
 
 		Returns
@@ -596,6 +612,9 @@ class Engine:
 				kept[a:b] = values[:b - a]
 
 			progress.update(b - a)
+			if accept is not None and a < n_accept <= b:
+				if not accept(attr[:n_accept]):
+					raise _Rejected(b)
 
 		# The gradient of the attributed count at the final residual stream,
 		# which every pair shares: the head averages positions [T, L - T)
@@ -612,6 +631,9 @@ class Engine:
 		try:
 			with device:
 				self._steps(X, references, K, G0, consume)
+		except _Rejected as rejected:
+			n = rejected.n_done
+			return Result(attr[:n], deltas[:n], y_x[:n], y_r[:n])
 		finally:
 			progress.close()
 

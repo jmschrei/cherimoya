@@ -252,6 +252,28 @@ def _agreement(ours, stock):
 	return float(r.min()), float(rel.max())
 
 
+def _disagreement(ours, stock):
+	"""Why the attributions of the first sequences are too far from the default
+	path's, or None if they are not."""
+
+	pearson, rel_l2 = _agreement(ours, stock)
+	if pearson >= _CHECK_PEARSON_MIN and rel_l2 <= _CHECK_REL_L2_MAX:
+		return None
+
+	return ("its attributions of the first {} sequences had a Pearson "
+		"correlation as low as {:.6f} and a relative L2 distance as high as "
+		"{:.3g} with the default path's".format(len(stock), pearson, rel_l2))
+
+
+def _times_input(attributions, X):
+	"""The product of new attributions and X, in place where its dtype allows,
+	so that the largest tensor of a job is not held twice."""
+
+	if torch.result_type(attributions, X) == attributions.dtype:
+		return attributions.mul_(X)
+	return attributions * X
+
+
 def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	references=dinucleotide_shuffle, n_shuffles=20, hypothetical=False,
 	warning_threshold=0.001, dtype=None, device=None, random_state=None,
@@ -397,7 +419,8 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 		return default(X[a:b], references[a:b] if given else references)
 
 	def finish(attributions):
-		return attributions if hypothetical else attributions * X.cpu()
+		return attributions if hypothetical else _times_input(attributions,
+			X.cpu())
 
 	n, half = _CHECK_SEQUENCES, _CHECK_SEQUENCES // 2
 	if not (fast and dtype in (None, "float32", torch.float32)
@@ -434,15 +457,11 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 					random_state=random_state,
 					warning_threshold=warning_threshold)
 				attributions = engine.run(X, references if given else None,
-					verbose=verbose).attr
-			pearson, rel_l2 = _agreement(attributions[:n], checked)
-			if pearson >= _CHECK_PEARSON_MIN and rel_l2 <= _CHECK_REL_L2_MAX:
+					verbose=verbose, n_accept=n, accept=lambda attr:
+					_disagreement(attr, checked) is None).attr
+			reason = _disagreement(attributions[:n], checked)
+			if reason is None:
 				return finish(attributions)
-
-			reason = ("its attributions of the first {} sequences had a "
-				"Pearson correlation as low as {:.6f} and a relative L2 "
-				"distance as high as {:.3g} with the default path's".format(n,
-				pearson, rel_l2))
 		except Exception as exc:
 			reason = "it raised {}: {}".format(type(exc).__name__,
 				str(exc).strip().split("\n")[0])

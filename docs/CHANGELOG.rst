@@ -67,6 +67,13 @@ Attribution
   ``RuntimeError``. Under ``torch.autocast``, and for a model with hooks, it
   uses tangermeme's function. Under autocast the fast path could run and then
   fail its check, and a model's hooks were not called.
+* The fast paths of :func:`cherimoya.deep_lift_shap.deep_lift_shap` and
+  :func:`cherimoya.pisa.pisa` are compared with tangermeme's as soon as the
+  first sequences are done, and stop there if the two disagree. They
+  attributed every sequence before the comparison.
+* Without ``hypothetical``, both multiply the attributions by the input in
+  place, unless the input is in float64. A second copy of the result was
+  held, 34 GB for the PISA attributions of 1,000 sequences of 2,114 bp.
 * The attribution functions, ``saturation_mutagenesis`` and
   ``variant_effect`` raise a ``TypeError`` that says to pass the model itself
   when they are given a wrapped one, and take numpy integers for ``group``
@@ -88,6 +95,8 @@ Variant effects
   measures it on 1,024 variants and falls back to the exact path, with a
   warning, when it is above 0.25. ``fast=False`` always takes the exact path,
   whose Triton kernels predict sequences of different lengths in one batch.
+  When the GPU runs out of memory, the fast path scores fewer variants at a
+  time.
   ``in_window`` must be longer than twice the model's trimming.
 
 Training
