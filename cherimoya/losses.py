@@ -15,8 +15,8 @@ import torch
 
 from bpnetlite.losses import MNLLLoss
 
-from .io import _to_float
-from .io import _validate_signal_groups
+from ._utils import _to_float
+from ._utils import _validate_signal_groups
 
 
 @functools.lru_cache(maxsize=32)
@@ -64,6 +64,62 @@ def _group_indexes(signal_groups, device):
 		for size in distinct]))
 
 	return group_of_channel.to(device), channels, order.to(device)
+
+
+def _pool_groups(x, signal_groups):
+	"""The sums over each signal group's channels of an (n, channels) tensor,
+	(n, n_groups)."""
+
+	group_of_channel, _, _ = _group_indexes(tuple(signal_groups), x.device)
+	pooled = torch.zeros(len(x), len(signal_groups), device=x.device,
+		dtype=x.dtype)
+	return pooled.index_add_(1, group_of_channel, x)
+
+
+def _group_depths(y, signal_groups, reduce=None):
+	"""Batch-mean observed counts for each signal group.
+
+	The profile MNLL is a sum of per-read log-likelihoods, so it scales with
+	read depth; dividing each group's term by its own depth makes the
+	weighted term depth-invariant. The channel axis of ``y`` is ordered by
+	group, so a group's depth is a sum over its own channels only.
+
+	Summing over every group at once instead would rescale all groups by the
+	same number and leave their weights relative to each other untouched,
+	which is not a normalization across groups at all.
+
+
+	Parameters
+	----------
+	y: torch.tensor, shape=(batch_size, n_channels, length)
+		The observed counts.
+
+	signal_groups: list of int
+		Channels belonging to each group, in order.
+
+	reduce: callable or None, optional
+		Applied to the per-group means before the floor. Data-parallel
+		training passes one that averages them across devices, so that the
+		depths are those of the whole global batch. Default is None.
+
+
+	Returns
+	-------
+	depths: torch.tensor, shape=(n_groups,)
+		Batch-mean counts per group, floored at 1 so the division is safe on
+		a batch where a group has no reads.
+	"""
+
+	depths, lo = [], 0
+	for width in signal_groups:
+		depths.append(y[:, lo:lo + width].sum(dim=(1, 2)).float().mean())
+		lo += width
+
+	depths = torch.stack(depths)
+	if reduce is not None:
+		depths = reduce(depths)
+
+	return depths.clamp(min=1.0)
 
 
 def _mixture_loss(y, y_hat_logits, y_hat_logcounts, labels=None,
@@ -188,8 +244,7 @@ def _mixture_loss_terms(y, y_hat_logits, y_hat_logcounts, labels=None,
 		log_probs = torch.nn.functional.log_softmax(logits_prof, dim=-1)
 		profile_terms = MNLLLoss(log_probs, y_prof)
 	else:
-		group_of_channel, channels, order = _group_indexes(
-			tuple(signal_groups), y.device)
+		_, channels, order = _group_indexes(tuple(signal_groups), y.device)
 
 		# The groups of one size are scored together, each as one row.
 		n, _, length = logits_prof.shape
@@ -207,11 +262,7 @@ def _mixture_loss_terms(y, y_hat_logits, y_hat_logcounts, labels=None,
 			else torch.cat(profile_terms, dim=1)[:, order])
 
 	if pooled:
-		n = y_per_track.shape[0]
-		y_per_group = torch.zeros(n, len(signal_groups),
-			device=y_per_track.device, dtype=y_per_track.dtype)
-		y_per_group.index_add_(1, group_of_channel, y_per_track)
-		y_per_track = y_per_group
+		y_per_track = _pool_groups(y_per_track, signal_groups)
 
 	count_terms = (torch.log(y_per_track + 1) - y_hat_logcounts) ** 2
 	return profile_terms, count_terms

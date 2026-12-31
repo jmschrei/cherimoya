@@ -18,6 +18,7 @@ Repository layout
    │   ├── training.py             # Lightning training: fit + CherimoyaModule
    │   ├── cheri.py                # CheriBlock + Triton kernels + dispatcher
    │   ├── io.py                   # PeakGenerator + PeakNegativeSampler + ShardedEpochSampler
+   │   ├── _utils.py               # Helpers that several modules share
    │   ├── losses.py               # Profile MNLL + log1pMSE mixture loss
    │   ├── wrappers.py             # Control / profile / count output wrappers
    │   ├── deep_lift_shap.py       # deep_lift_shap and the DeepLIFT rules

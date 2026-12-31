@@ -17,7 +17,7 @@ import torch
 from tangermeme.ersatz import dinucleotide_shuffle
 from tangermeme.utils import validate_input
 
-from .cheri import _has_hooks
+from ._utils import _has_hooks
 from .cherimoya import Cherimoya
 
 

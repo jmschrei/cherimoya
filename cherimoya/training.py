@@ -42,13 +42,13 @@ from torch.optim.lr_scheduler import LinearLR
 from torch.optim.lr_scheduler import SequentialLR
 
 from ._muon import _BatchedMuon
+from ._utils import _signed_view
+from ._utils import _to_float
 from .cherimoya import EMA
-from .cherimoya import _group_depths
 from .cherimoya import _paused_gc
 from .io import PeakNegativeSampler
 from .io import ShardedEpochSampler
-from .io import _signed_view
-from .io import _to_float
+from .losses import _group_depths
 from .losses import _mixture_loss
 from .losses import _mixture_loss_terms
 from .losses import _reduce_mixture_terms
