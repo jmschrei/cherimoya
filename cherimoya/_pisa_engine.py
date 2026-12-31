@@ -49,7 +49,6 @@ every call that uses it.
 """
 
 import contextlib
-import gc
 import logging
 import math
 import time
@@ -67,20 +66,25 @@ from tangermeme.deep_lift_shap import hypothetical_attributions
 from tangermeme.ersatz import dinucleotide_shuffle
 from tqdm import tqdm
 
-from ._deep_lift_shap_engine import BlockWeights
+from ._attribution_steps import Rejected
+from ._attribution_steps import available_memory
+from ._attribution_steps import compile_pass
+from ._attribution_steps import run_steps
 from ._deep_lift_shap_engine import FREE_MEMORY_FRACTION
 from ._deep_lift_shap_engine import ICONV_PADDING
 from ._deep_lift_shap_engine import MEM_BUDGET
-from ._deep_lift_shap_engine import _Rejected
-from ._deep_lift_shap_engine import compile_pass
 from ._deep_lift_shap_engine import dw3
 from ._deep_lift_shap_engine import forward_save
+from ._deep_lift_shap_engine import read_blocks
 from .cheri import CONV_NORM_EPS
 from .cheri import HAS_TRITON
 
 if HAS_TRITON:
 	import triton
 	import triton.language as tl
+
+	from ._block_kernels import _round_tf32
+	from ._block_kernels import _round_weight
 
 
 logger = logging.getLogger(__name__)
@@ -224,16 +228,6 @@ def positions(lo, B, W):
 
 if HAS_TRITON:
 	@triton.jit
-	def _tf32_round(x):
-		# fp32 -> tf32 with round-to-nearest-even on the 13 dropped bits, as
-		# cuBLAS's TF32 GEMMs round their operands; the tensor cores
-		# truncate what they are given.
-		bits = x.to(tl.uint32, bitcast=True)
-		bits = (bits + 0xFFF + ((bits >> 13) & 1)) & 0xFFFFE000
-		return bits.to(tl.float32, bitcast=True)
-
-
-	@triton.jit
 	def _tap(base, at, Wp, mask_l, offs_c, mask_c, stride_l, stride_c, v):
 		# v * g at the positions `at` of the block above's window, zero
 		# outside it, as `shift` and the product order of `shift_add` give it.
@@ -312,7 +306,7 @@ if HAS_TRITON:
 		# Inductor passes rs as a float64 scalar.
 		g = g * tl.cast(rs, tl.float32)
 		if PRECISION == "tf32":
-			g = _tf32_round(g)
+			g = _round_tf32(g)
 
 		s_base = S_ptr + k.to(tl.int64) * stride_sk + rows[:, None] * stride_sl
 		acc = tl.zeros((BLOCK_M, BLOCK_C), dtype=tl.float32)
@@ -326,7 +320,7 @@ if HAS_TRITON:
 				mask=mask_l[:, None] & mask_h[None, :], other=0.0)
 			gu = gu * slope
 			if PRECISION == "tf32":
-				gu = _tf32_round(gu)
+				gu = _round_tf32(gu)
 
 			w1 = tl.load(W1_ptr + hk[:, None] * stride_w1h + offs_c[None, :]
 				* stride_w1c, mask=mask_h[:, None] & mask_c[None, :], other=0.0)
@@ -447,13 +441,13 @@ if HAS_TRITON:
 			s = tl.load(s_base + hk * stride_sh, mask=mask_h, other=0.0)
 			w2 = w2 * s[:, None]
 			if PRECISION == "tf32":
-				w2 = _tf32_round(w2)
+				w2 = _round_tf32(w2)
 
 			acc = tl.dot(w1, w2, acc, input_precision=PRECISION)
 
 		# M is only ever a product operand, so it is stored rounded.
 		if PRECISION == "tf32":
-			acc = _tf32_round(acc)
+			acc = _round_tf32(acc)
 
 		tl.store(M_ptr + (kp.to(tl.int64) * C + offs_o[:, None]) * C
 			+ offs_i[None, :], acc, mask=mask_o[:, None] & mask_i[None, :])
@@ -502,7 +496,7 @@ if HAS_TRITON:
 			# Inductor passes rs as a float64 scalar.
 			g = g * tl.cast(rs, tl.float32)
 			if PRECISION == "tf32":
-				g = _tf32_round(g)
+				g = _round_tf32(g)
 
 			w = tl.load(m_base + ck[:, None], mask=mask_k[:, None]
 				& mask_n[None, :], other=0.0)
@@ -516,14 +510,6 @@ if HAS_TRITON:
 		tl.store(Sum_ptr + out * n_n + tn, tl.sum(acc, axis=1), mask=mask_b)
 		tl.store(Dot_ptr + out * n_n + tn, tl.sum(acc * a[None, :], axis=1),
 			mask=mask_b)
-
-
-def tf32_round(x):
-	"""x (float32) rounded to TF32 as `_tf32_round` rounds it."""
-
-	bits = x.view(torch.int32)
-	bits = (bits + 0xFFF + ((bits >> 13) & 1)) & -0x2000
-	return bits.view(torch.float32)
 
 
 _DEVICES = {}
@@ -779,7 +765,7 @@ def block_backward(above, W2, slope, W1, a_sum, lo, W, rs, tf32,
 		Ga = shift_add(Ga, g, v_avg, cw, d, W)
 
 	if tf32:
-		W2, W1 = tf32_round(W2), tf32_round(W1)
+		W2, W1 = _round_weight(W2), _round_weight(W1)
 
 	# TF32 wgmma takes both operands K-major only; so laid out, the weights
 	# go straight from memory to shared memory.
@@ -876,7 +862,7 @@ def position_backward(G, W2, slope, W1, a_sum, lo, rs, tf32, table,
 		BLOCK_K, warps_p, stages_p) = config or _position_config(C)
 	precision = "tf32" if tf32 else "ieee"
 
-	W1T = (tf32_round(W1) if tf32 else W1).t().contiguous()
+	W1T = (_round_weight(W1) if tf32 else W1).t().contiguous()
 	M = torch.empty((K, P, C, C), dtype=G.dtype, device=G.device)
 	_position_matrix_kernel[(K * P * triton.cdiv(C, BLOCK_O) * triton.cdiv(C,
 		BLOCK_I),)](W1T, W2, slope, lo, M, P, slope.shape[2], W2.stride(0),
@@ -1259,20 +1245,6 @@ def epilogue(m, lo, x, r, y_x, y_r, coef, D):
 	return torch.where(keep, hyp, 0), delta
 
 
-def dynamo_compiles():
-	"""A count of Dynamo's work in this process, the frames handed to it
-	(not counted under fullgraph) plus the graphs it compiled, which moves
-	only when a compiled function traces; None when this torch does not
-	keep it."""
-
-	try:
-		from torch._dynamo.utils import counters
-		return int(counters["frames"]["total"]
-			+ counters["stats"]["unique_graphs"])
-	except Exception:
-		return None
-
-
 def sequence_bytes(K, L, C, H, n_blocks, itemsize=4):
 	"""The bytes the forward and the rule terms of one sequence with K
 	references allocate on the device, estimated analytically.
@@ -1340,8 +1312,9 @@ class Engine:
 	  parts' fields (`basis_fields`) run under torch.compile, fullgraph and
 	  with static shapes, as in
 	  `cherimoya._deep_lift_shap_engine.Engine`, and a gc.collect() follows
-	  every sequence that compiled: one during which `dynamo_compiles` moved,
-	  or, when it is None, the first of each call and of each chunk size.
+	  every sequence that compiled: one during which
+	  `_attribution_steps.dynamo_compiles` moved, or, when it is None, the
+	  first of each call and of each chunk size.
 	* Sequences are pipelined. A sequence's results are copied back into
 	  pinned memory without waiting; the host then waits for the previous
 	  sequence, once, on its event, and draws the next sequence's
@@ -1411,9 +1384,7 @@ class Engine:
 			return t.detach().to(self.device)
 
 		self.W0, self.b0 = get(model.iconv.weight), get(model.iconv.bias)
-		self.blocks = tuple(BlockWeights(get(b.conv.conv_weight),
-			get(b.linear1.weight), get(b.linear2.weight), int(b.dilation))
-			for b in model.blocks)
+		self.blocks = read_blocks(model, get)
 		self.Wf, self.bf = get(model.fconv.weight), get(model.fconv.bias)
 		# Every output position's gradient at the final residual stream, over
 		# the positions it reads from FCONV_PADDING before it.
@@ -1508,14 +1479,14 @@ class Engine:
 		deltas = torch.empty(N, K, n_outputs, dtype=dtype)
 		progress = tqdm(total=N, unit="seq", disable=not verbose)
 
-		def consume(i, out):
+		def consume(i, end, out):
 			for kept, values in zip((y_x, y_r, deltas, attr), out):
 				kept[i] = values
 
 			progress.update(1)
-			if accept is not None and i + 1 == n_accept:
+			if accept is not None and end == n_accept:
 				if not accept(attr[:n_accept]):
-					raise _Rejected(n_accept)
+					raise Rejected(n_accept)
 
 		# Whether `_sequence` runs iconv's input gradient in `stem_backward`,
 		# and the blocks by position where B allows.
@@ -1529,7 +1500,7 @@ class Engine:
 		try:
 			with device:
 				self._sequences(X, references, K, n_outputs, consume)
-		except _Rejected as rejected:
+		except Rejected as rejected:
 			n = rejected.n_done
 			return Result(attr[:n], deltas[:n], y_x[:n], y_r[:n])
 		finally:
@@ -1560,9 +1531,7 @@ class Engine:
 		if self.outputs_per_chunk is not None:
 			B = self.outputs_per_chunk
 		elif self.device.type == "cuda":
-			free, _ = torch.cuda.mem_get_info(self.device)
-			available = (free + torch.cuda.memory_reserved(self.device)
-				- torch.cuda.memory_allocated(self.device))
+			available = available_memory(self.device)
 			itemsize = self.W0.dtype.itemsize
 			budget = min(MEM_BUDGET, FREE_MEMORY_FRACTION * available)
 			fixed = sequence_bytes(K, L, self.C, self.H, len(self.blocks),
@@ -1753,76 +1722,19 @@ class Engine:
 			attr[:n_outputs])
 
 	def _sequences(self, X, references, K, n_outputs, consume):
-		"""Every sequence, in order; consume(i, out) receives the results of
-		sequence i, (y_x, y_r, deltas, attr), once they are on the host. On
+		"""Every sequence, in order; consume(i, i + 1, out) receives the results
+		of sequence i, (y_x, y_r, deltas, attr), once they are on the host. On
 		CUDA a sequence is queued before the host waits for the one before it
 		(the class docstring)."""
 
 		N, _, L = X.shape
-		cuda = self.device.type == "cuda"
-		B = self._chunk_size(n_outputs, K, L)
 
-		def finish(i, out, done):
-			if done is not None:
-				done.synchronize()
-
-			consume(i, out)
-
-		i, pending, compiles = 0, None, cuda
-		while i < N:
-			count = dynamo_compiles() if cuda else None
+		def prepare(i, B):
 			rows = torch.cat([X[i:i + 1], self._references(X, references, i,
 				K)])
-			if cuda:
-				rows = rows.pin_memory()
+			return i + 1, (rows.pin_memory() if self.device.type == "cuda"
+				else rows)
 
-			# The error is handled outside the except clause: its traceback
-			# holds the failed sequence's tensors, which must be freed before
-			# the cache is emptied.
-			failed, done = None, None
-			try:
-				out = self._sequence(rows.to(self.device, non_blocking=True), K,
-					B, n_outputs)
-				if cuda:
-					out = [t.to("cpu", non_blocking=True) for t in out]
-					done = torch.cuda.Event(blocking=True)
-					done.record()
-			except torch.cuda.OutOfMemoryError as exc:
-				if B == 1:
-					raise
-
-				failed = str(exc).strip().split("\n")[0]
-
-			if failed is not None:
-				if pending is not None:
-					finish(*pending)
-					pending = None
-
-				torch.cuda.synchronize(self.device)
-				gc.collect()
-				torch.cuda.empty_cache()
-				logger.warning("out of GPU memory with %d outputs per chunk; "
-					"retrying with %d (%s)", B, B // 2, failed)
-				B //= 2
-				compiles = True
-				continue
-
-			# A call that compiles leaves Dynamo's tracing state in reference
-			# cycles that hold a whole sequence's activations. Only the cyclic
-			# garbage collector frees them. A full collection scans every
-			# object in the process, so it runs only after a sequence that
-			# traced.
-			traced = compiles if count is None else dynamo_compiles() != count
-			if traced:
-				gc.collect()
-
-			compiles = False
-
-			if pending is not None:
-				finish(*pending)
-
-			pending = (i, out, done)
-			i += 1
-
-		if pending is not None:
-			finish(*pending)
+		run_steps(N, self._chunk_size(n_outputs, K, L), prepare,
+			lambda rows, B: self._sequence(rows, K, B, n_outputs), consume,
+			self.device, "outputs per chunk", logger)

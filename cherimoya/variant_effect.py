@@ -34,13 +34,14 @@ from tangermeme.io import extract_variants
 from tangermeme.io import read_vcf
 from tqdm import tqdm
 
-from ._saturation_mutagenesis_engine import _without_tf32
+from ._fast_path import _without_tf32
+from ._fast_path import raised
+from ._standard_model import not_standard
 from ._variant_effect_engine import LENGTHS
 from ._variant_effect_engine import MAX_ALLELE
 from ._variant_effect_engine import MAX_ROWS
 from ._variant_effect_engine import Engine
 from ._variant_effect_engine import logcounts
-from ._variant_effect_engine import not_standard
 from ._variant_effect_engine import supports
 from ._variant_effect_exact import LogCounts
 from ._variant_effect_exact import supports as exact_supports
@@ -294,7 +295,7 @@ def _exact_by_length(model, table, which, group, in_window, batch_size, device,
 
 	*variants, codes = _on_device(table, which, device)
 	starts, shifts = variants[:2]
-	in_torch = device.type == "cuda" and not_standard(model) is None
+	in_torch = device.type == "cuda" and not_standard(model, profile=False) is None
 
 	effects = torch.zeros(len(which), dtype=torch.float32, device=device)
 	reference = torch.arange(in_window, device=device) - in_window // 2
@@ -663,9 +664,8 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 						device, progress)
 				except Exception as exc:
 					warnings.warn("variant_effect is using the exact path "
-						"because the fast path raised {}: {}. Pass fast=False "
-						"to skip the fast path.".format(type(exc).__name__,
-						str(exc).strip().split("\n")[0]), RuntimeWarning,
+						"because the fast path {}. Pass fast=False to skip "
+						"the fast path.".format(raised(exc)), RuntimeWarning,
 						stacklevel=2)
 					progress.reset()
 

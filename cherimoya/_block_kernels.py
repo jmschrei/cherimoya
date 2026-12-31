@@ -72,6 +72,17 @@ def _operand(x, like_ptr, TF32: tl.constexpr):
 
 
 @triton.jit
+def _gelu(x):
+	"""The tanh GELU, for kernels without a backward."""
+	# gelu(x) = 0.5*x*(1+tanh(u)); 1+tanh(u) = 2/(1+exp(-2u));
+	# 2u = 2*sqrt(2/pi)*x*(1+0.044715*x^2). The constants include the
+	# log2(e) of an exp2. The square of a reciprocal square root takes
+	# fewer instructions than a division, and is 0 where exp2 is inf.
+	r = tl.rsqrt(1.0 + tl.exp2(-2.3022082 * x * (1.0 + 0.044715 * x * x)))
+	return x * r * r
+
+
+@triton.jit
 def _gelu_gate(z):
 	"""(1 + tanh(u)) / 2 of the tanh GELU, whose value is `z` times this."""
 	e = 1.0 + tl.exp(-1.5957691216057308 * z * (1.0 + 0.044715*z*z))

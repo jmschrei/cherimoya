@@ -40,18 +40,16 @@ import numpy
 import torch
 import torch.nn.functional as F
 
+from ._standard_model import not_standard
 from .cheri import CONV_NORM_EPS
 from .cheri import HAS_TRITON
-from .cheri import CheriBlock
-from .cheri import FusedDilatedConvNorm
 from .cheri import _cheri_conv_norm_cpu
-from .cheri import _has_hooks
-from .cherimoya import Cherimoya
-from .cherimoya import _is_same_padded
 
 if HAS_TRITON:
 	import triton
 	import triton.language as tl
+
+	from ._block_kernels import _gelu
 
 
 MAX_ALLELE = 50
@@ -83,10 +81,6 @@ HIDDEN_ROWS = 32
 """Hidden units per tile. It must divide the number of hidden units."""
 
 
-def _is_tanh_gelu(module):
-	return type(module) is torch.nn.GELU and module.approximate == 'tanh'
-
-
 def reach(model):
 	"""How far to each side a substitution changes the activations."""
 
@@ -94,39 +88,12 @@ def reach(model):
 		for block in model.blocks)
 
 
-def not_standard(model):
-	"""Why the weights do not tell what a model computes, or None if they do.
-
-	Each module must be the one that `Cherimoya` builds, without hooks.
-	"""
-
-	if type(model) is not Cherimoya:
-		return "the model is not a Cherimoya"
-	if len(model.blocks) == 0:
-		return "the model has no blocks"
-	if any(type(block) is not CheriBlock for block in model.blocks):
-		return "a block is not a CheriBlock"
-	if not all(type(block.conv) is FusedDilatedConvNorm
-			and _is_tanh_gelu(block.activation)
-			and type(block.linear1) is type(block.linear2) is torch.nn.Linear
-			and block.linear1.bias is None and block.linear2.bias is None
-			for block in model.blocks):
-		return "a layer of a block was replaced"
-	if not (_is_same_padded(model.iconv) and _is_tanh_gelu(model.igelu)
-			and type(model.linear) is torch.nn.Linear
-			and model.linear.bias is not None):
-		return "the stem or the count head was replaced"
-	if _has_hooks(model.modules()):
-		return "a module has a hook"
-	return None
-
-
 def supports(model, in_window, device):
 	"""Why the engine cannot run a model, or None if it can."""
 
 	if not HAS_TRITON or device.type != "cuda":
 		return "it needs a GPU and Triton"
-	reason = not_standard(model)
+	reason = not_standard(model, profile=False)
 	if reason is not None:
 		return reason
 	if any(p.dtype != torch.float32 for p in model.parameters()):
@@ -171,14 +138,6 @@ if HAS_TRITON:
 	# Triton compiles a kernel again for each combination of integer arguments
 	# that are and are not divisible by 16. The windows and the dilations take
 	# many combinations, so the kernels name them as `do_not_specialize`.
-
-	@triton.jit
-	def _gelu(x):
-		"""The tanh GELU, x * sigmoid(2 * a * (x + b * x**3))."""
-
-		r = tl.rsqrt(1.0 + tl.exp2(-2.3022082 * x * (1.0 + 0.044715 * x * x)))
-		return x * r * r
-
 
 	@triton.jit
 	def _convolve(x_ptr, i, dilation, w_ptr, c, mask, L, C: tl.constexpr):
