@@ -3,12 +3,15 @@ cherimoya.wrappers
 
 .. module:: cherimoya.wrappers
 
-Thin :class:`torch.nn.Module` wrappers around a :class:`~cherimoya.Cherimoya`
-that expose a single tensor from its ``(profile, log-count)`` output, so the
-model can be dropped straight into attribution and design tools that expect a
-one-tensor forward pass, plus :class:`ControlWrapper`, which supplies a
-zero control track to models that expect one. All five are re-exported from
-the top-level ``cherimoya`` namespace.
+Modules around a :class:`~cherimoya.Cherimoya` that return a single tensor from
+its ``(profile, log-count)`` output, as attribution and design tools expect, and
+:class:`ControlWrapper`, which gives zeros to a model that takes control tracks.
+All five can be imported from ``cherimoya``.
+
+Put :class:`ControlWrapper` inside the others for a model with control tracks,
+as in ``LogCountWrapper(ControlWrapper(model))``. It does nothing for a model
+without them. ``group`` is an index into ``model.signal_groups``, which selects
+one experiment of a :doc:`multi-task model <../multi_task>`.
 
 
 ControlWrapper
@@ -23,18 +26,8 @@ ControlWrapper
 
    .. automethod:: __init__
 
-Returns the model's full ``(profile, log-count)`` output, synthesizing an
-all-zero control track when the model expects one but none is passed. It is
-the inner wrapper that the output wrappers below are layered on top of — for
-example ``LogCountWrapper(ControlWrapper(model))`` — and is what
-``cherimoya attribute`` and ``cherimoya marginalize`` use so a model can be
-called with the sequence alone. A drop-in port of
-``bpnetlite.bpnet.ControlWrapper``.
-
-It forwards ``signal_groups`` from the model it wraps, which is what lets
-:class:`ExpectedCountsWrapper` be layered on top of it —
-``torch.nn.Module`` does not forward attribute lookups to submodules, so
-without it that composition raised ``AttributeError``.
+Returns both outputs of the model, with control tracks of zeros when none are
+given. A drop-in port of ``bpnetlite.bpnet.ControlWrapper``.
 
 
 ProfileWrapper
@@ -50,19 +43,9 @@ ProfileWrapper
    .. automethod:: __init__
 
 Returns the mean-centered profile logits weighted by their own softmax and
-summed across positions, collapsing the predicted profile into a single
-shape-sensitive number per example. This is the wrapper used by
-``cherimoya attribute`` when ``output`` is ``"profile"`` (see
-:doc:`../tutorials/attribution`). It is a drop-in port of
-``bpnetlite.bpnet.ProfileWrapper`` so that attribution does not require
-bpnet-lite. As with :class:`LogCountWrapper`, pair it with
-:class:`ControlWrapper` for models trained with control tracks.
-
-For a model with several signal groups the default flattens every group
-together, so one softmax spans all of them and the output summarizes the
-whole profile head. ``ProfileWrapper(model, group=i)`` restricts the
-calculation to group ``i``'s channels, which is how to attribute one
-modality's profile shape (see :doc:`../multi_task`).
+summed, which is one number per example for the shape of the profile. A drop-in
+port of ``bpnetlite.bpnet.ProfileWrapper``. Without a ``group``, one softmax spans
+the channels of every group.
 
 
 NegativeEntropyWrapper
@@ -77,15 +60,10 @@ NegativeEntropyWrapper
 
    .. automethod:: __init__
 
-Returns ``sum(p * log(p))`` of the softmax ``p`` of the flattened profile
-logits: the negative entropy of the predicted profile, one number per
-example. It is zero for a profile with all of its mass at one position and
-``-log(n)`` for a uniform one over ``n`` positions, so its attributions show
-what makes the predicted profile peaked. This is the wrapper used by
-``cherimoya attribute`` when ``output`` is ``"negative_entropy"``. Its
-log-softmax has a DeepLIFT rule in tangermeme since 1.7.0, so it needs
-nothing beyond :func:`~cherimoya.deep_lift_shap.attribution_ops`. ``group``
-works as for :class:`ProfileWrapper`.
+Returns ``sum(p * log(p))`` of the softmax ``p`` of the profile logits. It is
+zero for a profile with all of its mass at one position and ``-log(n)`` for a
+uniform one over ``n`` positions, so its attributions show what makes the
+predicted profile peaked.
 
 
 LogCountWrapper
@@ -100,17 +78,10 @@ LogCountWrapper
 
    .. automethod:: __init__
 
-Returns the model's per-group log-count predictions. This is the wrapper
-used by ``cherimoya attribute`` when ``output`` is ``"logcounts"`` (see
-:doc:`../tutorials/attribution`). Pair it with :class:`ControlWrapper` when
-attributing a model that was trained with control tracks, so that zero
-controls are supplied automatically.
-
-``LogCountWrapper(model, group=i)`` returns only group ``i``'s log-count, with
-shape ``(batch_size, 1)``, for attributing one modality of a multi-group
-model. Without ``group``, tangermeme's ``deep_lift_shap`` attributes its
-default ``target=0`` — group 0 alone — while ``saturation_mutagenesis``
-averages over every group.
+Returns the log-counts, ``(batch_size, n_groups)``, or ``(batch_size, 1)`` with a
+``group``. Give a ``group`` for a model with several, because tangermeme's
+``deep_lift_shap`` attributes the first of several outputs, and its
+``saturation_mutagenesis`` their average.
 
 
 ExpectedCountsWrapper
@@ -125,8 +96,7 @@ ExpectedCountsWrapper
 
    .. automethod:: __init__
 
-Combines the profile and log-count heads into the expected number of reads
-at each position. Within each signal group the profile channels and
-positions are softmaxed jointly and scaled by ``expm1`` of that group's
-log-count, so the expected counts summed over the whole group (e.g. both
-strands of a stranded pair) equal the predicted count for the group.
+Returns the expected number of reads at each position. The softmax over the
+channels and positions of each group is multiplied by ``expm1`` of the group's
+log-count, so the values of a group, over both strands of a pair, sum to its
+predicted count.

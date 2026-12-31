@@ -1,60 +1,61 @@
 CLI Reference
 =============
 
-Reference for every ``cherimoya`` subcommand, every command-line flag,
-and every key of every JSON parameter file. Pulled from
-``cherimoya_cli.defaults`` and the per-subcommand ``argparse`` setup;
-update these tables when the source defaults change.
-
-For a walkthrough of how the pieces fit together see
+Every ``cherimoya`` subcommand with its command-line flags and the keys of
+its JSON parameter file. The defaults of the JSON files are in
+``cherimoya_cli/defaults.py``. For how the commands fit together, see
 :doc:`tutorials/cli_pipeline`.
 
+``cherimoya --version`` prints the installed version, and ``cherimoya
+<command> --help`` the flags of a command.
+
+
+.. _cli-conventions:
 
 Common conventions
 ------------------
 
-* Every subcommand except ``pipeline-json``, ``negatives`` and
-  ``detect-shift`` is
-  driven by a JSON file passed with ``-p``. Keys missing from the JSON
-  fall back to the corresponding default in
-  ``cherimoya_cli.defaults``, **except** for keys whose default is
-  ``null``. Those must be present in the JSON, and writing ``null`` is
-  how you say "a later step produces this" — so a ``pipeline`` JSON
-  names ``sequences``, ``loci``, ``negatives``, ``signals`` and
-  ``name``, setting to ``null`` any that MACS3 or the negatives step
-  will produce. The exceptions are the keys that are optional by
-  design, which may simply be left out: ``controls``, ``model``,
-  ``motifs``, ``exclusion_lists``, ``early_stopping``,
-  ``loss_weights``, ``progress_bar`` and ``warning_threshold``.
-* The ``fit``, ``evaluate``, ``attribute``, ``seqlets`` and
-  ``marginalize`` JSONs accept ``"skip": true`` to no-op the step. In
-  the ``pipeline`` JSON, a top-level ``"skip": true`` no-ops the whole
-  pipeline and ``annotation_parameters.skip`` skips the seqlet
-  annotation; the MoDISco steps have no ``skip``. The ``pipeline`` JSON
-  accepts ``"dry_run": true`` to print/emit the per-step JSONs without
-  running any subprocess.
-* List-valued keys (``signals``, ``controls``, ``loci``, ``negatives``,
-  ``training_chroms``, ``validation_chroms``, ``test_chroms``,
-  ``chroms``) accept
-  multiple values. Single-string scalars are coerced to a one-element
-  list internally in some places.
-* Path-valued keys can be remote URLs (``http://``, ``https://``,
-  ``s3://``, ``gs://``). Remote paths are streamed by ``figwig bam2bw``
-  and ``tangermeme.io`` and skipped by the pre-flight existence check
-  inside ``cherimoya pipeline``.
+* ``pipeline``, ``fit``, ``evaluate``, ``attribute``, ``seqlets`` and
+  ``marginalize`` read a JSON file, given with ``-p`` / ``--parameters``,
+  which is required and is their only flag. ``pipeline-json``,
+  ``negatives``, ``detect-shift`` and ``install-skill`` take command-line
+  flags and no JSON.
+* A key that is missing from the JSON takes its default, **except** a key
+  whose default is ``null``, which has to be there. Writing ``null`` for it
+  says that a later step produces the file, so a ``pipeline`` JSON names
+  ``sequences``, ``loci``, ``negatives``, ``signals`` and ``name``, with
+  ``null`` for the ``loci`` and ``negatives`` that MACS3 and the negatives
+  step should make. The keys that are optional by design may be left out:
+  ``controls``, ``model``, ``motifs``, ``exclusion_lists``,
+  ``early_stopping``, ``loss_weights``, ``progress_bar`` and
+  ``warning_threshold``.
 * A key that no command reads gives a warning that names the closest one that
   is read. A number or a boolean in quotes is an error.
+* ``"skip": true`` in the JSON of a command makes the command do nothing. In a
+  ``pipeline`` JSON it can also be set in ``fit_parameters``,
+  ``attribute_parameters``, ``seqlet_parameters``, ``annotation_parameters``
+  and ``marginalize_parameters``. A skipped step leaves its files unwritten,
+  and the later steps still look for them.
+* ``signals``, ``controls``, ``loci``, ``negatives``, ``exclusion_lists`` and
+  the lists of chromosomes take several values as a list. Several files of
+  loci are interleaved into one set.
+* **Remote files.** ``signals`` and ``controls`` can be ``http://``,
+  ``https://``, ``s3://`` or ``gs://`` URLs of BAM files, which ``figwig
+  bam2bw`` streams, as long as ``loci`` is given, because MACS3 only reads
+  local files. BED files of loci, negatives and exclusion lists can be URLs
+  too. ``sequences``, ``motifs``, fragment files and bigWigs have to be local
+  files. ``cherimoya pipeline`` does not check URLs beforehand, so one that
+  cannot be read fails at the step that opens it.
 
 
 cherimoya pipeline-json
 -----------------------
 
-Emit a fully-populated pipeline JSON from a small number of CLI
-pointers.
+Write a pipeline JSON, with every setting in it, from a few flags.
 
 .. list-table::
    :header-rows: 1
-   :widths: 18 14 68
+   :widths: 22 18 60
 
    * - Flag
      - Type
@@ -64,62 +65,57 @@ pointers.
      - Reference genome FASTA.
    * - ``-i, --inputs``
      - path (repeatable, required)
-     - Signal file (BAM/SAM/fragment file/bigWig). Repeat for multiple
-       replicates.
+     - Signal file: a BAM, SAM or fragment file, or a bigWig. Repeat for
+       the replicates of one experiment, which are merged.
    * - ``-c, --controls``
      - path (repeatable)
-     - Optional control file. Repeat for multiple replicates.
+     - Control file.
    * - ``-p, --peaks``
      - path (repeatable)
-     - Optional BED of peak coordinates. If omitted, MACS3 calls
-       peaks.
+     - BED file of peaks. Without it, MACS3 calls peaks.
    * - ``-neg, --negatives``
      - path (repeatable)
-     - Optional BED of GC-matched negatives. If omitted, the pipeline
-       samples them.
+     - BED file of GC-matched negatives. Without it, the pipeline samples
+       them.
    * - ``-n, --name``
      - str (required)
-     - Suffix used in intermediate filenames.
+     - Prefix of the name of every file the pipeline writes. It can include
+       a folder.
    * - ``-u, --unstranded``
      - flag
-     - Treat signal as unstranded (single output track).
+     - Make one unstranded track rather than one per strand.
    * - ``-f, --fragments``
      - flag
-     - Treat input as fragment files, not aligned reads.
+     - The inputs are fragment files, both of whose ends count, rather than
+       aligned reads. Do not set it for a BAM.
    * - ``-ps, --pos_shift``
      - int
-     - Shift applied to + strand reads (bp). Default 0.
+     - Shift of + strand reads (bp). Default 0.
    * - ``-ns, --neg_shift``
      - int
-     - Shift applied to - strand reads (bp). Default 0.
+     - Shift of - strand reads (bp). Default 0.
    * - ``-m, --motifs``
      - path
-     - MEME-format motif database. When set, tomtom-lite annotation
-       and marginalization run, and the TF-MoDISco report, which runs
-       either way, matches its patterns against it.
+     - MEME file of motifs. With it, the seqlets are annotated and the
+       motifs marginalized, and the TF-MoDISco report, which is made either
+       way, compares its patterns with them.
    * - ``-o, --output``
      - path (required)
-     - Output JSON path.
+     - The JSON to write.
    * - ``-pe, --paired_end``
      - flag
-     - Treat input as paired-end. Sets the MACS3 file format
-       (``BAMPE``); it is not passed to ``figwig bam2bw``.
+     - The BAMs are paired-end. This sets the format MACS3 reads (``BAMPE``)
+       and is not passed to ``figwig bam2bw``.
    * - ``-sf, --scale_factor``
      - float
-     - Multiplier on the raw read counts. Default 1 (no scaling).
+     - Multiplier on the read counts of the signals. Default 1.
 
 
 cherimoya pipeline
 ------------------
 
-Run an end-to-end pipeline from a JSON file.
-
-CLI flags:
-
-* ``-p, --parameters`` (required) — path to the pipeline JSON.
-
-JSON schema (top-level keys, with defaults from
-``default_pipeline_parameters``):
+Run every step from reads to motifs, from one JSON file. The steps and the
+files they write are listed in :doc:`tutorials/cli_pipeline`.
 
 .. list-table::
    :header-rows: 1
@@ -128,137 +124,116 @@ JSON schema (top-level keys, with defaults from
    * - Key
      - Default
      - Description
-   * - ``in_window``
-     - 2114
-     - Input window size (bp).
-   * - ``out_window``
-     - 1000
-     - Output window size (bp).
    * - ``name``
      - ``null``
-     - Suffix for intermediate filenames; required.
-   * - ``model``
-     - ``null``
-     - Optional path to an existing ``.torch`` checkpoint. If set,
-       skip the training step and use this model for downstream
-       stages.
-   * - ``dtype``
-     - ``"float32"``
-     - Tensor dtype for inference; can be ``"bfloat16"`` etc.
-   * - ``device``
-     - ``"cuda"``
-     - Torch device for inference and training.
-   * - ``compile``
-     - ``true``
-     - Whether every step that loads a model wraps its forward in
-       ``torch.compile``. Set to ``false`` for an eager forward — the
-       fix for a ``torch.compile`` or CUDA-graph error. The attribute
-       step does not inherit it: ``attribute_parameters`` sets its own
-       ``compile`` (``false``).
-   * - ``compile_mode``
-     - ``"max-autotune"``
-     - The ``mode`` passed to ``torch.compile``. Useful alternatives are
-       ``"max-autotune-no-cudagraphs"`` (same kernel autotuning, no
-       CUDA-graph capture), ``"reduce-overhead"``, and ``"default"``,
-       with which training runs can be repeated on a GPU; see
-       :ref:`what a seed fixes <reproducibility>`. Ignored when
-       ``compile`` is ``false``.
-   * - ``batch_size``
-     - 512
-     - Batch size for inference stages. The attribute step sets its
-       own (64) in ``attribute_parameters``, since for DeepLIFT/SHAP
-       each item is a sequence-reference pair run forward and backward.
-   * - ``verbose``
-     - ``true``
-     - Print per-step progress.
-   * - ``random_state``
-     - 0
-     - Base RNG seed, inherited by the negatives, fit, attribute and
-       marginalize steps. Seeds the choice of negatives, the model's
-       initialization and the sampler's draw order.
-       With ``null``, ``fit`` draws, prints and records its own, and the
-       choice of negatives is not seeded.
-   * - ``exclusion_lists``
-     - ``null``
-     - BED file(s) of regions to exclude.
+     - Prefix of the name of every file the pipeline writes; required. Its
+       folder is created if it does not exist.
    * - ``sequences``
      - ``null``
-     - Reference genome FASTA. Required.
+     - Reference genome FASTA; required.
    * - ``loci``
      - ``null``
-     - BED of peaks. If null, MACS3 calls peaks.
+     - BED file(s) of peaks. If ``null``, MACS3 calls peaks, for which the
+       signals have to be local files of reads.
    * - ``negatives``
      - ``null``
-     - BED of negatives. If null, GC-matched negatives are sampled.
-       Those on the validation chromosomes are also scored in
-       validation and evaluation (see `cherimoya fit`_).
+     - BED file(s) of negatives. If ``null``, GC-matched negatives are
+       sampled.
    * - ``signals``
      - ``null``
-     - Signal-track specification (BAM, bigWig or figwig files). Required.
-       Accepts either a flat list — in which case each entry is its
-       own one-channel (unstranded) group — or a structured list whose
-       entries are each a ``str`` (one-channel group) or a
-       ``list[str]`` (multi-channel group, e.g. a stranded
-       ``(+, -)`` pair). Example: ``["atac.bw",
-       ["ctcf.+.bw", "ctcf.-.bw"]]`` declares one unstranded ATAC group
-       and one stranded CTCF group. The grouping decides how
-       reverse-complement augmentation permutes channels (an unstranded
-       group stays in place, a stranded pair swaps ``+`` and ``-``) and
-       how many predictions the count head emits (one per group).
-       ``["atac.bw"]`` is one group with one count prediction;
-       ``[["ctcf.+.bw", "ctcf.-.bw"]]`` is one group with one count
-       prediction shared across both strands. A stranded pair has to be
-       nested: ``["plus.bw", "minus.bw"]`` is two independent unstranded
-       groups. A figwig file gives every track it holds, and
-       ``"atlas.fw#ctcf.+"`` gives one of them; see
-       :ref:`figwig files <figwig-signals>`. MACS3 cannot read them, so
-       ``loci`` is required with them. BAM, SAM, BED and fragment files
-       are merged into one experiment, so give several as a flat list, and
-       convert separate experiments to bigWigs first. See
-       :doc:`multi_task`.
+     - The signal files; required. Either files of reads (BAM, SAM, BED or
+       fragment files), which are merged into one experiment and converted to
+       bigWigs, or bigWig and :ref:`figwig <figwig-signals>` files, but not
+       both kinds. Each entry of the list is a group: a ``str`` is one
+       unstranded track, and a nested list such as
+       ``["ctcf.+.bw", "ctcf.-.bw"]`` is a stranded pair. A pair has to be
+       nested, since ``["plus.bw", "minus.bw"]`` is two unstranded groups.
+       See :doc:`multi_task`.
    * - ``controls``
      - ``null``
-     - Optional list of control files. Same grouping rule as ``signals``.
+     - The control files, in the same form as ``signals``.
+   * - ``exclusion_lists``
+     - ``null``
+     - List of BED files. Loci that overlap their regions are left out.
    * - ``motifs``
      - ``null``
-     - Optional MEME motif database. Inherited by the seqlet annotation,
-       the MoDISco report and the marginalization step; ``null`` skips
-       annotation and marginalization entirely. May be omitted.
+     - MEME file of motifs for the seqlet annotation, the TF-MoDISco report
+       and the marginalization. ``null`` skips the annotation and the
+       marginalization.
+   * - ``model``
+     - ``null``
+     - A saved ``.torch`` model. If given, the fit is skipped and the later
+       steps use this model.
+   * - ``in_window`` / ``out_window``
+     - 2114 / 1000
+     - Widths of the input sequence and of the predicted profile (bp).
+   * - ``batch_size``
+     - 512
+     - Batch size of the marginalization. The fit and attribute steps have
+       their own.
+   * - ``dtype``
+     - ``"float32"``
+     - Precision of the training and of the attributions, ``"float32"``,
+       ``"bfloat16"`` or ``"float16"``.
+   * - ``device``
+     - ``"cuda"``
+     - The device of every step that runs a model.
+   * - ``compile``
+     - ``true``
+     - Whether to run the model through ``torch.compile``. ``false`` is the
+       fix for an error from ``torch.compile`` or CUDA graphs. The attribute
+       step has its own ``compile``.
+   * - ``compile_mode``
+     - ``"max-autotune"``
+     - The ``mode`` given to ``torch.compile``. The alternatives are
+       ``"max-autotune-no-cudagraphs"`` (the same autotuning without CUDA
+       graphs), ``"reduce-overhead"`` and ``"default"``, with which a
+       training run can be repeated on a GPU; see
+       :ref:`what a seed fixes <reproducibility>`.
+   * - ``random_state``
+     - 0
+     - Seed of the negatives, the fit, the shuffled references and the
+       marginalization. With ``null``, ``fit`` draws, prints and records its
+       own, and the choice of negatives is not seeded.
+   * - ``verbose``
+     - ``true``
+     - Print the progress of each step.
    * - ``skip``
      - ``false``
-     - If ``true``, the whole pipeline is a no-op.
+     - Do nothing.
    * - ``dry_run``
      - ``false``
-     - If ``true``, write all per-step JSONs but do not run any
-       subprocess.
-   * - ``preprocessing_parameters``
-     - (sub-dict, below)
-     - Settings for MACS3 peak calling and ``figwig bam2bw``.
-   * - ``fit_parameters``
-     - (sub-dict, below)
-     - Training parameters.
-   * - ``attribute_parameters``
-     - (sub-dict, below)
-     - Attribution parameters.
-   * - ``seqlet_parameters``
-     - (sub-dict, below)
-     - Seqlet calling parameters.
-   * - ``annotation_parameters``
-     - (sub-dict, below)
-     - tomtom-lite annotation parameters.
-   * - ``modisco_motifs_parameters``
-     - (sub-dict, below)
-     - TF-MoDISco motif discovery parameters.
-   * - ``modisco_report_parameters``
-     - (sub-dict, below)
-     - TF-MoDISco report parameters.
-   * - ``marginalize_parameters``
-     - (sub-dict, below)
-     - Marginalization parameters.
+     - Check the inputs and write the JSON of each step without running
+       anything. The input files have to exist. Whether there is a GPU and
+       whether the tools are installed is not checked.
+
+The other keys are the sections below, one per step.
+
+
+How a section's settings are chosen
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A section may be left out or list only the keys to change. A key that a
+section leaves out has the value that ``pipeline-json`` writes for it. A value
+of ``null``, or a key that is not in that JSON's section, takes the
+pipeline's own value of the same name, such as ``dtype`` or ``verbose``, and
+otherwise the default of the step's command. The tables write *inherit* for
+the settings that the pipeline fills in this way or from the files of an
+earlier step, with the default of the command itself in parentheses.
+
+``null`` is a setting of its own for some keys: ``test_chroms`` (no test
+evaluation), ``min_total_steps`` (no minimum), ``num_threads`` (PyTorch's own
+number), ``group`` (every group), ``chroms`` and ``n_loci`` (all of them), and
+``warning_threshold`` (no warning). In ``preprocessing_parameters`` only
+``callpeaks_format`` can be ``null``, and ``n_seqlets`` of
+``modisco_motifs_parameters`` cannot be.
 
 
 preprocessing_parameters
 ~~~~~~~~~~~~~~~~~~~~~~~~
+
+Settings of MACS3 and ``figwig bam2bw``. They are used only for signals and
+controls that are files of reads.
 
 .. list-table::
    :header-rows: 1
@@ -269,62 +244,46 @@ preprocessing_parameters
      - Description
    * - ``unstranded``
      - ``false``
-     - Produce a single unstranded bigWig instead of a ``+ / -`` pair.
+     - Make a single unstranded bigWig instead of a ``+`` / ``-`` pair.
    * - ``fragments``
      - ``false``
-     - Treat input as fragment files.
+     - The inputs are fragment files, both of whose ends count. Leave it
+       ``false`` for BAMs, paired-end ones included.
    * - ``paired_end``
      - ``false``
-     - Treat input as paired-end; affects MACS3 format.
-   * - ``pos_shift``
-     - 0
-     - + strand shift (bp).
-   * - ``neg_shift``
-     - 0
-     - - strand shift (bp).
+     - The BAMs are paired-end, for MACS3.
+   * - ``pos_shift`` / ``neg_shift``
+     - 0 / 0
+     - Shifts of the + and - strand reads (bp).
    * - ``scale_factor``
      - 1
-     - Multiplier on raw counts.
+     - Multiplier on the read counts of the signals, but not of the controls.
    * - ``read_depth``
      - ``false``
-     - Pass ``-r`` to ``figwig bam2bw`` to scale by sequencing depth.
+     - Divide by the total read depth (``-r`` of ``figwig bam2bw``).
    * - ``n_jobs``
      - 8
-     - The number of cores ``figwig bam2bw`` uses to convert reads to
-       bigWigs, passed as its ``-p``. A negative number counts back
-       from the number of CPUs, so ``-1`` uses all of them.
+     - The cores that ``figwig bam2bw`` uses. A negative number counts back
+       from the number of CPUs, so ``-1`` is all of them.
    * - ``callpeaks_format``
      - ``null``
-     - MACS3 ``-f`` value. ``null`` auto-detects from the input file
-       extension and ``paired_end`` flag.
+     - ``-f`` of MACS3. ``null`` takes it from the extension of the first
+       signal file, with ``PE`` added for ``paired_end``, or ``FRAG`` for
+       ``fragments``.
    * - ``callpeaks_gsize``
      - ``"hs"``
-     - MACS3 ``-g`` value (effective genome size). Use ``"mm"`` for
-       mouse, a numeric value for other organisms.
+     - ``-g`` of MACS3, the effective genome size: ``"hs"``, ``"mm"``, or a
+       number for other organisms.
    * - ``callpeaks_q``
      - 0.05
-     - MACS3 q-value cutoff.
+     - ``-q`` of MACS3, the largest q-value of a peak.
    * - ``verbose``
      - ``true``
-     - Print per-step progress.
+     - Print the progress of these steps.
 
 
 fit_parameters
 ~~~~~~~~~~~~~~
-
-A key left out of this or any other ``*_parameters`` section takes the
-value it has in the JSON that ``pipeline-json`` writes. If that is ``null``,
-or the key is not in that JSON's section, it takes the pipeline's own value
-of the key, such as ``dtype``, ``verbose`` or ``random_state``, and otherwise
-the default listed here. Output files are named after ``name``.
-
-An explicit ``null`` also takes the pipeline's own value, or else the
-default, with these exceptions. ``test_chroms``, ``min_total_steps``,
-``num_threads`` and ``group`` give it the meaning described for them. For
-``chroms`` and ``n_loci`` it means all of them, and for
-``warning_threshold`` no warning. In ``preprocessing_parameters`` only
-``callpeaks_format`` can be ``null``, and ``n_seqlets`` of
-``modisco_motifs_parameters`` cannot be.
 
 .. list-table::
    :header-rows: 1
@@ -335,193 +294,152 @@ default, with these exceptions. ``test_chroms``, ``min_total_steps``,
      - Description
    * - ``n_filters``
      - 128
-     - Backbone channel width.
+     - Channels of the model.
    * - ``n_layers``
      - 9
      - Number of Cheri Blocks.
    * - ``expansion``
      - 2
-     - MLP expansion factor inside each Cheri Block.
+     - The hidden width of each block's MLP, as a multiple of ``n_filters``.
    * - ``residual_scale``
      - 0.15
-     - Fixed residual scalar.
+     - The constant each block's output is multiplied by.
    * - ``batch_size``
      - 64
-     - Global training batch size, split evenly across ``devices``, so
-       it must be divisible by ``devices``. Training raises an error if
-       the training set holds fewer examples than one batch.
-   * - ``muon_lr``
-     - 0.025
-     - Muon learning rate.
-   * - ``muon_wd``
-     - 0.03
-     - Muon weight decay.
-   * - ``adam_lr``
-     - 0.001
-     - AdamW learning rate.
-   * - ``adam_wd``
-     - 0.0
-     - AdamW weight decay.
-   * - ``lw_lr``
-     - 0.001
-     - SGD learning rate for the Kendall uncertainty weights
-       (``lw0``, ``lw1``).
-   * - ``lw_wd``
-     - 0.0
-     - SGD weight decay for the Kendall uncertainty weights.
-   * - ``lw_momentum``
-     - 0.9
-     - SGD momentum for the Kendall uncertainty weights.
-   * - ``n_warmup_epochs``
-     - 2
-     - Number of epochs over which the LR is linearly warmed up from
-       1% of its target before cosine decay begins.
-   * - ``negative_ratio``
-     - 0.25
-     - Negatives per peak per epoch.
-   * - ``num_workers``
-     - 1
-     - Data-loading workers per device. With 1, a thread of the training
-       process makes the batches. With more, processes do, which each hold
-       a few batches of their own. With 0, the training loop makes them
-       itself and waits for each. The batches are the same.
-   * - ``num_threads``
-     - 4
-     - Threads PyTorch uses for CPU operations in each device's process,
-       set before the data is loaded. A GPU fit does little CPU work
-       there, loading the data and computing the count measures at the end
-       of validation, and PyTorch's default of one thread per physical
-       core runs it slower on a machine with many cores while taking those
-       cores from other jobs.
-       Raise it when training on the CPU, or set ``null`` to keep
-       PyTorch's default, or with several devices to divide the machine's
-       cores among them. The thread that makes the batches when
-       ``num_workers`` is 1 uses as many of its own, up to four, and a
-       loader process uses one.
-   * - ``signal_dtype``
-     - ``"auto"``
-     - The dtype the signals are read into and held in, in host memory:
-       ``"auto"``, or any integer or floating point dtype numpy and
-       PyTorch share. With many tracks the signals are most of the
-       memory a fit uses. ``"auto"`` holds signals that all come from
-       :ref:`figwig files <figwig-signals>`, which record each track's
-       dtype, in the narrowest dtype that holds every value of the
-       tracks used, up to float32. Any others are held in float32,
-       since a bigWig does not record whether its values are whole
-       numbers; set the dtype for bigWigs of read counts.
-       ``"uint16"`` takes half of float32's and holds read counts up to
-       65,535 exactly; ``"uint8"`` takes a quarter and holds them up to
-       255. The bigWigs are read straight into the dtype, and each batch
-       becomes float32 on the device, so counts the dtype holds exactly
-       train the same model. Other values are capped to the dtype's range
-       or rounded to the nearest value it holds, with a warning that
-       counts both, so do not set an integer dtype for normalized or
-       otherwise fractional signal. Applies to the training and validation data and
-       to the evaluations ``fit`` runs.
-   * - ``control_dtype``
-     - ``"auto"``
-     - The same as ``signal_dtype``, for the ``controls``, which
-       ``"auto"`` looks at on their own.
-   * - ``early_stopping``
-     - ``null``
-     - Stop after N consecutive epochs with no validation count
-       Pearson improvement. ``null`` trains the full ``max_epochs``.
-   * - ``max_jitter``
-     - 500
-     - Maximum jitter (bp) for peak centers at training time: each
-       epoch shifts every peak window by a whole number of bp from
-       ``-max_jitter`` to ``+max_jitter``.
-   * - ``reverse_complement``
-     - ``true``
-     - Augment training with reverse complements.
-   * - ``reverse_complement_average``
-     - ``false``
-     - Evaluation-time RC averaging.
+     - Examples per step over all ``devices``, by which it must be
+       divisible. It is an error for the training set to hold fewer examples
+       than one batch.
    * - ``max_epochs``
      - 20
-     - Maximum training epochs. Raised at run time when it would buy
-       fewer than ``min_total_steps`` optimizer steps.
-   * - ``loss_weights``
-     - ``null``
-     - Fixed ``[w0, w1]`` for the profile and count terms, replacing the
-       learned Kendall weights ``lw0`` / ``lw1``. When set, the profile
-       loss is divided by each signal group's own batch-mean read depth
-       first, and the ``lw_*`` optimizer becomes inert.
-       ``[1.333, 0.274]`` reproduces the operating point the learned
-       weights reach. ``null`` keeps the Kendall weights. Under
-       ``verbose``, the two weights are printed in place of the
-       ``lw_*`` optimizer's hyperparameters.
+     - Number of passes over the peaks. It is raised when it would give fewer
+       than ``min_total_steps`` steps.
    * - ``min_total_steps``
      - 20000
-     - Minimum optimizer steps for the run. An epoch is one pass over the
-       peaks, so ``max_epochs`` alone buys a step count proportional to
-       how many peaks an experiment has; this raises ``max_epochs`` until
-       the run reaches this many steps. The learning rate schedules are
-       laid out over the raised value, so they stretch with it. ``null``
-       disables the floor.
-   * - ``training_chroms``
-     - hg38 default (chr2, chr4, chr5, chr7, chr9-19, chr21, chr22,
-       chrX, chrY)
-     - Chromosomes used for training.
-   * - ``validation_chroms``
-     - ``["chr8", "chr20"]``
-     - Held-out chromosomes for validation. They choose the checkpoint
-       and drive early stopping.
-   * - ``test_chroms``
-     - ``["chr1", "chr3", "chr6"]``
-     - Held-out chromosomes evaluated once after training, for an
-       estimate that took no part in choosing the checkpoint. ``null``
-       skips the test evaluation. ``fit`` refuses to start if any two
-       of the three lists share a chromosome.
-   * - ``in_window`` / ``out_window``
-     - 2114 / 1000
-     - Input / output window sizes (bp).
+     - The fewest optimizer steps to train for. The steps in an epoch are
+       proportional to the number of peaks, so this raises ``max_epochs`` for
+       experiments with few of them. The learning rate schedules cover the
+       raised number. ``null`` sets no minimum.
+   * - ``early_stopping``
+     - ``null``
+     - Stop after this many epochs in a row without a better validation count
+       Pearson. ``null`` trains for every epoch.
+   * - ``n_warmup_epochs``
+     - 2
+     - Epochs over which the learning rates rise linearly from 1% of their
+       value, before a cosine decay.
+   * - ``muon_lr`` / ``muon_wd``
+     - 0.025 / 0.03
+     - Learning rate and weight decay of Muon. :doc:`architecture` says which
+       parameters each optimizer trains.
+   * - ``adam_lr`` / ``adam_wd``
+     - 0.001 / 0.0
+     - Learning rate and weight decay of AdamW.
+   * - ``lw_lr`` / ``lw_wd`` / ``lw_momentum``
+     - 0.001 / 0.0 / 0.9
+     - Learning rate, weight decay and momentum of the SGD optimizer of the
+       learned loss weights ``lw0`` and ``lw1``.
+   * - ``loss_weights``
+     - ``null``
+     - Fixed weights ``[w0, w1]`` of the profile and count losses, in place of
+       the learned ones. The profile loss of each signal group is then divided
+       by the group's mean read depth in the batch first.
+       ``[1.333, 0.274]`` reproduces the operating point the learned weights
+       reach.
+   * - ``negative_ratio``
+     - 0.25
+     - Negatives per peak in each epoch. 0 trains on the peaks alone.
+   * - ``max_jitter``
+     - 500
+     - Each epoch shifts every peak by a whole number of bp drawn from
+       ``-max_jitter`` to ``+max_jitter``. Negatives are not shifted.
+   * - ``reverse_complement``
+     - ``true``
+     - Reverse complement each example with a probability of one half.
+   * - ``reverse_complement_average``
+     - ``false``
+     - Average the predictions of both strands in the evaluations that ``fit``
+       runs at its end.
    * - ``summits``
      - ``false``
-     - Center loci on narrowPeak summit column.
+     - Center the peaks on the summit column of a narrowPeak file rather than
+       on their middle.
+   * - ``training_chroms``
+     - chr2, chr4, chr5, chr7, chr9-19, chr21, chr22, chrX, chrY
+     - Chromosomes to train on. The defaults of the three lists are for
+       the human genome.
+   * - ``validation_chroms``
+     - chr8, chr20
+     - Chromosomes that choose the checkpoint and drive early stopping.
+   * - ``test_chroms``
+     - chr1, chr3, chr6
+     - Chromosomes evaluated once after training, which take no part in
+       choosing the checkpoint. ``null`` skips this evaluation. It is an error
+       for two of the three lists to share a chromosome.
+   * - ``signal_dtype``
+     - ``"auto"``
+     - The dtype the signals are held in, in host memory, where they are most
+       of what a fit with many tracks uses: ``"auto"`` or an integer or
+       floating point dtype that numpy and PyTorch share. ``"auto"`` holds
+       signals that all come from :ref:`figwig files <figwig-signals>`, which
+       record the dtype of each track, in the narrowest dtype that holds every
+       value, up to float32, and any others in float32, since a bigWig does not
+       record whether its values are whole numbers. For bigWigs of read
+       counts, ``"uint16"`` takes half the memory and holds counts up to
+       65,535, and ``"uint8"`` takes a quarter and holds them up to 255.
+       Each batch becomes float32 on the device, so counts that the dtype
+       holds train the same model. Other values are capped or rounded, with a
+       warning that counts both, so do not set an integer dtype for normalized
+       signal. The evaluations that ``fit`` runs use it too.
+   * - ``control_dtype``
+     - ``"auto"``
+     - The same for the controls, which ``"auto"`` looks at on their own.
+   * - ``num_workers``
+     - 1
+     - Data-loading workers per device. 1 is a thread of the training process.
+       More are processes, which each hold a few batches of their own. With 0,
+       the training loop makes the batches itself and waits for each. The
+       batches are the same.
+   * - ``num_threads``
+     - 4
+     - Threads PyTorch uses for CPU operations in the process of each device.
+       PyTorch's own default of one per physical core runs a fit on a GPU,
+       which does little on the CPU, slower on a machine with many cores, and
+       takes the cores from other jobs. Raise it to train on the CPU. ``null``
+       keeps PyTorch's default, or divides the cores among several devices.
+       The thread that makes the batches when ``num_workers`` is 1 uses as
+       many of its own, up to four, and a loader process uses one.
    * - ``dtype``
-     - ``"float32"``
-     - Training precision, mapped to Lightning's ``"32-true"``,
-       ``"bf16-mixed"`` (``"bfloat16"``) or ``"16-mixed"``
-       (``"float16"``). The two half precisions run the forward pass
-       under autocast, and ``"float16"`` also scales the loss.
+     - inherit (``"float32"``)
+     - Training precision. ``"bfloat16"`` and ``"float16"`` run the forward
+       pass under autocast, and ``"float16"`` also scales the loss.
    * - ``device``
-     - ``"cuda"``
-     - Training device, passed to Lightning as the accelerator
-       (``"cuda"`` becomes ``"gpu"``).
+     - inherit (``"cuda"``)
+     - The kind of device to train on.
    * - ``devices``
      - 1
-     - Number of devices to train on; ``-1`` uses every visible device.
-       More than one trains with DDP. See `Training on several devices`_.
+     - The number of devices to train on, or ``-1`` for every visible one. See
+       `Training on several devices`_.
    * - ``verbose``
-     - ``false``
-     - Print the run's setup and a table with one row per epoch (the
-       columns ``Epoch``, ``Iteration``,
-       ``Training Time``, ``Validation Time``, ``Training MNLL``,
-       ``Training Count MSE``, ``Validation MNLL``, ``Validation Profile
-       Pearson``, ``Validation Count Pearson``, ``Validation Count MSE``,
-       ``Validation Count Pearson (Peaks+Negatives)``, ``Validation Count
-       MSE (Peaks+Negatives)``, ``Validation AUROC``, ``Validation AUPRC``
-       and ``Saved?``), and allow a progress bar. Left ``null`` here, the
-       pipeline's top-level value is used.
+     - inherit (``false``)
+     - Print the settings of the run and a row of the log for each epoch.
    * - ``progress_bar``
      - ``null``
-     - With ``verbose``, whether to draw Lightning's progress bar, with the
-       latest validation profile and count Pearson to its right. ``null``
-       draws it only when stdout is a terminal or a Jupyter kernel, so a
-       run redirected to a file logs just the table. Several runs sharing
-       one terminal overwrite each other's bars; set ``false`` for them.
+     - With ``verbose``, whether to draw a progress bar with the latest
+       validation Pearsons. ``null`` draws it only in a terminal or a Jupyter
+       kernel. Set ``false`` for several runs that share a terminal, which
+       overwrite each other's bars.
    * - ``resume``
      - ``false``
-     - Write ``{name}.resume.ckpt`` after every epoch, and continue from it
-       when it exists. A ``fit`` that died is continued by running it
-       again with the same JSON. The settings that shape the training must
-       match the run that wrote the file, or ``fit`` stops and names the
-       ones that differ. See :ref:`resuming a fit <resuming-a-fit>`.
+     - Write ``{name}.resume.ckpt`` after every epoch, and continue from it if
+       it exists. See :ref:`resuming a fit <resuming-a-fit>`.
    * - ``random_state``
-     - 0
-     - Base RNG seed. See :ref:`what a seed fixes <reproducibility>`.
-       Left ``null`` here, the pipeline's top-level value is used.
+     - inherit (0)
+     - See :ref:`what a seed fixes <reproducibility>`.
+   * - ``name``, ``sequences``, ``loci``, ``negatives``, ``signals``,
+       ``controls``, ``exclusion_lists``, ``in_window``, ``out_window``,
+       ``compile``, ``compile_mode``
+     - inherit
+     - The same as at the top level.
 
 
 attribute_parameters
@@ -536,82 +454,77 @@ attribute_parameters
      - Description
    * - ``algorithm``
      - ``"deep_lift_shap"``
-     - ``"deep_lift_shap"`` (DeepLIFT/SHAP against dinucleotide-shuffled
-       references, with Cherimoya's DeepLIFT rules registered) or
-       ``"saturation_mutagenesis"``. Both write arrays of the same
-       shape.
-   * - ``compile`` / ``compile_mode``
-     - ``false`` / ``"max-autotune"``
-     - Whether to ``torch.compile`` the model, for saturation mutagenesis
-       only; DeepLIFT/SHAP always loads it uncompiled, since its backward
-       hooks cause graph breaks and recompiles. Off by default because neither
-       algorithm ran faster compiled, and compiling added 6–70 s to the
-       first call.
-   * - ``batch_size``
-     - 64
-     - Batch size. For DeepLIFT/SHAP this counts sequence-reference
-       pairs, each run forward and backward.
-   * - ``chroms``
-     - training + validation chroms
-     - Chromosomes to attribute.
+     - ``"deep_lift_shap"``, against dinucleotide-shuffled references, or
+       ``"saturation_mutagenesis"``. Both write arrays of the same shape.
    * - ``output``
      - ``"logcounts"``
-     - Attribute to the log-counts, the profile (``"profile"``), or the
-       profile's negative entropy (``"negative_entropy"``).
+     - What to attribute: the log-counts, the profile (``"profile"``), or the
+       negative entropy of the profile (``"negative_entropy"``).
        ``"counts"``, the former name of ``"logcounts"``, is deprecated:
        it warns and will be removed in cherimoya 0.7.0.
    * - ``group``
      - 0
-     - Index into the model's ``signal_groups`` of the one group to
-       attribute. ``null`` attributes every group at once; DeepLIFT/SHAP
-       rejects that for ``"logcounts"`` on a model with more than one group,
-       since it attributes a single output.
-   * - ``n_shuffles``
-     - 20
-     - DeepLIFT/SHAP: dinucleotide-shuffled references per sequence.
-   * - ``warning_threshold``
-     - 0.001
-     - DeepLIFT/SHAP: warn when an example's attributions miss the
-       change in prediction by more than this.
-   * - ``random_state``
-     - 0
-     - DeepLIFT/SHAP: seed for the shuffled references. Left ``null``
-       in a pipeline JSON, the pipeline's top-level value is used.
-   * - ``in_window``
-     - 2114
-     - Width of the sequence window extracted per locus. Must match the
-       window the model was trained at.
+     - Index of the signal group to attribute. ``null`` attributes every group
+       at once, which DeepLIFT/SHAP cannot do for ``"logcounts"`` on a model
+       with several groups, since it attributes a single output.
+   * - ``chroms``
+     - training + validation chroms
+     - The chromosomes whose loci are attributed.
    * - ``attr_window``
      - 400
-     - Width of the centred slice that is actually attributed, and the
-       width of the arrays written to ``ohe_filename`` and
-       ``attr_filename``. Saturation mutagenesis is one forward pass
-       per alternate base per position, so for it this sets the cost
-       of the step; DeepLIFT/SHAP attributes the whole ``in_window``
-       and keeps this slice. Must not exceed ``in_window``.
-   * - ``ohe_filename``
-     - ``"attributions.ohe.npz"``
-     - Output: one-hot encoded inputs, ``attr_window`` wide.
-   * - ``attr_filename``
-     - ``"attributions.attr.npz"``
-     - Output: per-base hypothetical importance.
-   * - ``idx_filename``
-     - ``"attributions.idx.npy"``
-     - Output: boolean mask back to the original loci list.
-   * - ``dtype`` / ``device``
-     - ``"float32"`` / ``"cuda"``
-     - Inference dtype and device.
+     - Width of the slice at the center of each locus that is written to
+       ``ohe_filename`` and ``attr_filename``. Saturation mutagenesis edits
+       only this slice, so its cost is proportional to it. DeepLIFT/SHAP
+       attributes the whole ``in_window`` and keeps the slice.
+   * - ``batch_size``
+     - 64
+     - For DeepLIFT/SHAP, the number of sequence-reference pairs, each run
+       forward and backward. The fast path sizes its own batches.
+   * - ``n_shuffles``
+     - 20
+     - DeepLIFT/SHAP: shuffled references per sequence.
+   * - ``warning_threshold``
+     - 0.001
+     - DeepLIFT/SHAP: warn when the attributions of an example miss the change
+       in the prediction by more than this.
    * - ``fast``
      - ``true``
-     - DeepLIFT/SHAP: whether
-       :func:`cherimoya.deep_lift_shap.deep_lift_shap` may take its fast
-       path, which runs several times faster on a GPU, is checked against
-       tangermeme's ``deep_lift_shap`` on the first sequences of every
-       job that uses it, and falls back to it with a warning when the two
-       disagree (see :doc:`tutorials/attribution`). ``false`` always uses
-       tangermeme's ``deep_lift_shap``. A ``dtype`` other than
-       ``"float32"`` and saturation mutagenesis use tangermeme's functions
-       either way.
+     - DeepLIFT/SHAP: whether :func:`cherimoya.deep_lift_shap.deep_lift_shap`
+       may use its fast path; see :doc:`tutorials/attribution`. A ``dtype``
+       other than ``"float32"`` and saturation mutagenesis use tangermeme's
+       functions either way.
+   * - ``random_state``
+     - inherit (0)
+     - DeepLIFT/SHAP: seed of the shuffled references.
+   * - ``compile`` / ``compile_mode``
+     - ``false`` / inherit (``"max-autotune"``)
+     - Whether to compile the model, for saturation mutagenesis only, since the
+       hooks of DeepLIFT/SHAP make ``torch.compile`` recompile. It is off
+       because compiling added 6-70 s to the first call and did not make the
+       step faster.
+   * - ``dtype`` / ``device``
+     - inherit (``"float32"`` / ``"cuda"``)
+     - Precision and device.
+   * - ``ohe_filename``
+     - inherit (``"attributions.ohe.npz"``)
+     - Output: the one-hot encoded slices.
+   * - ``attr_filename``
+     - inherit (``"attributions.attr.npz"``)
+     - Output: the hypothetical attributions of every character at every
+       position.
+   * - ``idx_filename``
+     - inherit (``"attributions.idx.npy"``)
+     - Output: a boolean mask of the loci on ``chroms`` that were attributed. A
+       locus is left out if its window runs off the chromosome, has an
+       unknown character or overlaps an exclusion list.
+   * - ``verbose``
+     - inherit (``false``)
+     - Draw a progress bar.
+   * - ``model``, ``sequences``, ``loci``, ``exclusion_lists``, ``in_window``
+     - inherit
+     - The same as at the top level. ``in_window`` must be that of the
+       training.
+
 
 seqlet_parameters
 ~~~~~~~~~~~~~~~~~
@@ -625,33 +538,34 @@ seqlet_parameters
      - Description
    * - ``threshold``
      - 0.01
-     - Recursive seqlet p-value threshold.
+     - Largest p-value of a seqlet.
    * - ``min_seqlet_len`` / ``max_seqlet_len``
      - 4 / 25
-     - Minimum and maximum seqlet length (bp).
+     - Shortest and longest seqlet (bp), before the flanks.
    * - ``additional_flanks``
      - 3
-     - Flanking bases retained on each side.
+     - Bases added to each side of a seqlet.
    * - ``loci`` / ``chroms``
-     - inherit from ``attribute_parameters``
-     - The loci that were attributed, which give the seqlets their
-       coordinates.
-   * - ``verbose``
      - inherit
-     - Whether to print the number of seqlets.
+     - Those of the attribute step, which give the seqlets their coordinates.
+       It is an error for them to give another number of loci.
    * - ``ohe_filename`` / ``attr_filename`` / ``idx_filename``
-     - inherit from ``attribute_parameters``
-     - Inputs from the attribute step.
+     - inherit
+     - The files of the attribute step.
    * - ``output_filename``
-     - ``"seqlets.bed"``
-     - Output BED.
+     - inherit (``"seqlets.bed"``)
+     - Output: a BED file of seqlets.
+   * - ``verbose``
+     - inherit (``false``)
+     - Print the number of seqlets.
 
 
 annotation_parameters
 ~~~~~~~~~~~~~~~~~~~~~
 
-tomtom-lite (``ttl``) annotation runs only when ``motifs`` is set on
-the top-level JSON.
+Settings of tomtom-lite (``ttl``), which matches each seqlet to a motif
+database. The step runs only when ``motifs`` is set, here or at the top
+level.
 
 .. list-table::
    :header-rows: 1
@@ -660,40 +574,31 @@ the top-level JSON.
    * - Key
      - Default
      - Description
-   * - ``motifs``
+   * - ``motifs`` / ``sequences``
      - inherit
-     - MEME-format motif database.
-   * - ``sequences``
-     - inherit
-     - Reference genome FASTA.
+     - The same as at the top level.
    * - ``seqlet_filename``
      - inherit
-     - Seqlet BED from the seqlets step.
-   * - ``n_score_bins``
-     - 100
-     - ``ttl -s``.
-   * - ``n_median_bins``
-     - 1000
-     - ``ttl -m``.
-   * - ``n_target_bins``
-     - 100
-     - ``ttl -a``.
-   * - ``n_cache``
-     - 250
-     - ``ttl -c``.
+     - The BED file of the seqlets step.
+   * - ``n_score_bins`` / ``n_median_bins`` / ``n_target_bins`` / ``n_cache``
+     - 100 / 1000 / 100 / 250
+     - ``-s``, ``-m``, ``-a`` and ``-c`` of ``ttl``.
    * - ``reverse_complement``
      - ``true``
-     - Scan motifs in both orientations.
+     - Match motifs in both orientations.
    * - ``n_jobs``
      - -1
-     - Parallel workers; -1 uses all cores.
+     - Threads; -1 uses every core.
    * - ``output_filename``
-     - ``"seqlets_annotated.bed"``
-     - Output BED.
+     - inherit (``"seqlets_annotated.bed"``)
+     - Output: the seqlets with their matches.
 
 
 modisco_motifs_parameters / modisco_report_parameters
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Settings of ``modisco motifs`` (the first two) and ``modisco report`` (the
+next two). Both sections also take ``verbose``.
 
 .. list-table::
    :header-rows: 1
@@ -704,22 +609,26 @@ modisco_motifs_parameters / modisco_report_parameters
      - Description
    * - ``n_seqlets``
      - 100000
-     - Number of seqlets passed to ``modisco motifs``.
+     - The most seqlets that TF-MoDISco uses.
    * - ``output_filename``
-     - ``"{name}_modisco_results.h5"``
-     - HDF5 output of ``modisco motifs``.
+     - inherit
+     - Output: ``{name}_modisco_results.h5``.
    * - ``output_folder``
-     - ``"{name}_modisco/"``
-     - Directory output of ``modisco report``.
+     - inherit
+     - Output: ``{name}_modisco/``.
    * - ``motifs``
      - inherit
-     - Motif database passed to ``modisco report -m`` (optional).
+     - The motifs that the report compares the patterns with.
+   * - ``verbose``
+     - inherit
+     - Print progress.
 
 
 marginalize_parameters
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Skipped entirely when the top-level ``motifs`` is null.
+The step inserts each motif into background sequences and reports how the
+predictions change. It runs only when the top-level ``motifs`` is set.
 
 .. list-table::
    :header-rows: 1
@@ -729,93 +638,126 @@ Skipped entirely when the top-level ``motifs`` is null.
      - Default
      - Description
    * - ``loci``
-     - inherit ``negatives``
-     - Background loci to insert motifs into.
+     - inherit
+     - BED file(s) of the background sequences. In a pipeline these are the
+       ``negatives``.
+   * - ``chroms``
+     - training chroms
+     - The chromosomes to take them from.
    * - ``n_loci``
      - 100
-     - Number of background loci per motif.
-   * - ``attributions``
-     - ``false``
-     - Compute attributions on the inserted motif.
-   * - ``batch_size``
-     - 512
-     - Inference batch size.
+     - The number of background sequences for each motif.
    * - ``shuffle``
      - ``false``
-     - Draw the ``n_loci`` background loci at random from the whole
-       file rather than taking the first ``n_loci`` rows. Because a
-       sample cannot be drawn without seeing the population, this reads
-       every locus in ``loci`` into memory before selecting; the
-       unshuffled path stops at ``n_loci`` and does not.
+     - Draw them at random rather than taking the first ``n_loci``, which reads
+       every locus into memory.
    * - ``random_state``
-     - 0
-     - RNG seed for the locus shuffle. Left ``null`` here, the
-       pipeline's top-level value is used.
+     - inherit (0)
+     - Seed of that draw.
+   * - ``attributions``
+     - ``false``
+     - Also attribute the sequences before and after the insertion.
    * - ``minimal``
      - ``true``
-     - Use the minimal marginalization output format.
+     - Report only the differences rather than also the predictions before
+       and after.
+   * - ``batch_size``
+     - inherit (512)
+     - Batch size.
    * - ``output_filename``
-     - ``"{name}_marginalize/"``
-     - Output directory.
+     - inherit (``"marginalize/"``)
+     - Output: a folder with the report, ``marginalization.html``, and its
+       images. In a pipeline it is ``{name}_marginalize/``.
+   * - ``out_window``
+     - inherit (1000)
+     - Accepted, and has no effect, as the model sets the width of its output.
+   * - ``verbose``
+     - inherit (``false``)
+     - Draw a progress bar.
+   * - ``model``, ``sequences``, ``motifs``, ``exclusion_lists``,
+       ``in_window``, ``compile``, ``compile_mode``, ``device``
+     - inherit
+     - The same as at the top level.
 
 
 cherimoya fit
 -------------
 
-CLI flags:
+Train a model and evaluate it. The JSON holds the keys of the
+``fit_parameters`` table, whose defaults in parentheses are those of this
+command. ``name``, ``sequences``, ``loci``, ``negatives`` and ``signals`` are
+required, and ``negatives`` can be ``null`` when ``negative_ratio`` is 0.
 
-* ``-p, --parameters`` (required) — path to a fit JSON.
+``fit`` writes these files:
 
-JSON schema: the ``fit_parameters`` table above, plus ``name``
-(required: the path prefix of every file ``fit`` writes), the input
-keys ``sequences``, ``loci``, ``negatives``, ``signals``,
-``controls`` and ``exclusion_lists``, and ``compile`` /
-``compile_mode`` (defaults ``true`` / ``"max-autotune"``), which
-apply to the training model and to both evaluations. On completion,
-``fit`` evaluates the best checkpoint twice: on the
-``validation_chroms``, writing ``{name}.validation.evaluate.json``
-and ``{name}.validation.performance.tsv``, and on the
-``test_chroms``, writing ``{name}.test.evaluate.json`` and
-``{name}.test.performance.tsv``. The validation numbers come from the
-chromosomes that chose the checkpoint; the test numbers do not. Each
-evaluate JSON can be rerun with ``cherimoya evaluate -p``. With
-``negatives`` set to ``null`` and ``negative_ratio`` to 0, ``fit``
-trains on the peaks alone, and the validation measures that use
-negatives are empty.
+* ``{name}.torch``: the model from the epoch with the highest validation count
+  Pearson.
+* ``{name}.final.torch``: the model at the end of training.
+* ``{name}.log``: one tab-separated row of measures per epoch.
+* ``{name}.detailed.log``: the same, with columns for each signal group.
+* ``{name}.validation.evaluate.json`` and
+  ``{name}.validation.performance.tsv``: the settings and the measures of
+  ``{name}.torch`` on the ``validation_chroms``, which chose it.
+* ``{name}.test.evaluate.json`` and ``{name}.test.performance.tsv``: the same
+  on the ``test_chroms``, which took no part in the choice.
+* ``{name}.resume.ckpt``: only with ``resume``, and only while it runs.
 
-Training runs through :func:`cherimoya.training.fit` and writes four
-files next to ``name`` (a fifth, ``{name}.resume.ckpt``, while it runs
-with ``resume``; see :ref:`resuming a fit <resuming-a-fit>`):
+Both models hold :doc:`EMA weights <tutorials/save_load>` and load with
+:meth:`cherimoya.Cherimoya.load`. The evaluate JSONs can be run again with
+``cherimoya evaluate``.
 
-* ``{name}.torch`` — the EMA weights from the epoch with the highest
-  mean validation count Pearson.
-* ``{name}.final.torch`` — the EMA weights at the end of training.
-* ``{name}.log`` — one tab-separated row per epoch of training and
-  validation measures, with the columns listed under ``verbose`` above.
-* ``{name}.detailed.log`` — the same, plus one profile Pearson, count
-  Pearson, AUROC and AUPRC column per signal group.
+``fit`` stops with an error if the model predicts NaN or infinite counts after
+an epoch. ``{name}.torch`` then holds the best epoch before it, if there was
+one. If the process receives SIGTERM, as schedulers send at a time limit, it
+exits with code 143. With several devices this holds when the first process
+alone receives the signal. When the others receive it too, Lightning can hang
+until the job is killed.
 
-``fit`` stops with an error if the model predicts NaN or infinite counts
-after an epoch; ``{name}.torch`` then holds the best epoch before it, if
-there was one. If the process receives SIGTERM, as schedulers send at a
-time limit, it exits with code 143. With several devices this holds when
-the first process alone receives the signal. When the others receive it
-too, Lightning can hang until the job is killed.
 
-Validation uses the ``loci`` and every ``negatives`` locus on the
-``validation_chroms``. The validation profile measures, the count
-Pearson and MSE, and the checkpoint and early-stopping criterion are
-computed on the peaks alone. The four columns before ``Saved?`` are the
-count Pearson and MSE over peaks and negatives together, and the AUROC and
-AUPRC of the predicted log counts at separating peaks from negatives,
-each averaged over the signal groups. They are empty when
-``negatives`` is ``null`` or has no locus on the validation
-chromosomes. The AUPRC depends on the ratio of peaks to negatives in
-the validation set.
+.. _fit-logs:
 
-Both checkpoints load with :meth:`cherimoya.Cherimoya.load`.
-:doc:`multi_task` describes the two logs and how the per-group averages
-are formed.
+The columns of the logs
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Validation uses the ``loci`` and all of the ``negatives`` on the
+``validation_chroms``, and the EMA weights. Every measure is a mean over the
+signal groups, to which each group contributes one number however many
+channels it has.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Column
+     - Meaning
+   * - ``Epoch``, ``Iteration``
+     - The epoch, and the optimizer steps so far.
+   * - ``Training Time``, ``Validation Time``
+     - Seconds.
+   * - ``Training MNLL``, ``Training Count MSE``
+     - The profile and count losses, before weighting, averaged over the
+       batches of the epoch and over the devices. They are measured with the
+       live weights as those change, so they differ a little from the
+       validation losses even on data the model fits well.
+   * - ``Validation MNLL``, ``Validation Profile Pearson``
+     - The profile loss and the Pearson correlation of the profiles, on the
+       peaks.
+   * - ``Validation Count Pearson``, ``Validation Count MSE``
+     - The Pearson correlation and squared error of the log-counts, on the
+       peaks. The first chooses the checkpoint and drives early stopping.
+   * - ``Validation Count Pearson (Peaks+Negatives)``,
+       ``Validation Count MSE (Peaks+Negatives)``
+     - The same on the peaks and negatives together.
+   * - ``Validation AUROC``, ``Validation AUPRC``
+     - How well the predicted log-counts separate the peaks from the
+       negatives. The AUPRC depends on the ratio of peaks to negatives.
+   * - ``Saved?``
+     - Whether this epoch became ``{name}.torch``.
+
+The four columns before ``Saved?`` are empty without negatives on the
+validation chromosomes. ``{name}.detailed.log`` adds the columns
+``ProfilePearson_g{i}``, ``CountPearson_g{i}``, ``AUROC_g{i}`` and
+``AUPRC_g{i}`` for each signal group ``i``.
 
 
 .. _resuming-a-fit:
@@ -832,37 +774,34 @@ crash, run the same command again:
 	cherimoya fit -p fit.json     # the node dies partway through training
 	cherimoya fit -p fit.json     # continues from the last finished epoch
 
-With ``resume`` set to ``true``, ``fit`` rewrites ``{name}.resume.ckpt``
-at the end of every epoch and removes it when the run finishes. The file
-holds the live weights, the EMA weights, the optimizer and
-learning-rate schedule state, the epoch and step counters, the best
-validation score, the early-stopping count, whether the learned loss
-weights have been frozen, the log rows and the sampler's seed. If it
-exists when ``fit`` starts, training continues from the end of that
-epoch. An epoch that was in progress is repeated from its start, and so
-is the last one when the run died while writing its final checkpoints,
-because no file is written after the epoch that ends a run. The
-learning rates, schedule lengths, batch size, ``max_epochs``, precision,
-model architecture and data sizes must be those of the run that wrote
-the file. The file is not a model: ``Cherimoya.load`` does not read it.
-A run started without ``resume`` cannot be continued. To start over
-instead of continuing, delete ``{name}.resume.ckpt``.
+``fit`` then rewrites ``{name}.resume.ckpt`` at the end of every epoch and
+removes it when the run finishes. The file holds the live and EMA weights, the
+state of the optimizers, the schedules and early stopping, the log and the
+sampler's seed. If it exists when ``fit`` starts, training continues from the
+end of that epoch, and an epoch that was in progress is repeated from its
+start. So is the last epoch when the run died while writing its final
+checkpoints, because no file is written after the epoch that ends a run.
 
-A resumed run finishes with the weights of one that did not die when
-both run on a CPU with one, two or four devices. On a GPU, which does
-not repeat a run exactly even without a restart, it differs from an
-uninterrupted run by about as much as two uninterrupted runs differ
-from each other; this was checked on one and on four GPUs. On more than
-two devices, ``resume`` also keeps DDP from regrouping its gradient
-buckets after the first step, because with more than two devices the
-averaged gradients depend on the grouping and a restarted run would take
-its first step on a different one. This costs a pass over the autograd
-graph each step: 0 to 2% of the step time on four GPUs for a
-CATv1-size model (128 filters), and less than the run-to-run noise for a
-BATv1-size one (32 filters). The file does not record the number of
-devices, so a run can be resumed on a different number than wrote it. It
-then ends nearer to the run on the original number than to one on the
-new number, but is identical to neither.
+The learning rates, schedule lengths, batch size, ``max_epochs``, precision,
+model architecture and data sizes must be those of the run that wrote the
+file; ``fit`` stops and names the ones that differ. To start over instead,
+delete the file. It is not a model, and ``Cherimoya.load`` does not read it. A
+run started without ``resume`` cannot be continued.
+
+On a CPU with one, two or four devices, a resumed run finishes with the weights
+of one that did not die. On a GPU, which does not repeat a run exactly even
+without a restart, it differs from an uninterrupted run by about as much as two
+uninterrupted runs differ from each other; this was checked on one and on four
+GPUs. On more than two devices, ``resume`` also keeps DDP from regrouping its
+gradient buckets after the first step, because the averaged gradients depend on
+the grouping and a restarted run would take its first step on a different one.
+This costs a pass over the autograd graph each step: 0 to 2% of the step time
+on four GPUs for a CATv1-size model (128 filters), and less than the run-to-run
+noise for a BATv1-size one (32 filters).
+
+A run can be resumed on a different number of devices than wrote the file. It
+then ends nearer to the run on the original number than to one on the new
+number, but is identical to neither.
 
 
 .. _cli-several-devices:
@@ -870,55 +809,42 @@ new number, but is identical to neither.
 Training on several devices
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-With ``devices`` other than 1, training uses DDP. ``batch_size`` is
-the global batch and must be divisible by the number of devices; each
-device takes an equal contiguous slice of every global batch, so
-each step sees exactly the examples one device would. A trailing
-partial global batch is dropped, on one device or several. Validation
-is split across the devices without padding, and the metrics are
-computed over the whole validation set.
+With ``devices`` other than 1, training uses DDP. ``batch_size`` is the global
+batch, and each device takes an equal contiguous slice of it, so each step sees
+the examples that one device would. A trailing partial batch is dropped, on one
+device or several. Validation is split across the devices without padding, and
+the measures are computed over the whole validation set.
 
-Lightning starts every rank after the first by re-running the current
-command, so everything in ``cherimoya fit`` before training runs once
-per rank; only rank 0 prints and runs the evaluate step. With
-``random_state`` set to ``null``, the ranks Lightning launches use the
-seed rank 0 drew. In ``cherimoya pipeline``, when ``devices`` is not 1
-the fit step runs as a separate ``python -m cherimoya_cli fit -p
-{name}.fit.json`` process, so that the re-run command is the fit
-rather than the whole pipeline.
-
-What changes and what does not:
-
-* **Which GPUs.** ``devices: N`` trains on the first ``N`` GPUs that
-  are visible to the process; choose them with
-  ``CUDA_VISIBLE_DEVICES``, e.g.
+* **Which GPUs.** ``devices: N`` trains on the first ``N`` GPUs that are
+  visible to the process. Choose them with ``CUDA_VISIBLE_DEVICES``, as in
   ``CUDA_VISIBLE_DEVICES=2,3 cherimoya fit -p my_run.fit.json`` with
   ``devices: 2``.
-* **Memory.** Each GPU holds ``batch_size / devices`` training
-  examples, so the global batch can grow with the number of GPUs.
-  Every rank loads the whole training and validation set into host
-  memory, runs ``num_workers`` loader workers of its own and gives
-  PyTorch's CPU operations ``num_threads`` threads, so host memory,
-  workers and threads scale with ``devices``. ``signal_dtype`` lowers
-  the memory of each copy.
-* **The schedule.** A step is one global batch whatever the number of
-  devices, so ``max_epochs``, ``min_total_steps`` and the warmup and
-  decay lengths mean the same thing on one GPU or several.
-* **The outputs.** The checkpoints, ``{name}.log``,
-  ``{name}.detailed.log`` and the per-epoch table under ``verbose`` are
-  written by rank 0 and have the same format as on one device.
-* **The numbers.** Each step sees the same examples as on one device,
-  but each GPU runs a smaller batch, which changes which kernels run
-  at TF32 and bf16 precision; see :ref:`what a seed fixes
-  <reproducibility>`.
+* **Memory.** Each GPU holds ``batch_size / devices`` examples, so the global
+  batch can grow with the number of GPUs. Every process loads the whole
+  training and validation set into host memory and has ``num_workers`` workers
+  and ``num_threads`` threads of its own. ``signal_dtype`` lowers the memory of
+  each copy.
+* **The schedule.** A step is one global batch, so ``max_epochs``,
+  ``min_total_steps`` and the warmup mean the same on any number of devices.
+* **The numbers.** Each GPU runs a smaller batch than one GPU would, which
+  changes which kernels run at TF32 and bf16 precision; see
+  :ref:`what a seed fixes <reproducibility>`.
 
-Multi-GPU training needs a terminal or a batch script. Lightning
-refuses the ``ddp`` strategy inside a Jupyter notebook, so
+Lightning starts the other processes by running the current command again, so
+everything in ``cherimoya fit`` before training runs once per process. Only the
+first prints, writes files and runs the evaluations. In ``cherimoya
+pipeline``, the fit then runs as a separate ``cherimoya fit`` process, so that
+it is the fit that is run again. With a ``random_state`` of ``null``, every
+process uses the seed that the first drew.
+
+Training on several GPUs needs a terminal or a batch script. Lightning refuses
+the ``ddp`` strategy inside a Jupyter notebook, so
 :func:`cherimoya.training.fit` with more than one device raises there.
 
-**Under SLURM**, Lightning takes the processes from SLURM instead of
-starting them itself. Request one task per GPU on a single node and
-launch ``cherimoya fit`` with ``srun``::
+**Under SLURM**, Lightning takes the processes from SLURM instead of starting
+them itself. Request one task per GPU on a single node, and launch ``cherimoya
+fit``, not ``cherimoya pipeline``, with ``srun``, since every task runs the
+whole command::
 
    #SBATCH --nodes=1
    #SBATCH --gres=gpu:4
@@ -926,13 +852,9 @@ launch ``cherimoya fit`` with ``srun``::
 
    srun cherimoya fit -p my_run.fit.json    # with "devices": 4
 
-Lightning raises an error when ``--ntasks-per-node`` differs from
-``devices``. ``srun`` starts every rank at once, so with
-``random_state`` set to ``null`` there is no draw for the others to
-inherit; each rank derives the same seed from ``SLURM_JOB_ID`` and
-``SLURM_STEP_ID`` instead, and rank 0 prints it. Run ``cherimoya fit``
-rather than ``cherimoya pipeline`` under ``srun``, since every task
-runs the whole command.
+Lightning raises an error when ``--ntasks-per-node`` differs from ``devices``.
+``srun`` starts every process at once, so with a ``random_state`` of ``null``
+each derives the same seed from ``SLURM_JOB_ID`` and ``SLURM_STEP_ID``.
 
 
 .. _cli-evaluate:
@@ -940,11 +862,7 @@ runs the whole command.
 cherimoya evaluate
 ------------------
 
-CLI flags:
-
-* ``-p, --parameters`` (required) — path to an evaluate JSON.
-
-JSON schema:
+Compare a model's predictions with measured signal.
 
 .. list-table::
    :header-rows: 1
@@ -955,184 +873,163 @@ JSON schema:
      - Description
    * - ``model``
      - ``null``
-     - Path to a saved ``.torch`` checkpoint.
+     - A saved ``.torch`` model; required.
    * - ``sequences``
      - ``null``
-     - Reference genome FASTA.
+     - Reference genome FASTA; required.
    * - ``loci``
      - ``null``
-     - BED of evaluation loci.
-   * - ``negatives``
-     - ``null``
-     - Optional BED of negatives, scored with the loci for the
-       columns that use negatives. The key may be left out.
-   * - ``controls``
-     - ``null``
-     - Optional list of control files (must match training). Same
-       grouping rule as ``signals`` below.
+     - BED file(s) of the loci to evaluate; required.
    * - ``signals``
      - ``null``
-     - Signal files to score against (must match training). Accepts
-       the same flat-or-grouped form as ``fit``'s ``signals``. The
-       per-group count pooling used to compute count metrics is
-       recovered from the loaded model's checkpoint, so passing the
-       structured form is recommended but not required.
-   * - ``signal_dtype`` / ``control_dtype``
-     - ``"auto"`` / ``"auto"``
-     - The dtypes the signals and controls are read into and held in, as
-       for ``fit``.
+     - The bigWig or figwig files to compare with, grouped as in the training;
+       required.
+   * - ``controls``
+     - ``null``
+     - The control files, as in the training. Without them, a model that takes
+       controls is given zeros.
+   * - ``negatives``
+     - may be left out
+     - BED file(s) of negatives, for the measures that use them.
    * - ``chroms``
-     - ``["chr8", "chr20"]``
-     - Held-out chromosomes.
+     - chr8, chr20
+     - The chromosomes to evaluate.
    * - ``in_window`` / ``out_window``
      - 2114 / 1000
-     - Window sizes (must match training).
-   * - ``batch_size``
-     - 512
-     - Inference batch size.
-   * - ``reverse_complement_average``
-     - ``false``
-     - Run predictions on RC inputs and average the results. The RC
-       swaps the strands within each group, as training does: the
-       signal grouping comes from the checkpoint and the control
-       grouping from ``controls``.
+     - The windows of the training. Others are an error.
    * - ``summits``
      - ``false``
-     - Center the loci on the narrowPeak summit column, as ``fit`` does
-       with the same key. Negatives are always midpoint-centered.
-   * - ``device`` / ``dtype``
-     - ``"cuda"`` / ``"float32"``
-     - Inference device and dtype.
-   * - ``compile`` / ``compile_mode``
-     - ``true`` / ``"max-autotune"``
-     - Passed through to :meth:`cherimoya.Cherimoya.load`. Also
-       accepted by ``marginalize``, and by ``attribute`` when
-       ``algorithm`` is ``"saturation_mutagenesis"`` (where ``compile``
-       defaults to ``false``). See the pipeline
-       table above.
+     - Center the loci on the summit column, as in ``fit``. Negatives are
+       centered on their middle either way.
+   * - ``reverse_complement_average``
+     - ``false``
+     - Average the predictions for both strands.
    * - ``exclusion_lists``
      - ``null``
-     - Optional regions to exclude.
+     - List of BED files of regions to leave out.
+   * - ``signal_dtype`` / ``control_dtype``
+     - ``"auto"`` / ``"auto"``
+     - As for ``fit``.
+   * - ``batch_size``
+     - 512
+     - Batch size.
+   * - ``device`` / ``dtype``
+     - ``"cuda"`` / ``"float32"``
+     - Device and precision.
+   * - ``compile`` / ``compile_mode``
+     - ``true`` / ``"max-autotune"``
+     - As for the pipeline.
    * - ``performance_filename``
      - ``"performance.tsv"``
-     - TSV with one row per signal group.
+     - The file to write.
+   * - ``verbose``
+     - ``false``
+     - Draw a progress bar and print the measures.
+   * - ``skip``
+     - ``false``
+     - Do nothing.
 
-The TSV columns are
-``profile_mnll``, ``profile_jsd``, ``profile_pearson``,
-``profile_spearman``, ``count_pearson``, ``count_spearman``,
-``count_mse``, computed on the ``loci`` alone, then
-``all_count_pearson``, ``all_count_spearman``, ``all_count_mse``,
-computed on the loci and negatives together, and ``auroc`` and
-``auprc``, for the predicted log counts separating the loci from the
-negatives. The last five are ``nan`` without negatives. The evaluate
-JSONs ``fit`` writes carry its ``negatives``, so the pipeline's
-evaluations include them. When no locus falls on ``chroms``,
-``evaluate`` prints a message and writes no file. The file has one data
-row per signal group, in
-``signal_groups`` order — for a single-group model (the default) this
-is a single row holding the same per-group mean that
-``calculate_performance_measures`` returns; for a multi-group model
-row ``i`` corresponds to ``signal_groups[i]``. Profile metrics are
-the mean of the metric over (validation loci × the group's
-channels); count metrics are read directly from the per-group
-``(n_groups,)`` tensors. See :doc:`multi_task` for an in-depth
-description.
+The file has a header and one row per signal group, in the order of the
+model's ``signal_groups``, without a column that names the group. When no
+locus is on ``chroms``, ``evaluate`` prints a message and writes no file.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Columns
+     - Meaning
+   * - ``profile_mnll``, ``profile_jsd``, ``profile_pearson``,
+       ``profile_spearman``
+     - Measures of the profile, averaged over the ``loci`` and the channels of
+       the group. ``profile_jsd`` is ``nan`` if a locus has no signal in a
+       channel.
+   * - ``count_pearson``, ``count_spearman``, ``count_mse``
+     - Measures of the log-counts over the ``loci``.
+   * - ``all_count_pearson``, ``all_count_spearman``, ``all_count_mse``
+     - The same over the loci and negatives together.
+   * - ``auroc``, ``auprc``
+     - How well the predicted log-counts separate the loci from the negatives.
+
+The last five are ``nan`` without negatives.
+:func:`cherimoya.performance.calculate_performance_measures` computes the
+others from Python.
 
 
 cherimoya attribute
 -------------------
 
-CLI flags:
-
-* ``-p, --parameters`` (required) — path to an attribute JSON.
-
-Computes DeepLIFT/SHAP attributions by default, or saturation
-mutagenesis with ``"algorithm": "saturation_mutagenesis"``; see
-:doc:`tutorials/attribution`.
-
-JSON schema: the ``attribute_parameters`` table above, plus
-``model``, ``sequences``, ``loci`` and ``exclusion_lists``.
+Attribute a model's predictions to the characters of each locus. The JSON holds
+the keys of the ``attribute_parameters`` table; ``model``, ``sequences`` and
+``loci`` are required. See :doc:`tutorials/attribution`.
 
 
 cherimoya seqlets
 -----------------
 
-CLI flags:
+Call seqlets, the short stretches with high attributions, in the files of
+``attribute``. The JSON holds the keys of the ``seqlet_parameters`` table;
+``loci`` and the three input files are required.
 
-* ``-p, --parameters`` (required) — path to a seqlets JSON.
-
-JSON schema: the ``seqlet_parameters`` table above. Loci that ``attribute`` excluded are
-already marked in its index file, so ``seqlets`` takes no
-``exclusion_lists``.
-
-The emitted BED is in the same coordinate system as ``loci``. Seqlet
-positions are relative to the attribution array, which covers a slice
-centred on each locus rather than the full extraction window, so every
-seqlet falls inside the slice that ``attribute`` scored.
+The BED file has the genomic coordinates of the seqlets, all of which lie in the
+slice of each locus that ``attribute`` wrote. The loci that ``attribute`` left
+out are marked in its index file, so ``seqlets`` takes no ``exclusion_lists``.
 
 
 cherimoya marginalize
 ---------------------
 
-CLI flags:
-
-* ``-p, --parameters`` (required) — path to a marginalize JSON.
-
-JSON schema: the ``marginalize_parameters`` table above, plus
-``sequences``, ``model``, ``motifs``, ``in_window`` (the model's
-input width; default 2114) and ``exclusion_lists``. ``out_window`` is
-accepted and has no effect, as the model sets the width of its output.
+Predict the effect of inserting each motif of a database into background
+sequences. The JSON holds the keys of the ``marginalize_parameters`` table;
+``model``, ``sequences``, ``motifs`` and ``loci`` are required.
 
 
 cherimoya negatives
 -------------------
 
-Sample GC-matched negative regions for a peak file. All flags are
-direct CLI arguments (no JSON):
+Sample regions of the genome that match the GC content of a set of peaks.
 
 .. list-table::
    :header-rows: 1
-   :widths: 22 14 64
+   :widths: 22 18 60
 
    * - Flag
      - Type
      - Description
    * - ``-i, --peaks``
      - path (required)
-     - Peak BED.
+     - BED file of peaks.
    * - ``-f, --fasta``
-     - path
+     - path (required)
      - Reference genome FASTA.
-   * - ``-b, --bigwig``
-     - path
-     - Optional signal bigWig (used to set a minimum-counts threshold
-       on negatives via ``--beta``).
    * - ``-o, --output``
      - path (required)
-     - Output BED.
-   * - ``-l, --bin_width``
-     - float
-     - GC bin width to match. Default 0.02.
-   * - ``-n, --max_n_perc``
-     - float
-     - Maximum fraction of ``N`` bases allowed per locus. Default 0.1.
+     - The BED file to write.
+   * - ``-b, --bigwig``
+     - path
+     - A bigWig of the signal, to leave out regions with too much of it.
    * - ``-a, --beta``
      - float
-     - Multiplier on the minimum peak counts when filtering negatives
-       by signal. Default 0.5.
+     - With ``--bigwig``, a multiplier on the 1st percentile of the peaks'
+       counts, which gives the most counts a negative can have. Default 0.5.
+   * - ``-l, --bin_width``
+     - float
+     - Width of the bins of GC content to match. Default 0.02.
+   * - ``-n, --max_n_perc``
+     - float
+     - Largest fraction of ``N`` in a region. Default 0.1.
    * - ``-w, --in_window``
      - int
-     - Window over which GC content is calculated. Default 2114.
+     - Width over which the GC content is calculated. Default 2114.
    * - ``-x, --out_window``
      - int
-     - Window over which the signal of ``--bigwig`` is summed. Default
-       1000.
+     - Width over which the signal of ``--bigwig`` is summed. Default 1000.
    * - ``--random_state``
      - int
      - Seed for choosing among the regions that match. Default 0.
    * - ``-v, --verbose``
      - flag
-     - Print per-step progress.
+     - Print progress.
 
 
 cherimoya detect-shift
@@ -1140,12 +1037,11 @@ cherimoya detect-shift
 
 Measure the read shift a BAM or fragment file already carries, from the
 base composition around plus-strand read starts and minus-strand read ends
-on one chromosome, and print the result as JSON on standard output. All
-flags are direct CLI arguments (no JSON):
+on one chromosome, and print the result as JSON on standard output.
 
 .. list-table::
    :header-rows: 1
-   :widths: 22 14 64
+   :widths: 22 18 60
 
    * - Flag
      - Type
@@ -1198,23 +1094,32 @@ measurement can be made (fewer than 1,000 starts or ends, a chromosome
 missing from the FASTA, SAM or CRAM input, or a file that cannot be read).
 
 
+.. _cli-install-skill:
+
 cherimoya install-skill
 -----------------------
 
-Install the bundled Cherimoya agent skill for `Claude Code
-<https://claude.com/claude-code>`_ into your skills directory, creating
-``cherimoya/`` inside it. The skill teaches the assistant to drive this CLI
-and the Python API — working out which inputs you have, choosing
-assay-appropriate settings, calling the right subcommands, and interpreting
-outputs — and to ask clarifying questions when an input is ambiguous.
+Install the bundled skill for `Claude Code
+<https://claude.com/claude-code>`_, which teaches the assistant to choose
+settings for an assay, run these commands and interpret what they write, and
+to ask when an input is ambiguous. Restart Claude Code, or reload its skills,
+to use it.
 
-CLI flags:
+.. list-table::
+   :header-rows: 1
+   :widths: 22 18 60
 
-* ``-d, --directory`` — skills directory to install into. Default
-  ``~/.claude/skills``.
-* ``--symlink`` — symlink the packaged skill instead of copying it, so
-  in-place edits are reflected without reinstalling. Breaks if the install
-  location moves.
-* ``-f, --force`` — overwrite an existing installation at the destination.
-
-Restart Claude Code (or reload skills) to pick it up.
+   * - Flag
+     - Type
+     - Description
+   * - ``-d, --directory``
+     - path
+     - The skills directory, in which ``cherimoya/`` is made. Default
+       ``~/.claude/skills``.
+   * - ``--symlink``
+     - flag
+     - Link to the packaged skill instead of copying it, so that it changes
+       with the package. The link breaks if the package moves.
+   * - ``-f, --force``
+     - flag
+     - Overwrite a skill that is already there.

@@ -23,12 +23,13 @@ Cherimoya
 **A compact deep learning model for predicting genomic profile data from DNA
 sequence.**
 
-Cherimoya predicts genomic modalities — transcription factor binding,
-chromatin accessibility, and transcription initiation — directly from DNA
-sequence. It pairs a lightweight ConvNeXt-style backbone with custom Triton
-GPU kernels for both training and inference, and ships with an end-to-end
-CLI that takes BAM files through peak calling, training, attribution, and
-motif discovery in a single command.
+Cherimoya predicts the signal of genomics experiments, such as transcription
+factor binding, chromatin accessibility and transcription initiation, from
+DNA sequence. A trained model shows which bases and motifs drive the signal,
+and predicts what a mutation would do to it. The model is a small
+convolutional network with custom Triton GPU kernels for training and
+inference, and one command runs every step from aligned reads through peak
+calling, training and attribution to motifs.
 
 .. admonition:: Under Active Development
 
@@ -40,60 +41,64 @@ motif discovery in a single command.
 Where to start
 --------------
 
-* **Bioinformaticians** running Cherimoya on their data: read
-  :doc:`installation`, then :doc:`tutorials/cli_pipeline` for an
-  end-to-end walkthrough, then pick the recipe that matches your assay
-  in :doc:`recipes/chipseq_tf`, :doc:`recipes/atacseq`, or
-  :doc:`recipes/dnaseq`. Comparing across conditions?
-  :doc:`recipes/differential`.
-* **Researchers** using Cherimoya from Python: read
-  :doc:`installation`, then :doc:`tutorials/python_api`, then explore
-  :doc:`tutorials/attribution`, :doc:`tutorials/variant_effect`, and
-  :doc:`tutorials/save_load`. For models that predict more than one
-  modality from a shared backbone — stranded ChIP-seq, or
-  co-training ATAC alongside several TFs — see :doc:`multi_task`.
-* **Developers** integrating Cherimoya or contributing to it: read
-  :doc:`development` for repo layout and the test suite, then
-  :doc:`architecture` and the :doc:`api/model` / :doc:`api/cheri`
-  reference pages.
+* **To run it on your data**, read :doc:`installation` and
+  :doc:`quickstart`, then the recipe for your assay:
+  :doc:`TF ChIP-seq <recipes/chipseq_tf>`, :doc:`ATAC-seq <recipes/atacseq>`,
+  :doc:`DNase-seq <recipes/dnaseq>`, or a
+  :doc:`comparison of conditions <recipes/differential>`.
+  :doc:`tutorials/cli_pipeline` explains each step and file.
+* **To use a trained model from Python**, read :doc:`tutorials/python_api`,
+  then :doc:`tutorials/attribution` and :doc:`tutorials/variant_effect`.
+* **To change the model or its training**, read :doc:`architecture` and
+  :doc:`adapting`. :doc:`development` covers the repository and its tests.
 
-If a term is unfamiliar, :doc:`glossary` defines everything used in
-the rest of these docs. If something is going wrong, start with
-:doc:`troubleshooting`.
+:doc:`glossary` defines the terms used here, and :doc:`troubleshooting` lists
+what can go wrong.
+
+
+Ways to get it
+--------------
+
+* **The package**: ``pip install cherimoya``; see :doc:`installation`.
+* **A Docker image**: ``docker pull ghcr.io/jmschrei/cherimoya:latest``. It is
+  published on every push to ``main``.
+* **Pretrained models**: the `Cherimoya Accessibility aTlas (CATv1)
+  <https://huggingface.co/programmable-genomics/CATv1>`_ is a collection of
+  about 7,500 Cherimoya models trained on about 1,500 DNase- and ATAC-seq
+  experiments from ENCODE. :doc:`tutorials/save_load` shows how to load a
+  model.
+* **A Claude Code skill**: ``cherimoya install-skill`` teaches `Claude Code
+  <https://claude.com/claude-code>`_ to choose settings for your assay, run
+  the pipeline and explain the results; see
+  :ref:`its options <cli-install-skill>`.
 
 
 Design highlights
 -----------------
 
-* **Cheri Blocks**. A dilated depthwise convolution fused with a
-  per-example layer normalization and a channel-mixing MLP, implemented
-  as a custom Triton kernel. The default 9-layer model is ~610K
-  parameters with a 1117 bp receptive field.
-* **Four forward paths, one set of weights**. A CPU fallback, a
-  function that runs a whole block for training, a Triton fwd+bwd kernel
-  for gradients in evaluation mode, and a fwd-only megakernel for
-  inference, agreeing to ~2.5e-04 max-abs at fp32 on the default
-  model (logit scale 0.73).
-* **Three-optimizer training**. Muon for 2D projection weights, SGD
-  for the Kendall uncertainty weights, AdamW for everything else,
-  with hyperparameters tuned via large-scale sweeps.
-* **One GPU or several**. Training runs on PyTorch Lightning; setting
-  ``devices`` trains with DDP, splitting each global batch across the
-  GPUs so that every step sees the examples one GPU would.
-* **Learned loss balancing**. Kendall-Gal uncertainty weighting, with
-  a learnable profile weight and count weight for each signal group,
-  replaces a fixed profile/counts loss weight.
-* **EMA at evaluation**. An exponential moving average of the
-  parameters is maintained during training and used at evaluation,
-  smoothing both the validation curve and the final predictions.
-* **Stability-first defaults**. Small fixed residual scale at
-  initialization, no biases inside Cheri Blocks, weight decay only on
-  Muon-routed weights, and a 2-epoch warmup before cosine decay.
+* **Cheri Blocks** combine a dilated depthwise convolution, a normalization
+  over the whole example and a channel-mixing MLP. The default model has nine
+  of them, about 610K parameters and a receptive field of 1117 bp.
+* **Several implementations, one set of weights.** Triton kernels train the
+  model and run it on a GPU, and PyTorch operations run it anywhere else.
+  :doc:`architecture` gives how closely they agree and :doc:`benchmarks` how
+  fast they are.
+* **Three optimizers.** Muon trains the projections inside the blocks, SGD the
+  loss weights, and AdamW everything else.
+* **One GPU or several.** Setting ``devices`` splits each batch across GPUs, so
+  that every step sees the examples that one GPU would.
+* **Learned loss balancing.** Each signal group has a learned weight for its
+  profile loss and one for its count loss.
+* **EMA weights.** Validation and the saved models use an exponential moving
+  average of the parameters.
 
-See :doc:`architecture` for the full story and :doc:`benchmarks` for
-measured numbers.
 
----
+Citation
+--------
+
+If you use Cherimoya in published work, please cite `the repository
+<https://github.com/jmschrei/cherimoya>`_. A formal preprint is forthcoming.
+
 
 .. toctree::
    :maxdepth: 2
@@ -101,33 +106,22 @@ measured numbers.
 
    installation
    quickstart
+   tutorials/cli_pipeline
    glossary
 
 .. toctree::
    :maxdepth: 2
-   :caption: User Guide
+   :caption: Recipes
 
-   architecture
-   multi_task
-   benchmarks
-   troubleshooting
-   development
-   CHANGELOG
-
-.. toctree::
-   :maxdepth: 2
-   :caption: Command-Line Interface
-
-   tutorials/cli_pipeline
-   cli
    recipes/chipseq_tf
    recipes/atacseq
    recipes/dnaseq
    recipes/differential
+   multi_task
 
 .. toctree::
    :maxdepth: 2
-   :caption: Python API
+   :caption: Using a Model
 
    tutorials/python_api
    tutorials/attribution
@@ -136,8 +130,10 @@ measured numbers.
 
 .. toctree::
    :maxdepth: 2
-   :caption: API Reference
+   :caption: Reference
 
+   cli
+   troubleshooting
    api/model
    api/training
    api/cheri
@@ -149,3 +145,18 @@ measured numbers.
    api/io
    api/losses
    api/performance
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Background
+
+   architecture
+   adapting
+   benchmarks
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Project
+
+   development
+   CHANGELOG

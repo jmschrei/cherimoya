@@ -1,30 +1,19 @@
 Benchmarks
 ==========
 
-This page reports measured timing and numerical agreement for the
-forward paths of the Cheri Block across batch sizes, input dtypes, and
-eval mode. See :doc:`architecture` for the description of each path.
+Measured times of the forward passes. :doc:`architecture` describes the paths
+and gives how closely they agree.
 
-Setup
------
-
-All numbers below were measured on a single NVIDIA H200 with PyTorch
-2.12 and Triton 3.7. Each measurement uses a warmup phase to lock in
-Triton autotune configurations before the timed iterations begin;
-reported numbers are the median over 50-100 iterations.
-
-These numbers were produced by ``bench_kernels.py``, a local
-development script that lives in the repository root but is not tracked
-in git or shipped with the package.
 
 Forward timing
 --------------
 
-Per-call latency (ms) for a single :class:`~cherimoya.CheriBlock` at
-``L=1024, C=128, dilation=4``, the mean of two runs. ``training-fwd`` is
-the forward of the training function. The two right-most columns dispatch the inference megakernel;
-the right-most one shows what happens when the model is left in
-training mode but called under ``torch.no_grad()``.
+Time per call (ms) of a single :class:`~cherimoya.CheriBlock` with 128 channels
+and a dilation of 4 on 1,024 positions. These were measured on an NVIDIA H200
+with PyTorch 2.12 and Triton 3.7, after a warmup, as the median of 50-100
+iterations and the mean of two runs. ``training-fwd`` is the forward pass of the
+training function. The other two columns are the inference megakernel, with and
+without a call of ``.eval()`` first.
 
 .. list-table::
    :header-rows: 1
@@ -81,30 +70,9 @@ training mode but called under ``torch.no_grad()``.
      - **0.339**
      - 0.345 (+2%)
 
-The megakernel is dispatched automatically whenever
-``torch.is_grad_enabled()`` is ``False`` and the MLP hidden width
-(``expansion * n_filters``) is a multiple of 16, with at least 16
-filters. To hit the *fast*
-megakernel path, also call ``.eval()`` on the model: this
-materializes the bf16 weight cast as a non-persistent buffer once,
-outside the compiled forward, so the cast is reused across calls
-instead of being recomputed every call. At small batch (N≤64) the
-no-eval inline-cast path adds 5-33%; at production batch (N=512)
-the overhead is ~1-2% because the per-call cast cost is a fixed
-3 to 16 μs while the megakernel runtime scales with the batch. Training
-is unaffected by the eval cache — it only fires under no_grad.
-
-On the default 9-layer, 128-filter model over a batch of 4 sequences
-of 2114 bp, the four paths differ by at most **1.2e-04 max-abs** on
-the profile logits at fp32, whose largest magnitude is 0.36 -- 3.0e-04
-under fp16 autocast and 2.2e-03 under bf16 autocast. A trained
-checkpoint runs through any path and gives predictions that agree to
-those bounds; they are not bitwise identical. :doc:`architecture` has
-the full table. Running the megakernel with bf16 or fp16 inputs
-(after ``model.to(dtype)``) drifts to ~3e-2 / ~4e-3 max-abs
-respectively, dominated by the reduced-precision MLP dot. The
-detailed breakdown of which path pairs agree to fp32 precision vs.
-the bf16 weight cast is in :doc:`architecture`.
+``.eval()`` lets each block convert its weights to bfloat16 once and keep the
+result; see :doc:`api/cheri`. Without it, every call converts them again, which
+costs 3 to 16 μs per block: 5-33% at a batch size of up to 64 and 1-2% at 512.
 
 
 Whole-model prediction
@@ -173,23 +141,20 @@ on an H200, after ``.eval()``, under ``torch.no_grad()``, with
      - 529
 
 
+Prediction on the CPU
+---------------------
+
+Without gradients, the default model took 5.0 ms per sequence at a batch size of
+64 with 16 threads. Calling its blocks one at a time took 20.9 ms, and 10.0 ms
+with those compiled. The error against float64 is about the same.
+
+
 Caveats
 -------
 
-* The numbers above are for *forward* passes only. Training step time
-  is dominated by the backward pass and the optimizer step, neither of
-  which the megakernel touches.
-* H200-specific. On older GPUs (A100, V100) the absolute numbers
-  change, but the relative ordering CPU ≫ train-fwd > inference-fwd
-  holds.
-* CPU inference is comfortable for development and one-off evaluation
-  on a laptop; only training and high-throughput inference benefit
-  from a GPU.
-* The autotune step on the first call to any Triton kernel takes
-  significant wall time. The warmup pass in ``bench_kernels.py``
-  exists specifically to amortize this. If you call the model once
-  and observe a slow first call, that is autotune — subsequent calls
-  use the cached configuration. The first call is slower but not less
-  accurate: the backward kernel declares ``restore_value`` for the
-  buffer it overwrites, so autotune's benchmark trials cannot corrupt
-  the gradient it returns.
+* These are forward passes. A training step also has a backward pass and the
+  optimizers, which the megakernel does not touch.
+* Times on other GPUs differ.
+* The first call to a Triton kernel is much slower, because Triton times several
+  configurations and keeps the fastest. The results of that call are as accurate
+  as those of later ones.
