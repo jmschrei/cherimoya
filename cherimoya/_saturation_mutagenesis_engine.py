@@ -43,6 +43,7 @@ from ._fast_path import _without_tf32
 from ._standard_model import not_standard
 from .cheri import CONV_NORM_EPS
 from .cheri import HAS_TRITON
+from .cherimoya import Cherimoya  # noqa: F401
 
 if HAS_TRITON:
 	import triton
