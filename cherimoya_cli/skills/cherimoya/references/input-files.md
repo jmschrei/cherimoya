@@ -76,7 +76,7 @@ returns the tracks and the group sizes.
 
 URLs (`http://`, `https://`, `s3://`, `gs://`) work for BAM files, if the peaks are
 given, and for BED files of peaks, negatives and excluded regions. The FASTA,
-bigWigs and motif database have to be local. The check before a run skips URLs, so
+fragment files, bigWigs and motif database have to be local. The check before a run skips URLs, so
 a remote FASTA or bigWig only fails at the step that opens it. Private buckets
 need their credentials set in the environment (`AWS_*`,
 `GOOGLE_APPLICATION_CREDENTIALS`).
