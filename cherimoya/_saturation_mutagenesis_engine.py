@@ -2,8 +2,8 @@
 # Contact: Jacob Schreiber <jmschreiber91@gmail.com>
 
 """
-A saturation mutagenesis engine that reuses the activations of the unedited
-sequence.
+The fast path of `cherimoya.saturation_mutagenesis`, which reuses the
+activations of the unedited sequence.
 
 A substitution reaches a window of positions around it that grows by each
 block's dilation. A block's normalization pools over the whole sequence, so
@@ -29,9 +29,6 @@ that every product is dense.
 
 On a GPU the blocks run as Triton kernels. `_effects_torch` is the same
 computation in PyTorch, for the CPU and for float64.
-
-This module is private. `cherimoya.saturation_mutagenesis` runs it as its fast
-path.
 """
 
 import math
@@ -133,8 +130,7 @@ class _Weights:
 	"""The weights of a model as the engine uses them.
 
 	`w2` has the residual scale folded in. The heads' weights leave out the
-	control tracks, which are held fixed and so do not change with an edit.
-	Under all-zero control tracks they do not enter the predictions either.
+	control tracks, which add nothing to the predictions when they are all zeros.
 	"""
 
 	def __init__(self, model, channels, groups, device):
@@ -279,39 +275,12 @@ class _Reference:
 @_without_tf32()
 def _effects_torch(reference, positions, characters, first, last, exact=False,
 	profile=True):
-	"""The predictions of a batch of edits, computed in PyTorch.
+	"""The predictions of a batch of edits of positions [first, last), computed in
+	PyTorch. With `exact`, the window is the whole sequence.
 
-	Parameters
-	----------
-	reference: _Reference
-		The sequence that is edited.
-
-	positions: torch.Tensor, shape=(V,)
-		The position of each edit.
-
-	characters: torch.Tensor, shape=(V,)
-		The character each edit substitutes in.
-
-	first, last: int
-		The edits are of positions [first, last).
-
-	exact: bool, optional
-		Whether the window is the whole sequence. Default is False.
-
-	profile: bool, optional
-		Whether to predict the profile. Default is True.
-
-
-	Returns
-	-------
-	profiles: torch.Tensor or None, shape=(V, n_channels, out_length)
-		The predicted profile logits.
-
-	logcounts: torch.Tensor, shape=(V, n_groups)
-		The predicted log-counts.
-
-	scores: torch.Tensor, shape=(V,)
-		The size of the change in the statistics, over all blocks.
+	Returns the profile logits (V, n_channels, out_length), or None without
+	`profile`; the log-counts (V, n_groups); and the size of the change in the
+	statistics over all blocks, (V,).
 	"""
 
 	w, L, V = reference.weights, reference.L, len(positions)

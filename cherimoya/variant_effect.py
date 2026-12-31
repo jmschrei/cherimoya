@@ -93,7 +93,8 @@ class VariantEffectResult(NamedTuple):
 
 class _Genome:
 	"""The characters of each chromosome as uint8 codes, with 4 for an unknown
-	one. The last chromosome read is kept."""
+	one. Only the last chromosome read is cached here.
+	"""
 
 	def __init__(self, sequences):
 		self.sequences, self.name, self.codes = sequences, None, None
@@ -151,8 +152,8 @@ def _kept_variants(variants, sequences, lengths, in_window, n_out, n_jobs):
 
 	# Which variants are kept depends on the window only through its ends and
 	# the alleles that fit in half of it, so a window that holds the alleles
-	# is enough to compare REF with the sequences.
-	# pandas is slow to iterate over its own string columns.
+	# is enough to compare REF with the sequences. The columns are made objects
+	# because pandas is slow to iterate over its own string columns.
 	dtypes = {name: dtype for name, dtype in variants.dtypes.items()
 		if name in ("CHROM", "REF", "ALT")}
 	variants = variants.astype({name: object for name in dtypes})
@@ -422,17 +423,11 @@ def _fast_is_faster(exact, n_exact, fast, n_fast, device):
 
 
 def _fast(model, tables, group, in_window, batch_size, device, progress):
-	"""The effects of every variant on the fast path, when it is the faster.
+	"""The effects of every variant on the fast path, a tensor for each table, or
+	None when the exact path is faster or the engine scores too few variants.
 
 	A sample of the variants is scored exactly. Most of it fits the correction,
 	and the rest measures the error. Raises when the error is too large.
-
-
-	Returns
-	-------
-	effects: list of torch.Tensor or None
-		The effects of the variants of each table, or None when the exact path
-		is faster or there are too few variants that the engine scores.
 	"""
 
 	# Alleles that are long, or a reference with an unknown character, are left
@@ -518,50 +513,46 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 	"""The effects of variants on the log-counts that a model predicts.
 
 	The effect of a variant is the predicted log-count of the sequence with the
-	alternate allele less that of the sequence with the reference allele. The
-	first base of REF is at position ``in_window // 2`` of the reference
+	alternate allele less that of the sequence with the reference allele. With
+	`fast`, large sets of variants can be scored on a fast path that is an
+	approximation. The default path, which the warnings call the exact path,
+	predicts both alleles of every variant.
+
+	The first base of REF is at position ``in_window // 2`` of the reference
 	sequence, which is `in_window` long. The alternate sequence is the same
 	stretch of the genome with ALT in place of REF, so an insertion makes it
-	longer and a deletion makes it shorter, and both have the same flanks.
-	`tangermeme.io.extract_variants` instead keeps the length, by moving the
-	right end of the alternate sequence, so the two give different effects for
-	insertions and deletions. Control tracks are all zeros. Autocasting is
-	turned off, because half precision rounds the log-counts by more than the
-	effects of many variants.
+	longer and a deletion makes it shorter. `tangermeme.io.extract_variants`
+	instead keeps the length, by moving the right end of the alternate sequence,
+	so the two give different effects for insertions and deletions. Control
+	tracks are all zeros. Autocasting is turned off, because half precision
+	rounds the log-counts by more than the effects of many variants.
 
-	There are two paths. The exact path makes both predictions for every
-	variant. The fast path is an approximation for many variants that lie close
-	together. It runs the model on long stretches of the reference that the
+	The fast path runs the model on long stretches of the reference that the
 	variants share, and for each variant computes only the positions that it
 	reaches. A variant changes every other position too, through the mean and
 	variance that each block normalizes by. That part is estimated from the
 	changes in those numbers, with a linear regression fitted for the model on
 	2,048 of the variants, which are scored exactly.
 
-	The fast path can be used on a GPU with Triton, when `fast` is True, `model`
-	is a `Cherimoya` with float32 parameters, no hooks and no replaced modules,
-	and there are at least 12,288 variants that it can score. It is used when it
-	is the faster on a sample of the variants, so the path can differ between
-	calls when the two take similar times. Another 1,024 variants are then
-	scored exactly to measure its error, and when the relative L2 distance
+	The fast path applies on a GPU with Triton, to a `Cherimoya` with float32
+	parameters, no hooks and no replaced modules, and at least 12,288 variants
+	that it can score. The default path scores the others: those with an allele
+	above 50 bp or an unknown first base, and those near the end of a chromosome.
+	Both paths are timed on a sample and the faster one is used, so two calls can
+	take different paths when the two take similar times. The fast path's error
+	is measured on another 1,024 variants, and when the relative L2 distance
 	between the two paths' effects is above 0.25, or the fast path raises, a
-	`RuntimeWarning` gives the reason and the exact path is used. The exact path
-	also scores the variants that the fast path cannot: those with an allele
-	above 50 bp or an unknown first base, and those near the end of a
-	chromosome.
-
-	On a GPU with Triton, the exact path has kernels of its own, which predict
-	alternate sequences of different lengths in one batch and multiply in
-	float16. They are used for a `Cherimoya` with float32 parameters, no hooks
-	and no replaced modules, when its number of filters is a power of two from
-	16 up and its number of hidden units a multiple of 32, and when they fit the
-	GPU. Other models make the predictions themselves.
+	`RuntimeWarning` gives the reason and the default path is used.
 
 
 	Parameters
 	----------
 	model: cherimoya.Cherimoya
-		The model. Its weights are not changed.
+		The model, without a wrapper. Its weights are not changed. On a GPU with
+		Triton, the default path has kernels of its own, which multiply in
+		float16, for a model with float32 parameters, no hooks, no replaced
+		modules, a power of two of at least 16 filters and a multiple of 32
+		hidden units. Other models make the predictions themselves.
 
 	variants: str, os.PathLike, or pandas.DataFrame
 		The path to a VCF, or a DataFrame with the columns CHROM, POS, REF and
@@ -584,9 +575,9 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 		model.trimming``. Default is 2114.
 
 	batch_size: int, optional
-		The number of variants per batch on the exact path. The fast path sizes
-		its own batches, and halves them up to four times when the GPU runs
-		out of memory. Default is 64.
+		The number of variants per batch on the default path. The fast path
+		sizes its own batches, and halves them up to four times when the GPU
+		runs out of memory. Default is 64.
 
 	device: str or torch.device or None, optional
 		The device to compute on. None means "cuda" when CUDA is available and
@@ -600,8 +591,8 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 		Whether to show a progress bar. Default is False.
 
 	fast: bool, optional
-		Whether to use the fast path where it applies and is faster. Default is
-		True.
+		Whether to use the fast path where it applies and is faster. False
+		always uses the default path. Default is True.
 
 
 	Returns

@@ -2,7 +2,8 @@
 # Contact: Jacob Schreiber <jmschreiber91@gmail.com>
 
 """
-A variant effect engine that shares the activations of the reference.
+The fast path of `cherimoya.variant_effect`, which shares the activations of
+the reference. It needs a GPU and Triton.
 
 Many variants fall in each stretch of a genome, and each changes the
 activations only in a window of positions that grows by each block's dilation.
@@ -31,9 +32,6 @@ the alternate sequence relative to the variant. An alternate allele is aligned
 to the reference by its first base: every inserted base is a difference from
 the reference's activations at the variant, and the positions right of the
 alleles are differences from the same bases in the genome.
-
-This module needs a GPU and Triton. It is private: `cherimoya.variant_effect`
-runs it as its fast path.
 """
 
 import numpy
@@ -517,26 +515,11 @@ class Engine:
 		return max(1, min(MAX_VARIANTS, MAX_ELEMENTS // (rows * self.C)))
 
 	def pack(self, positions, length, limit):
-		"""Place references of one length over the variants of a chromosome.
+		"""Place references of one length over the sorted positions of a chromosome's
+		variants, within its first `limit` positions.
 
-		Parameters
-		----------
-		positions: numpy.ndarray, shape=(n,)
-			The variants' positions, in order.
-
-		length: int
-			The length of the references.
-
-		limit: int
-			The length of the chromosome.
-
-		Returns
-		-------
-		starts: numpy.ndarray, shape=(R,)
-			Where each reference starts.
-
-		firsts: numpy.ndarray, shape=(R + 1,)
-			The first variant of each reference, and then n.
+		Returns where each reference starts, (R,), and the first variant of each
+		followed by the number of variants, (R + 1,).
 		"""
 
 		# Statistics are only pooled over `in_window` positions where there are

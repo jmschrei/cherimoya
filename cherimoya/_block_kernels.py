@@ -302,26 +302,10 @@ def _product(a, b):
 
 
 def supports(x, w, w1):
-	"""Whether :class:`BlockFunc` covers the dtypes and the shape of the inputs.
-
-	Parameters
-	----------
-	x: torch.Tensor, shape=(N, L, C)
-		The input tensor.
-
-	w: torch.Tensor, shape=(3, C)
-		The depthwise convolution weights.
-
-	w1: torch.Tensor, shape=(H, C)
-		The weights of the first linear layer.
-
-	Returns
-	-------
-	supported: bool
-		True on an NVIDIA GPU if `x` is a 16-bit or 32-bit float, `w` is a
-		32-bit float and there are 16 to 256 filters and one to four times as
-		many hidden units. The GPU has to be Ampere (compute capability 8.0) or
-		newer.
+	"""Whether `BlockFunc` covers an input `x` (N, L, C) and a block's weights: a
+	16-bit or 32-bit float `x`, a float32 `w`, 16 to 256 filters and one to four
+	times as many hidden units, on an NVIDIA GPU of Ampere (compute capability
+	8.0) or newer.
 	"""
 
 	C = x.shape[-1]
@@ -530,21 +514,9 @@ class HeadFunc(torch.autograd.Function):
 
 
 def supports_ends(x, w):
-	"""Whether :class:`StemFunc` and :class:`HeadFunc` are used for a model.
-
-	Parameters
-	----------
-	x: torch.Tensor, shape=(N, A, L)
-		The input to the model.
-
-	w: torch.Tensor, shape=(O, C, K)
-		The weights of the profile head.
-
-	Returns
-	-------
-	supported: bool
-		True if `x` is on an NVIDIA GPU and needs no gradient, and the head has
-		few enough outputs to be faster as a matrix product than in cuDNN.
+	"""Whether `StemFunc` and `HeadFunc` are used for a model's input `x` and profile
+	head weights `w` (O, C, K): on an NVIDIA GPU, when `x` needs no gradient and
+	the head has few enough outputs to be faster as a matrix product than in cuDNN.
 	"""
 
 	return (torch.version.cuda is not None and x.is_cuda
@@ -606,7 +578,7 @@ def _stem_kernel(
 
 
 def stem(x, w, b):
-	"""The tanh GELU of the output of :class:`StemFunc`, without gradients.
+	"""The tanh GELU of the output of `StemFunc`, without gradients.
 
 	One kernel, so that nothing but the output is allocated. The product has
 	the precision of float32.
@@ -636,7 +608,7 @@ def stem(x, w, b):
 
 
 def head(x, w, b, start, end):
-	"""The output of :class:`HeadFunc`, for a pass without gradients.
+	"""The output of `HeadFunc`, for a pass without gradients.
 
 	The outputs are computed a few at a time, so that their products take no
 	more than 1.5 times the memory of a float32 `x`, or twice that of a

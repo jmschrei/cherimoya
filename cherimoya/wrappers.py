@@ -18,24 +18,18 @@ from tangermeme.deep_lift_shap import BilinearOp
 class ControlWrapper(torch.nn.Module):
 	"""A wrapper that supplies an all-zero control track when none is given.
 
-	Cherimoya models trained with control tracks expect a control tensor at
-	every forward pass, but attribution and marginalization tools call the model
-	with the sequence alone. This wrapper bridges that gap: when no control is
-	passed it checks whether the model expects one and, if so, synthesizes a
-	control track of all zeroes with the matching shape, dtype, and device. Models
-	without control tracks are forwarded through unchanged. The wrapper returns the
-	model's full ``(profile, log-count)`` output, so it is meant to be the inner
-	wrapper that :class:`ProfileWrapper`, :class:`LogCountWrapper`, or
-	:class:`ExpectedCountsWrapper` are layered on top of. This is a port of
-	``bpnetlite.bpnet.ControlWrapper`` so that Cherimoya does not depend on
-	bpnet-lite for this behavior.
+	Models trained with control tracks expect a control at every forward pass,
+	but attribution and marginalization tools call a model with the sequence
+	alone. A model without control tracks is called as it is. The output is the
+	model's full ``(profile, log-count)``, so this is the inner wrapper for
+	:class:`ProfileWrapper`, :class:`LogCountWrapper` and the others. Adapted
+	from ``bpnetlite.bpnet.ControlWrapper``.
 
 
 	Parameters
 	----------
 	model: cherimoya.Cherimoya
-		A Cherimoya model, which makes predictions for basepair resolution profiles
-		and also for log counts.
+		The model to wrap.
 	"""
 
 	def __init__(self, model):
@@ -44,16 +38,7 @@ class ControlWrapper(torch.nn.Module):
 
 	@property
 	def signal_groups(self):
-		"""The wrapped model's signal groups.
-
-		``torch.nn.Module`` does not forward attribute lookups to
-		submodules, so an outer wrapper that needs to know how the
-		model's channels are grouped — :class:`ExpectedCountsWrapper`
-		does, to split the profile head — would otherwise find nothing
-		here and fail with ``AttributeError``. Forwarding it is what
-		makes this class the transparent inner wrapper its docstring
-		describes.
-		"""
+		"""The wrapped model's signal groups."""
 
 		return self.model.signal_groups
 
@@ -70,8 +55,8 @@ class ControlWrapper(torch.nn.Module):
 
 
 def _check_model(model):
-	"""Raise a TypeError for a model in a wrapper, which the functions of this
-	package that take a model add themselves."""
+	"""Raise a TypeError for a model that is already in a wrapper, which the
+	functions of this package that take a model add themselves."""
 
 	if not (hasattr(model, "signal_groups")
 			and hasattr(model, "n_control_tracks")):
@@ -107,12 +92,8 @@ def _running_on(device):
 
 
 def _check_group(model, group):
-	"""Validate a signal-group index against ``model.signal_groups``.
-
-	Returns the group's ``(start, end)`` channel range in the profile head.
-	``model`` may be a :class:`ControlWrapper`, which forwards
-	``signal_groups`` from the model it wraps.
-	"""
+	"""The ``(start, end)`` channels of a signal group in the profile head, or a
+	ValueError if the model has no such group."""
 
 	signal_groups = model.signal_groups
 	if isinstance(group, bool) or not isinstance(group, Integral):
@@ -128,25 +109,15 @@ def _check_group(model, group):
 
 
 class _ProfileLogitScaling(torch.nn.Module):
-	"""The non-linear part of :class:`ProfileWrapper`, written as modules.
+	"""The product of the logits and their softmax, written as modules.
 
-	The wrapper multiplies its mean-centered logits by their own softmax.
-	That product is shape-preserving but not elementwise: the softmax
-	normalizes over every position, so changing one logit changes the
-	output at all of them. A DeepLIFT rule that treats the operation as
-	elementwise, such as tangermeme's rescale rule, gives each position's
-	change in output to that position's logit alone. Its multiplier,
-	the change in output over the change in logit, grows without bound as
-	a logit's change shrinks, and where a logit does not move at all the
-	change in output there is lost.
-
-	So the operation is a ``torch.nn.Softmax`` followed by a tangermeme
-	``BilinearOp`` for the product. tangermeme has a rule for each, so this
-	module needs no entry in
-	:func:`cherimoya.deep_lift_shap.attribution_ops`. A rule registered for
-	this module itself takes the place of those two, because a module's
-	backward hook replaces the gradient its children computed.
-	"""
+	Changing one logit changes the softmax at every position, so a DeepLIFT rule
+	that treats the product as elementwise, such as tangermeme's rescale rule,
+	gives wrong multipliers: they grow without bound as a logit's change shrinks,
+	and the change in output where a logit does not move is lost. tangermeme has
+	a rule for each of the two modules here, so this one needs no entry in
+	:func:`cherimoya.deep_lift_shap.attribution_ops`. A rule registered for it
+	would replace theirs."""
 
 	def __init__(self):
 		super().__init__()
@@ -161,30 +132,24 @@ class _ProfileLogitScaling(torch.nn.Module):
 class ProfileWrapper(torch.nn.Module):
 	"""A wrapper that returns the weighted-softmax of the profile logits.
 
-	This wrapper takes the predicted profile logits and returns the dot product
-	between them and their softmaxed values, summed across positions. The
-	mean-centering and softmax weighting collapse the per-position profile into
-	a single number per example whose attribution reflects the predicted profile
-	*shape*. This is a port of ``bpnetlite.bpnet.ProfileWrapper`` so that
-	Cherimoya does not depend on bpnet-lite for attribution.
+	The logits are flattened, mean-centered, multiplied by their softmax and
+	summed, which gives one number per example whose attributions reflect the
+	*shape* of the predicted profile. Adapted from
+	``bpnetlite.bpnet.ProfileWrapper``.
 
-	By default every profile channel is flattened together, so for a model
-	with several signal groups the softmax runs over all groups at once and
-	the output summarizes all of them. Passing ``group`` restricts the
-	calculation to that group's channels, so the mean-centering and softmax
-	run over its ``channels x length`` only, the same joint normalization the
-	group gets in the training loss.
+	By default the softmax runs over the channels of every signal group at once.
+	With ``group`` it runs over that group's channels and positions only, as in
+	the training loss.
 
 
 	Parameters
 	----------
 	model: cherimoya.Cherimoya
-		A Cherimoya model, which makes predictions for basepair resolution profiles
-		and also for log counts.
+		The model to wrap, or a :class:`ControlWrapper` around it.
 
 	group: int or None, optional
-		The index into ``model.signal_groups`` of the group to attribute. If
-		None, use every profile channel. Default is None.
+		The index into ``model.signal_groups`` of the group to use. If None, use
+		every profile channel. Default is None.
 	"""
 
 	def __init__(self, model, group=None):
@@ -208,14 +173,8 @@ class ProfileWrapper(torch.nn.Module):
 
 
 class _ProfileNegativeEntropy(torch.nn.Module):
-	"""The non-linear part of :class:`NegativeEntropyWrapper`, written as
-	modules: ``sum(softmax(logits) * log_softmax(logits))``.
-
-	The softmax and the log-softmax are a ``torch.nn.Softmax`` and a
-	``torch.nn.LogSoftmax``, and their product is a tangermeme
-	``BilinearOp``. tangermeme has a rule for each of the three, the
-	log-softmax's since version 1.7.0.
-	"""
+	"""``softmax(logits) * log_softmax(logits)``, written as modules that
+	tangermeme has a DeepLIFT rule for."""
 
 	def __init__(self):
 		super().__init__()
@@ -230,28 +189,24 @@ class _ProfileNegativeEntropy(torch.nn.Module):
 class NegativeEntropyWrapper(torch.nn.Module):
 	"""A wrapper that returns the negative entropy of the profile.
 
-	The profile logits are flattened and softmaxed, and the wrapper returns
-	``sum(p * log(p))``, the negative Shannon entropy of the predicted
-	profile in nats, one number per example. It is highest, zero, for a
-	profile with all of its mass at one position, and lowest, ``-log(n)``,
-	for a uniform profile over ``n`` positions, so its attributions show
-	what makes the predicted profile peaked rather than flat. The log-softmax
-	is invariant to a shift of the logits, so they are not mean-centered.
+	The logits are flattened and softmaxed to ``p``, and ``sum(p * log(p))``, in
+	nats, is returned for each example. It is highest, zero, for a profile with
+	all of its mass at one position, and lowest, ``-log(n)``, for a uniform one
+	over ``n`` positions, so its attributions show what makes the predicted
+	profile peaked.
 
-	As in :class:`ProfileWrapper`, every profile channel is flattened
-	together by default, and passing ``group`` restricts the softmax to that
-	group's ``channels x length``.
+	By default the softmax runs over the channels of every signal group at once.
+	With ``group`` it runs over that group's channels and positions only.
 
 
 	Parameters
 	----------
 	model: cherimoya.Cherimoya
-		A Cherimoya model, which makes predictions for basepair resolution profiles
-		and also for log counts.
+		The model to wrap, or a :class:`ControlWrapper` around it.
 
 	group: int or None, optional
-		The index into ``model.signal_groups`` of the group to attribute. If
-		None, use every profile channel. Default is None.
+		The index into ``model.signal_groups`` of the group to use. If None, use
+		every profile channel. Default is None.
 	"""
 
 	def __init__(self, model, group=None):
@@ -274,22 +229,16 @@ class NegativeEntropyWrapper(torch.nn.Module):
 
 
 class LogCountWrapper(torch.nn.Module):
-	"""A wrapper that extracts the log count predictions.
+	"""A wrapper that returns the log count predictions.
 
-	This wraps a Cherimoya and slices out the second prediction, which is for the
-	log counts. This is useful when you only care about the log count predictions,
-	such as for feature attribution or design methods.
-
-	The count head makes one prediction per signal group, so by default the
-	output has shape ``(batch_size, len(signal_groups))``. Passing ``group``
-	returns only that group's column, with shape ``(batch_size, 1)``.
+	The output has shape ``(batch_size, len(signal_groups))``, or
+	``(batch_size, 1)`` when ``group`` is given.
 
 
 	Parameters
 	----------
 	model: cherimoya.Cherimoya
-		A Cherimoya model, which makes predictions for basepair resolution profiles
-		and also for log counts.
+		The model to wrap, or a :class:`ControlWrapper` around it.
 
 	group: int or None, optional
 		The index into ``model.signal_groups`` of the group to return. If None,
@@ -315,26 +264,17 @@ class LogCountWrapper(torch.nn.Module):
 class ExpectedCountsWrapper(torch.nn.Module):
 	"""A wrapper that provides the expected counts per basepair.
 
-	This wrapper combines the profile predictions and the log count predictions to
-	give the expected number of reads mapping to each position. This is done by
-	exponentiating the log count predictions and multiplying them by the softmaxed
-	logit profiles. Essentially, we are distributing counts (not log counts) by the
-	predicted probability distribution across positions.
-
-	The distribution is performed jointly within each signal group. A group's
-	profile channels and positions are softmaxed together so that the probabilities
-	sum to one across the *entire* group, and the group's counts are then spread
-	across all of its channels and positions. For a stranded ``(+, -)`` pair this
-	means the expected counts summed over both strands and all positions equals the
-	predicted count for that group. The count head is trained against
-	``log(count + 1)``, so :func:`torch.expm1` is used to recover the counts.
+	The predicted counts of each signal group are spread over its channels and
+	positions by the softmax of its profile logits, taken over all of them
+	jointly. The expected counts of a stranded ``(+, -)`` pair, summed over both
+	strands, are therefore the predicted count of the pair. The count head
+	predicts ``log(count + 1)``, so :func:`torch.expm1` recovers the counts.
 
 
 	Parameters
 	----------
 	model: cherimoya.Cherimoya
-		A Cherimoya model, which makes predictions for basepair resolution profiles
-		and also for log counts.
+		The model to wrap, or a :class:`ControlWrapper` around it.
 	"""
 
 	def __init__(self, model):

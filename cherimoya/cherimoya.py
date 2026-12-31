@@ -49,20 +49,14 @@ def _paused_gc():
 class EMA:
 	"""Exponential moving average of a model's parameters.
 
-	Maintains a shadow copy of every floating-point parameter that is
-	updated as ``shadow = decay * shadow + (1 - decay) * parameter`` after
-	each training step. The shadow weights are typically used at
-	evaluation time, where they tend to produce smoother and more stable
-	predictions than the raw running weights.
+	A shadow copy of every floating-point parameter is updated as ``shadow =
+	decay * shadow + (1 - decay) * parameter`` after each training step. The
+	shadow weights are used at evaluation time, where they tend to give more
+	stable predictions than the live weights.
 
-	Typical usage during training:
-
-	1. Create an EMA wrapper after the model is constructed.
-	2. Call :meth:`update` after every optimizer step.
-	3. Call :meth:`apply_shadow` before evaluation to swap the shadow
-	   weights into the model.
-	4. Call :meth:`restore` after evaluation to put the training weights
-	   back.
+	Call :meth:`update` after every optimizer step, :meth:`apply_shadow` before
+	an evaluation to swap the shadow weights in, and :meth:`restore` after it to
+	put the training weights back.
 
 	Parameters
 	----------
@@ -70,9 +64,8 @@ class EMA:
 		The model whose parameters will be tracked.
 
 	decay: float, optional
-		The decay factor of the moving average. Larger values place more
-		weight on the running shadow and less on each new update. Default
-		is 0.999.
+		The decay factor. Larger values place less weight on each update.
+		Default is 0.999.
 	"""
 
 	def __init__(self, model, decay=0.999):
@@ -100,18 +93,16 @@ class EMA:
 	def apply_shadow(self, model):
 		"""Swap the model's parameters with the shadow weights.
 
-		The original weights are kept in an internal backup so they can
-		be restored after evaluation. Calling this method twice in a row
-		without an intervening :meth:`restore` is an error.
+		The training weights are kept until :meth:`restore` puts them back.
+		Calling this twice without a :meth:`restore` between is an error.
 		"""
 
 		assert not self._backup
 		for name, p in model.named_parameters():
 			if name in self.shadow:
 				self._backup[name] = p.detach().clone()
-				# Not `p.data.copy_`: a `.data` write is the one that
-				# does not advance the version counter, which is how
-				# `CheriBlock` spots a stale eval cache.
+				# Not `p.data.copy_`, which does not advance the version counter
+				# that `CheriBlock` finds a stale cache of its weights by.
 				p.copy_(self.shadow[name])
 
 	@torch.no_grad()
@@ -130,50 +121,44 @@ class Cherimoya(torch.nn.Module):
 	Parameters
 	----------
 	n_filters: int, optional
-		Width of the convolutional backbone (the channel dimension).
-		Default is 128.
+		The number of channels of the convolutional backbone. Default is 128.
 
 	n_layers: int, optional
-		Number of stacked Cheri Blocks. Block ``i`` uses dilation
-		``2**i``. Default is 9.
+		The number of Cheri Blocks. Block ``i`` has dilation ``2**i``. Default
+		is 9.
 
 	signal_groups: list of int, optional
-		The number of channels in each signal group. A signal group is
-		one biological modality whose channels share an orientation: a
-		single-channel (unstranded) track is a group of size 1, a
-		stranded ``(+, -)`` pair is a group of size 2. The profile head
-		emits one channel per signal channel (total
-		``sum(signal_groups)`` outputs); the count head emits one
-		prediction per *group* (total ``len(signal_groups)``). Default
-		is ``[1]`` — a single unstranded track.
+		The number of channels in each signal group, a set of channels of one
+		modality that share an orientation. An unstranded track is a group of 1
+		and a stranded ``(+, -)`` pair a group of 2. The model predicts one
+		profile per channel and one count per group. Default is ``[1]``, a
+		single unstranded track.
 
 	n_control_tracks: int, optional
-		Number of control input tracks (the total channel count
-		summed across all control groups, if any). If 0, the model
-		takes only the one-hot sequence as input. Default is 0.
+		The number of control tracks, summed across control groups. If 0, the
+		model takes only the sequence. Default is 0.
 
 	expansion: int, optional
-		Channel-expansion factor for the MLP inside each Cheri Block. The
-		inner projection maps ``n_filters -> expansion * n_filters`` and
-		then back. Default is 2.
+		The factor by which the MLP in each Cheri Block expands the channel
+		dimension. Default is 2.
 
 	residual_scale: float, optional
-		Fixed scalar applied to the MLP output of each Cheri Block before
-		it is added back to the residual stream. Default is 0.15.
+		Fixed scalar applied to the MLP output of each Cheri Block before it is
+		added to the block's input. Default is 0.15.
 
 	name: str or None, optional
-		Display name used when saving model files. Defaults to
-		``"cherimoya.{n_filters}.{n_layers}"``.
+		The name that training gives the files it writes. If None, it is
+		``"cherimoya.{n_filters}.{n_layers}"``. Default is None.
 
 	trimming: int or None, optional
-		Number of base pairs to trim from each side of the input when
-		producing the output profile. If None, defaults to
-		``46 + sum(2**i for i in range(n_layers))``.
+		The number of positions to trim from each side of the input to give the
+		output profile. If None, it is ``46 + sum(2**i for i in
+		range(n_layers))``. Default is None.
 
 	verbose: bool, optional
-		Unused. It was the switch for the training log's stdout output,
-		which moved to :func:`cherimoya.training.fit`, and is kept because
-		every saved checkpoint's config passes it. Default is True.
+		Unused, and accepted because the config in every checkpoint passes it.
+		Printing the training log is an option of
+		:func:`cherimoya.training.fit`. Default is True.
 
 	compile: bool, optional
 		Whether to wrap the forward in ``torch.compile``. A runtime
@@ -184,15 +169,9 @@ class Cherimoya(torch.nn.Module):
 		is False. Default is ``'max-autotune'``.
 
 	random_state: int or None, optional
-		Seed for the weight initialization. Every parameter in the model
-		is either overwritten by one of the ``trunc_normal_`` calls
-		below, zeroed, or set to one, so a given seed fully determines
-		the starting weights regardless of the global RNG state. The
-		seed is *not* stored in the checkpoint: it describes how a model
-		was initialized, not its architecture, and a loaded model takes
-		its weights from the state dict rather than from init. If None,
-		the global RNG is used and the initialization is not
-		reproducible. Default is None.
+		Seed for the weight initialization, which determines every starting
+		weight regardless of the global random state. It is not saved in the
+		checkpoint. If None, the global state is used. Default is None.
 	"""
 
 	def __init__(self, n_filters=128, n_layers=9, signal_groups=None,
@@ -201,13 +180,10 @@ class Cherimoya(torch.nn.Module):
 		compile_mode='max-autotune', random_state=None):
 		super(Cherimoya, self).__init__()
 
-		# One generator feeds every weight draw in the model, including
-		# those inside the blocks. A local generator rather than
-		# `torch.manual_seed` so that asking for a reproducible model
-		# does not reseed the caller's global RNG stream. Construction
-		# still advances that stream -- Conv1d/Linear run their own
-		# default init first -- but every value it produces is then
-		# overwritten below.
+		# One generator feeds every weight draw, including those in the blocks. It
+		# is local so that a seed here does not reseed the caller's global random
+		# state. Conv1d and Linear still advance that state with their own
+		# initialization, which is overwritten below.
 		generator = (None if random_state is None
 			else torch.Generator().manual_seed(random_state))
 
@@ -259,25 +235,16 @@ class Cherimoya(torch.nn.Module):
 		torch.nn.init.zeros_(self.fconv.bias)
 		torch.nn.init.zeros_(self.linear.bias)
 
-		# After load_state_dict completes (and the full recursion has
-		# updated every nested CheriBlock's Linear weights), refresh
-		# each block's eval-time bf16 weight cache if we're in eval
-		# mode. This makes `model.eval(); model.load_state_dict(...)`
-		# work as expected for the inference megakernel path.
+		# Refresh the blocks' caches of their weights once all are loaded, so that
+		# a state dict can be loaded in evaluation mode.
 		def _refresh_block_caches(module, _keys):
 			for block in module.blocks:
 				if not block.training:
 					block.train(False)
 		self.register_load_state_dict_post_hook(_refresh_block_caches)
 
-		# Compile is opt-out via the `compile` kwarg, and the compile mode
-		# is configurable via `compile_mode` (passed through to
-		# `torch.compile(mode=...)`). Both are runtime knobs, not
-		# architecture, so neither goes through `_init_kwargs` and they
-		# are not persisted in checkpoints. `forward` (defined below) is
-		# a thin trampoline that calls `self._forward_fn`, so the choice
-		# picked here also governs subclasses that do
-		# `super().forward(...)`.
+		# Settings of the running process rather than the architecture, so they
+		# are not in `_init_kwargs` or the checkpoint.
 		self._compile      = bool(compile)
 		self._compile_mode = compile_mode
 		self._set_forward_fn()
@@ -316,10 +283,8 @@ class Cherimoya(torch.nn.Module):
 	def save(self, path):
 		"""Save the model to a file.
 
-		The checkpoint stores the constructor arguments needed to rebuild
-		the model along with its parameter state dict. This format can be
-		loaded with ``weights_only=True`` and is robust to changes in
-		source layout.
+		The file holds the constructor arguments and the state dict, and can be
+		loaded with ``weights_only=True``.
 
 		Parameters
 		----------
@@ -330,11 +295,7 @@ class Cherimoya(torch.nn.Module):
 		torch.save(self._checkpoint(), path)
 
 	def _checkpoint(self):
-		"""The object :meth:`save` writes: the config and the state dict.
-
-		Training writes its checkpoints from this too, so that every file
-		holds the same thing however it was produced.
-		"""
+		"""The object :meth:`save` writes, which training's checkpoints hold too."""
 
 		return {
 			'config': self._init_kwargs(),
@@ -355,24 +316,17 @@ class Cherimoya(torch.nn.Module):
 			Device to map the parameters onto. Default is ``'cpu'``.
 
 		compile: bool, optional
-			Whether the loaded model should wrap its forward in
-			``torch.compile``. Default is ``True`` (matches pre-2026-05
-			behavior). Pass ``False`` to get an eager forward — useful
-			for scripts that hit the cudagraph cache-overwrite error or
-			that need to debug / trace the model.
+			Whether to wrap the forward in ``torch.compile``. False gives an
+			eager forward, for debugging or tracing the model, or when a compiled
+			one raises an error about overwritten CUDA graph outputs. Default is
+			True.
 
 		compile_mode: str, optional
-			The ``mode`` passed through to ``torch.compile`` when
-			``compile=True``. Default is ``'max-autotune'``. Common
-			alternatives:
-
-			- ``'max-autotune-no-cudagraphs'`` — same kernel autotuning,
-			  but disables CUDA graph capture. The safe choice if you
-			  hit a cudagraph error but still want autotuned kernels.
-			- ``'reduce-overhead'`` — lighter compile, smaller speedup,
-			  no autotune sweep.
-
-			Ignored when ``compile=False``.
+			The ``mode`` passed to ``torch.compile``; ignored when `compile` is
+			False. ``'max-autotune-no-cudagraphs'`` autotunes the same kernels
+			without capturing CUDA graphs, and avoids that error too.
+			``'reduce-overhead'`` compiles faster, without autotuning, for a
+			smaller speedup. Default is ``'max-autotune'``.
 
 		Returns
 		-------
@@ -381,10 +335,6 @@ class Cherimoya(torch.nn.Module):
 		"""
 
 		payload = torch.load(path, map_location=device, weights_only=True)
-		# The compile / compile_mode kwargs are runtime knobs that
-		# `_init_kwargs` intentionally excludes from the saved config,
-		# so they're always supplied here rather than read from the
-		# checkpoint.
 		model = cls(**payload['config'], compile=compile,
 			compile_mode=compile_mode)
 		model.load_state_dict(payload['state_dict'])
@@ -398,21 +348,24 @@ class Cherimoya(torch.nn.Module):
 		return self
 
 	def forward(self, X, X_ctl=None):
-		"""A forward pass of the model.
+		"""Predict the profile and the counts of a batch of sequences.
 
-		Dispatches to ``self._forward_fn`` (which is either the compiled or
-		eager forward, set in ``__init__`` according to the ``compile``
-		kwarg). Kept as a class-level method so that subclasses overriding
-		``forward`` can still call ``super().forward(...)``.
+		Parameters
+		----------
+		X: torch.tensor, shape=(batch_size, 4, length)
+			The one-hot encoded sequences.
 
-		On the CPU without gradients, `_cpu_inference.forward` runs instead
-		where `_can_use_cpu_path` allows it, compiled model or not.
+		X_ctl: torch.tensor or None, shape=(batch_size, n_control_tracks, length)
+			The control signal at each position, for a model with control tracks.
+			Default is None.
 
-		Before dispatching, any ``CheriBlock`` in the model, including one
-		inside another module, whose eval-time weight cache is older than
-		its weights (e.g. after an EMA swap in eval mode) has the cache
-		rebuilt. The check runs here, outside the compiled region, because
-		``CheriBlock`` skips it under ``torch.compile``.
+		Returns
+		-------
+		y_profile: torch.tensor, shape=(batch_size, sum(signal_groups), out_length)
+			The profile logits of each channel, trimmed to the output length.
+
+		y_counts: torch.tensor, shape=(batch_size, len(signal_groups))
+			The predicted log-count of each signal group.
 		"""
 
 		if X.shape[-1] <= 2 * self.trimming:
@@ -427,6 +380,9 @@ class Cherimoya(torch.nn.Module):
 		if self._can_use_cpu_path(X, X_ctl):
 			return _cpu_inference.forward(self, X, X_ctl)
 
+		# After an in-place edit of the weights, such as an EMA swap, a block's
+		# cache of them is stale. It is rebuilt here because a block does not
+		# check it under `torch.compile`.
 		for block in self.modules():
 			if (isinstance(block, CheriBlock) and not block.training
 				and block._eval_cache_version != block._weight_versions()):
@@ -436,11 +392,10 @@ class Cherimoya(torch.nn.Module):
 			return self._forward_fn(X, X_ctl)
 
 	def _can_use_cpu_path(self, X, X_ctl):
-		"""Return True iff `_cpu_inference.forward` computes what the modules
-		would: on the CPU in float32, without gradients, with the layers that
-		`__init__` builds, no hooks on them and no `forward` set on one. It
-		writes in place, which tracing, `torch.func` and forward-mode
-		derivatives do not allow."""
+		"""Whether `_cpu_inference.forward` computes what the modules would: on
+		the CPU in float32, without gradients, with the layers that `__init__`
+		builds, no hooks on them and no `forward` set on one. It writes in place,
+		which tracing, `torch.func` and forward-mode derivatives do not allow."""
 
 		if X.device.type != 'cpu' or torch.is_grad_enabled():
 			return False
@@ -474,14 +429,11 @@ class Cherimoya(torch.nn.Module):
 			and not hooks._global_forward_pre_hooks)
 
 	def _can_use_products(self, X, X_ctl):
-		"""Return True iff the stem and the profile head run as products.
+		"""Whether the stem and the profile head run as matrix products.
 
-		This is for training mode, and for passes without gradients. The stem,
-		its GELU, the head and the last block are not called as modules, so
-		none of them can have a hook. Control tracks of another length than
-		the sequence are left to the modules, which raise an error.
-		`_block_kernels.supports_ends` decides the rest from the input and the
-		size of the head."""
+		The stem, its GELU, the head and the last block are then not called as
+		modules, so none of them can have a hook. Control tracks of another length
+		than the sequence are left to the modules, which raise an error."""
 
 		return (HAS_TRITON
 			and (self.training or not torch.is_grad_enabled())
@@ -499,11 +451,9 @@ class Cherimoya(torch.nn.Module):
 			and _block_kernels.supports_ends(X, self.fconv.weight))
 
 	def _forward_products(self, X, X_ctl, start, end):
-		"""`_forward_impl` on (N, L, C) tensors throughout.
-
-		The stem and the profile head are matrix products, and the head is
-		only computed over [start, end). The last block only computes the
-		rows of its output that the two outputs read."""
+		"""`_forward_impl` on (N, L, C) tensors throughout, with the stem and the
+		profile head as matrix products. The head and the last block only compute
+		the positions that the outputs read."""
 
 		if torch.is_autocast_enabled('cuda'):
 			X = X.to(torch.get_autocast_dtype('cuda'))
@@ -552,33 +502,7 @@ class Cherimoya(torch.nn.Module):
 		return y_profile, self.linear(X)
 
 	def _forward_impl(self, X, X_ctl=None):
-		"""A forward pass of the model.
-
-		This method takes in a nucleotide sequence X and, for a model
-		with control tracks, the per-position control signal X_ctl, and
-		makes predictions for the profile and for the counts. The model
-		derives what it needs from X_ctl itself.
-
-		Parameters
-		----------
-		X: torch.tensor, shape=(batch_size, 4, length)
-			The one-hot encoded batch of sequences.
-
-		X_ctl: torch.tensor or None, shape=(batch_size, n_control_tracks, length)
-			A value representing the signal of the control at each position in
-			the sequence. If no controls, pass in None. Default is None.
-
-		Returns
-		-------
-		y_profile: torch.tensor, shape=(batch_size, sum(signal_groups), out_length)
-			Per-channel profile logits trimmed to the output length —
-			one channel per signal channel across all groups.
-
-		y_counts: torch.tensor, shape=(batch_size, len(signal_groups))
-			Per-group log-count predictions — one prediction per signal
-			group, so a stranded ``(+, -)`` pair contributes a single
-			shared count.
-		"""
+		"""The forward pass that `forward` runs, compiled or not."""
 
 		start, end = self.trimming, X.shape[2] - self.trimming
 
@@ -596,11 +520,11 @@ class Cherimoya(torch.nn.Module):
 		else:
 			X_w_ctl = torch.cat([X, X_ctl], dim=1)
 
-		# When training on a GPU, only the positions the kept outputs read.
-		# The padding of a same-padded head reaches just the outputs that are
-		# dropped, or the ends of the sequence; any other head gets the whole
-		# sequence. A shorter input can change the last bits, so evaluation
-		# mode and passes without gradients use the whole one too.
+		# When training on a GPU, the head gets only the positions the kept
+		# outputs read. That needs a same-padded head, whose padding reaches just
+		# the outputs that are dropped or the ends of the sequence. A shorter
+		# input can change the last bits, so evaluation mode and passes without
+		# gradients use the whole one.
 		first, last = 0, X.shape[2]
 		if (self.training and torch.is_grad_enabled() and X.is_cuda
 			and _is_same_padded(self.fconv)):
@@ -613,12 +537,9 @@ class Cherimoya(torch.nn.Module):
 		if X_ctl is not None:
 			X_ctl = torch.sum(X_ctl[:, :, start:end].float(), dim=(1, 2))
 			X_ctl = X_ctl.unsqueeze(-1)
-			# Called inline rather than through an nn.Module. A module here
-			# would give DeepLIFT a node to hook, but it would have nothing
-			# to do: this input depends only on the control tracks, which
-			# attribution holds fixed between a sequence and its references,
-			# so the difference across the node is exactly zero and the
-			# rescale rule has no multiplier to correct.
+			# Not an nn.Module for DeepLIFT to hook: attribution holds the
+			# control tracks fixed between a sequence and its references, so the
+			# difference across this operation is zero.
 			X = torch.cat([X, torch.log(X_ctl+1)], dim=-1)
 
 		y_counts = self.linear(X)

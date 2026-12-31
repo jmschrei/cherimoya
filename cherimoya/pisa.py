@@ -49,17 +49,14 @@ against."""
 
 _FAST_MIN_SECONDS = 30.0
 """`pisa` takes the fast path only for a job that the default path would
-take at least this many seconds to finish. On a GPU the fast path warms up
-the first time a process runs it, compiling its passes: on an H200, a first
-call took 8 to 15 seconds longer than a second with warm compile caches,
-and 41 to 48 seconds longer the first time a model's width was compiled, in
-our measurements."""
+take at least this many seconds to finish, because on a GPU the fast path
+compiles its passes and kernels the first time a process runs it."""
 
 
 class _ProfileChannelWrapper(torch.nn.Module):
-	"""The profile logits of one channel, (batch, out_length), the
-	per-position output tangermeme's `pisa` attributes, of a Cherimoya model
-	given all-zero control tracks by `ControlWrapper`."""
+	"""The profile logits of one channel, (batch, out_length), which tangermeme's
+	`pisa` attributes, with all-zero control tracks.
+	"""
 
 	def __init__(self, model, channel):
 		super().__init__()
@@ -71,8 +68,7 @@ class _ProfileChannelWrapper(torch.nn.Module):
 
 
 def _check_channel(model, channel):
-	"""Raise a ValueError unless `channel` is an index into the model's
-	profile channels."""
+	"""Raise a ValueError unless `channel` indexes one of the profile channels."""
 
 	n_channels = sum(model.signal_groups)
 	if (isinstance(channel, bool) or not isinstance(channel, Integral)
@@ -89,57 +85,35 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 
 	PISA (pairwise influence by sequence attribution) runs DeepLIFT/SHAP
 	once for every output position, giving the attributions of the
-	prediction at each position to every input nucleotide. Here the output
-	is the profile logits of one channel, as the model returns them before
-	any softmax, with all-zero control tracks, the input `ControlWrapper`
-	gives a model trained with controls. `attribution_ops()` is registered
-	for the model's fused convolution and normalization.
+	prediction at each position to every input nucleotide. With `fast`, large
+	jobs take a fast path that is several times faster on a GPU. It is not an
+	approximation: it applies the same rules to the same references, and its
+	attributions equal the default path's up to floating-point rounding. The
+	default path is tangermeme's `pisa`.
 
-	There are two paths. The default path is tangermeme's `pisa`, which
-	attributes through backward hooks on the model's modules. The fast path
-	computes the same attributions from a forward and a backward pass
-	written out for Cherimoya's architecture, with tangermeme's DeepLIFT
-	rules and references: each sequence is forwarded once with its
-	references, rather than many times for each reference; the terms of the
-	rules that depend only on the activations are computed once for each
-	sequence-reference pair rather than once for each output position; and
-	the backward pass runs over the sequence half of each pair only. It runs
-	several times faster on a GPU. The two paths agree up to floating-point
-	rounding, which on a GPU is the rounding of TF32, which ``import
-	cherimoya`` turns on for matrix products.
+	The output attributed is the profile logits of one channel, as the model
+	returns them before any softmax, with all-zero control tracks and
+	`attribution_ops()` registered.
 
-	The fast path is used when `fast` is True, `model` is a `Cherimoya`
-	without hooks that has float32 parameters and is not called under
-	`torch.autocast`, `X` is a tensor of more than two sequences, and
-	`references` is `dinucleotide_shuffle` or a tensor. All of `X` and the
-	references are then checked as tangermeme checks them, so an unknown
-	character raises before either path runs, and the first two sequences
-	are attributed with the default path, the second of them timed. When the
-	whole job would take the default path less than thirty seconds at that
-	rate, the default path attributes the rest, since the fast path's first
-	compile on a GPU can take longer than it saves. Otherwise the fast path
-	attributes every sequence, and its attributions of the first two are
-	compared with the default path's as soon as they are done. When they disagree beyond rounding,
-	with a Pearson correlation below 0.9999 or a relative L2 distance above
-	1e-2 on either of them, or when the fast path raises, a
-	`RuntimeWarning` gives the reason and the default path attributes the
-	rest.
-
-	Both paths draw the same references: with `random_state`, those of every
-	sequence are ``dinucleotide_shuffle(X[i:i+1], n=n_shuffles,
-	random_state=random_state)``, as tangermeme's `pisa` draws them. With
-	`random_state` None, a seed is drawn once per call when the fast path
-	may be used.
+	The fast path applies to a `Cherimoya` without hooks that has float32
+	parameters and is not called under `torch.autocast`, for more than two
+	sequences. The default path attributes the first two, and also the rest
+	when the whole job would take it less than thirty seconds, since compiling
+	the fast path can take longer than it saves. Otherwise the fast path
+	attributes every sequence and is checked against those two. When a Pearson
+	correlation is below 0.9999 or a relative L2 distance above 1e-2, or when
+	the fast path raises, a `RuntimeWarning` gives the reason and the default
+	path attributes the rest.
 
 
 	Parameters
 	----------
 	model: cherimoya.Cherimoya
-		The model. It is not moved or changed.
+		The model, without a wrapper. It is left on its device and unchanged.
 
 	X: torch.Tensor, shape=(n, 4, length)
-		The one-hot sequences, such as those `extract_loci` returns, without
-		unknown characters.
+		The one-hot sequences, such as those `extract_loci` returns. An
+		unknown character in any of them raises an error.
 
 	channel: int, optional
 		The profile channel to attribute, an index into the model's
@@ -153,10 +127,11 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 		memory free on the device. Default is 32.
 
 	references: callable or torch.Tensor, optional
-		`dinucleotide_shuffle`; another function that takes ``(X, n=...,
+		`dinucleotide_shuffle`; a tensor of shape ``(n, n_references, 4,
+		length)``; or another function that takes ``(X, n=...,
 		random_state=...)`` and returns ``(n_examples, n, 4, length)``
-		references, which uses the default path; or a tensor of shape
-		``(n, n_references, 4, length)``. Default is `dinucleotide_shuffle`.
+		references, which always uses the default path. Default is
+		`dinucleotide_shuffle`.
 
 	n_shuffles: int, optional
 		The number of references drawn per sequence when `references` is a
@@ -177,7 +152,10 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 		and "cpu" otherwise. Default is None.
 
 	random_state: int or None, optional
-		The seed of the references. Default is None.
+		The seed of the references. Those of sequence i are
+		``dinucleotide_shuffle(X[i:i+1], n=n_shuffles,
+		random_state=random_state)``, on either path. Default is None, for
+		references that differ between calls.
 
 	verbose: bool, optional
 		Whether to show progress bars. Default is False.

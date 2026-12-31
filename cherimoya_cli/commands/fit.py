@@ -3,35 +3,9 @@
 
 
 def _max_epochs_for_min_steps(max_epochs, steps_per_epoch, min_total_steps):
-	"""Raise `max_epochs` until the run reaches `min_total_steps` steps.
-
-	An epoch is one pass over the peaks, so `max_epochs` buys a number of
-	optimizer steps proportional to how many peaks an experiment has -- an
-	experiment with 14 batches of peaks gets 280 steps out of 20 epochs while
-	one with 2,700 batches gets 54,000. This puts a floor under that by
-	extending the run, and returns `max_epochs` unchanged when the floor is
-	already met or `min_total_steps` is None.
-
-
-	Parameters
-	----------
-	max_epochs: int
-		The number of epochs requested in the parameters.
-
-	steps_per_epoch: int
-		Batches in one pass over the training data, counting a trailing
-		partial batch: `ceil(len(training_data) / batch_size)`.
-
-	min_total_steps: int or None
-		The minimum number of optimizer steps the run should take. None
-		disables the floor.
-
-
-	Returns
-	-------
-	max_epochs: int
-		The number of epochs to train for.
-	"""
+	"""The number of epochs that reaches `min_total_steps` steps, or `max_epochs`
+	if that is more. An epoch is one pass over the peaks, so without a minimum an
+	experiment with few peaks takes few steps."""
 
 	if min_total_steps is None or steps_per_epoch <= 0:
 		return max_epochs
@@ -43,37 +17,9 @@ def _max_epochs_for_min_steps(max_epochs, steps_per_epoch, min_total_steps):
 
 
 def _loss_balance_summary(loss_weights, lw_lr, lw_wd, lw_momentum):
-	"""Describe how the profile and count losses are balanced.
-
-	The two loss terms are balanced either by the learned Kendall weights
-	`lw0` and `lw1`, which the `lw_optimizer` trains, or by the constants
-	given in `loss_weights`. In the second case `lw0` and `lw1` stop
-	receiving gradient and the optimizer takes no effective step, so
-	reporting its learning rate describes something that is not happening;
-	the constants actually in use are reported instead.
-
-
-	Parameters
-	----------
-	loss_weights: tuple or None
-		The fixed `(profile, count)` weights, or None to use the learned
-		Kendall weights.
-
-	lw_lr: float
-		The learning rate of the `lw_optimizer`.
-
-	lw_wd: float
-		The weight decay of the `lw_optimizer`.
-
-	lw_momentum: float
-		The momentum of the `lw_optimizer`.
-
-
-	Returns
-	-------
-	summary: str
-		One line describing the loss balancing, for `verbose` output.
-	"""
+	"""The line of the `verbose` output on how the profile and count losses are
+	balanced: the optimizer of the learned weights, or the fixed weights, with
+	which that optimizer does nothing."""
 
 	if loss_weights is None:
 		return "SGD Optimizer (lw): lr={}, wd={}, momentum={}".format(
@@ -120,17 +66,16 @@ def run(args):
 	from ..defaults import default_fit_parameters
 	from ..utils import merge_parameters
 
-	# With more than one device, Lightning starts every rank after the
-	# first by re-running this command, so everything up to the fit runs
-	# once per rank. Only rank 0 prints.
+	# With more than one device, Lightning starts every rank after the first by
+	# re-running this command, so everything up to the fit runs once per rank.
 	say = rank_zero_only(print)
 
 	parameters = merge_parameters(args.parameters, default_fit_parameters)
 	if parameters["skip"]:
 		return
 
-	# Set before any data is loaded, so that PyTorch starts its thread pool
-	# at this size; see the note on `num_threads` in defaults.py.
+	# Set before any data is loaded, so that PyTorch starts its thread pool at
+	# this size.
 	if parameters["num_threads"] is not None:
 		torch.set_num_threads(parameters["num_threads"])
 
@@ -161,9 +106,8 @@ def run(args):
 		if seed is None:
 			seed = int(numpy.random.randint(0, 2**31 - 1))
 
-			# Printed whether or not `verbose` is set: a drawn seed is
-			# the one part of the run that cannot be recovered afterwards
-			# if training dies before the evaluate JSONs are written.
+			# Printed whether or not `verbose` is set, since a drawn seed cannot
+			# be recovered if training dies before the evaluate JSONs are written.
 			say("Drew random_state={}; set it in the JSON to repeat this run."
 				.format(seed))
 
@@ -171,7 +115,7 @@ def run(args):
 
 	lightning.seed_everything(parameters["random_state"], verbose=False)
 
-	# `parameters` keeps the structured form: the evaluate JSONs are copied from it.
+	# `parameters` keeps the structured form, for the evaluate JSONs.
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
 	if int(os.environ.get("LOCAL_RANK", 0)) == 0:
@@ -229,8 +173,8 @@ def run(args):
 		summits=parameters["summits"],
 	)
 
-	# Every negative on the validation chromosomes joins the validation
-	# set, labeled 0, for the measures that separate peaks from negatives.
+	# The negatives on the validation chromosomes join the validation set,
+	# labeled 0, for the measures that separate peaks from negatives.
 	n_valid_peaks, n_valid_negatives = len(valid_data[0]), 0
 	valid_labels = None
 	if parameters["negatives"] is not None and has_loci(
@@ -291,9 +235,8 @@ def run(args):
 	n_warmup_epochs = parameters["n_warmup_epochs"]
 	max_epochs = parameters["max_epochs"]
 
-	# The learning rate schedules count a trailing partial batch as a
-	# step, as the length of a plain DataLoader does, although training
-	# drops it.
+	# The learning rate schedules count a trailing partial batch as a step,
+	# although training drops it.
 	steps_per_epoch = -(-len(training_data) // parameters["batch_size"])
 
 	floored_epochs = _max_epochs_for_min_steps(max_epochs, steps_per_epoch,
@@ -351,11 +294,9 @@ def run(args):
 		loss_weights=parameters["loss_weights"],
 	)
 
-	# The trainer holds the training and validation tensors through the
-	# module, in reference cycles only a collection frees. Every rank lets
-	# them go here: rank 0 before its evaluation, which reads the saved model
-	# and its own loci, and the other ranks before they return, since their
-	# processes stay alive while rank 0 evaluates.
+	# The trainer holds the data in reference cycles that only a collection frees.
+	# Rank 0 lets it go before its evaluation, which loads its own loci, and the
+	# others because their processes stay alive while rank 0 evaluates.
 	is_global_zero = trainer.is_global_zero
 	model_name = parameters["name"] or model.name
 	del trainer, model, training_data, valid_data, valid_sequences, \

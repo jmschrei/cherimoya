@@ -32,19 +32,8 @@ def first_derivative_only(backward):
 	`torch.autograd.function.once_differentiable` returns gradients that are not
 	connected to the inputs of the function, so `torch.autograd.grad` with those
 	inputs leaves them out of a second derivative without an error. Here they
-	stay connected to the saved tensors and to the incoming gradients.
-
-	Parameters
-	----------
-	backward: function
-		The backward of a `torch.autograd.Function`, returning a tuple.
-
-	Returns
-	-------
-	wrapper: function
-		The backward with the error added. It adds nothing unless the backward
-		is run with `create_graph=True`.
-	"""
+	stay connected to the saved tensors and to the incoming gradients. This adds
+	nothing unless the backward is run with `create_graph=True`."""
 
 	@functools.wraps(backward)
 	def wrapper(ctx, *grads):

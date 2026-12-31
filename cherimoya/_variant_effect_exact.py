@@ -2,7 +2,8 @@
 # Contact: Jacob Schreiber <jmschreiber91@gmail.com>
 
 """
-Log-counts of sequences that differ in length.
+The kernels of `cherimoya.variant_effect`'s exact path: log-counts of sequences
+that differ in length. They need a GPU and Triton.
 
 The model's own kernels are compiled again for each length of sequence, and an
 insertion or deletion changes the length. The kernels here take the length of
@@ -15,9 +16,6 @@ the model's prediction of the log-counts, and differ from the model in that
   model's bfloat16 rounds to 8;
 * the profile is not computed, and the last block gives each position's part of
   the log-counts in place of its output, which saves its second matrix product.
-
-This module needs a GPU and Triton. It is private: `cherimoya.variant_effect`
-runs it as its exact path.
 """
 
 import torch
@@ -230,21 +228,8 @@ class LogCounts:
 
 	@torch.no_grad()
 	def __call__(self, codes, lengths):
-		"""Predict the log-counts of a batch of sequences.
-
-		Parameters
-		----------
-		codes: torch.Tensor, shape=(N, Lmax), dtype=torch.uint8
-			The characters of the sequences, with 4 for an unknown one and
-			after the end of a sequence.
-
-		lengths: torch.Tensor, shape=(N,)
-			The length of each sequence.
-
-		Returns
-		-------
-		y: torch.Tensor, shape=(N,)
-			The log-counts.
+		"""The log-counts, (N,), of a batch of sequences: uint8 codes (N, Lmax), with 4
+		for an unknown character and after the end of a sequence, and lengths (N,).
 		"""
 
 		(N, Lmax), C, H = codes.shape, self.C, len(self.u)

@@ -70,8 +70,9 @@ def _can_use_fast_path(model, device):
 
 def _agreement(ours, stock):
 	"""The lowest Pearson correlation and the highest relative L2 distance,
-	||ours - stock|| / ||stock||, between the attributions of each sequence
-	(n, 4, length), in float64. A NaN in either gives NaN."""
+	||ours - stock|| / ||stock||, over the sequences, in float64. A NaN in
+	either gives NaN.
+	"""
 
 	a, b = ours.double().flatten(1), stock.double().flatten(1)
 	rel = (a - b).norm(dim=1) / b.norm(dim=1).clamp_min(1e-30)
@@ -123,46 +124,23 @@ def attribute_checked(name, X, references, random_state, n_check, min_seconds,
 	"""Attribute X with the fast path where it is worth it and agrees with the
 	default path on the first sequences, and with the default path otherwise.
 
+	The default path attributes the first `n_check` of the more than `n_check`
+	sequences: half to pay its first-call costs, half to time it, and all to check
+	the fast path, which is tried when the default path would take at least
+	`min_seconds` in all. ``default(X, references, seed)`` gives attributions.
+	``fast(references or None, seed, accept)`` gives those of all of X, and stops
+	when `accept`, given those of the first sequences, returns False.
 
-	Parameters
-	----------
-	name: str
-		The public function, for the warning. It is the caller of this one.
-
-	X: torch.Tensor, shape=(n, 4, length)
-		More than `n_check` sequences.
-
-	references: torch.Tensor or callable
-		The references, as `takes_references` accepts them.
-
-	random_state: int or None
-		The seed of the references. None draws one, because the two paths draw
-		the same references only with a seed.
-
-	n_check: int
-		How many sequences the default path attributes first: half to pay its
-		first-call costs, half to time it, and all to check the fast path.
-
-	min_seconds: float
-		The fast path is tried when the default path would take at least this
-		long.
-
-	default: callable
-		Given sequences, their references and a seed, the default path's
-		attributions.
-
-	fast: callable
-		Given the references or None, a seed, and `accept`, the fast path's
-		attributions of X. It stops when `accept`, given its attributions of
-		the first sequences, returns False.
+	`name` is the public function, for the warning, whose `stacklevel` counts on
+	that function calling this one. A `random_state` of None draws a seed, because
+	the two paths draw the same references only with one.
 	"""
 
 	given = isinstance(references, torch.Tensor)
 
 	# The default path checks only the sequences it is given, so the whole
-	# input is checked here, before either path runs, as tangermeme checks
-	# it: an unknown character in a sequence the check does not attribute
-	# raises the same error with fast=True as with fast=False.
+	# input is checked here, as tangermeme checks it: an unknown character in
+	# any sequence raises the same error with fast=True as with fast=False.
 	validate_input(X, "X", shape=(-1, -1, -1), ohe=True)
 	if given:
 		validate_input(references, "references", shape=(X.shape[0], -1,

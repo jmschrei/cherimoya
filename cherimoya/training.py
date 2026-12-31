@@ -5,11 +5,10 @@
 Training a Cherimoya model with PyTorch Lightning.
 
 :class:`CherimoyaModule` holds one training step, the validation pass and
-the checkpointing hooks, and :func:`fit` builds the `Trainer` around it.
-On one device the step does what the pre-Lightning ``Cherimoya.fit`` loop
-did, in the same order; on several devices the global batch is split
-across them by :class:`~cherimoya.io.ShardedEpochSampler` and DDP averages
-the gradients, so every step sees the examples one device would have.
+the checkpointing hooks, and :func:`fit` builds the `Trainer` around it. On
+several devices :class:`~cherimoya.io.ShardedEpochSampler` splits the global
+batch across them and DDP averages the gradients, so every step sees the
+examples one device would have.
 """
 
 import collections
@@ -61,8 +60,8 @@ _PRECISION = {
 	'float16': '16-mixed',
 }
 
-# The most bytes of logits a validation batch's measures are taken over at
-# a time. The measures' temporaries come to a few times this.
+# The most bytes of logits that validation takes its measures over at a time.
+# The measures' temporaries come to a few times this.
 _VALID_SLICE_BYTES = 2**26
 
 _LOG_COLUMNS = ["Epoch", "Iteration", "Training Time", "Validation Time",
@@ -79,16 +78,13 @@ _INPUT_DTYPE = {
 	'16-mixed': torch.float16,
 }
 
-# Warnings Lightning raises about a layout that is deliberate here: the
-# checkpoint is written into a directory that usually holds other files,
-# the logs are written by the module rather than a Lightning logger, the
-# step count is small next to Lightning's logging interval, and the worker
-# count is the one the user chose. The sync_dist advice is for values that
-# differ across ranks, and the validation Pearsons are computed from the
-# gathered predictions, so every rank already holds the same ones. The srun
-# warning is raised on any machine where SLURM's `srun` exists but did not
-# launch the process, and the last two by Lightning's own code under newer
-# torch; none says anything about the run.
+# Warnings that do not apply here. The checkpoint is written into a directory
+# that usually holds other files, the module writes the logs itself, few steps
+# are taken next to Lightning's logging interval, and the user chose the worker
+# count. The sync_dist advice is for values that differ across ranks, and the
+# validation Pearsons come from the gathered predictions. The srun warning is
+# raised wherever `srun` exists but did not launch the process, and the last two
+# come from Lightning's own code under newer PyTorch.
 _QUIET = [
 	"Checkpoint directory .* exists and is not empty",
 	".*but have no logger configured.*",
@@ -100,43 +96,16 @@ _QUIET = [
 	".*torch.distributed.nn.functional.all_gather is deprecated.*",
 ]
 
-# Lightning's loggers, whose INFO messages (devices available, the
-# distributed setup, why fitting stopped, a LitLogger advertisement) are
-# held back during fit so that the output is what the training loop always
-# printed: the per-epoch table under `verbose`, and nothing otherwise.
+# Lightning's loggers, whose INFO messages (devices available, the distributed
+# setup, why fitting stopped, a LitLogger advertisement) are held back during
+# fit, so that only the per-epoch table is printed, and only under `verbose`.
 _LIGHTNING_LOGGERS = ["lightning.pytorch", "lightning.fabric"]
 
 
 def _split_parameters(model):
-	"""Route each trainable parameter to one of the three optimizers.
-
-	Muon takes 2D projection weights inside Cheri Blocks
-	(linear1/linear2.weight). ``conv_weight`` is 2D but lives on the
-	depth-wise dilated path, not a projection matmul, and is routed to
-	AdamW -- note the test is a substring, so it matches whether the
-	parameter sits directly on the block or on its ``conv`` submodule.
-	``lw0`` / ``lw1`` are the Kendall loss-balancing weights and are
-	routed by exact name to SGD. Everything else goes to AdamW.
-
-	Every parameter lands in exactly one bucket, so the three lists
-	partition ``model.named_parameters()``.
-
-	Parameters
-	----------
-	model: torch.nn.Module
-			The model whose parameters are being routed.
-
-	Returns
-	-------
-	muon_params: list
-			2D projection weights, for the Muon optimizer.
-
-	adam_params: list
-			Everything not claimed by the other two, for AdamW.
-
-	lw_params: list
-			The Kendall loss-balancing weights, for SGD.
-	"""
+	"""The parameters that Muon, AdamW and SGD train, in that order: the MLP
+	weights of the blocks, everything else, and the Kendall loss weights.
+	``conv_weight`` is 2D but not a projection matrix, so AdamW trains it."""
 
 	muon_params = []
 	adam_params = []
@@ -229,11 +198,9 @@ class _ThreadedLoader(torch.utils.data.DataLoader):
 class _CherimoyaCheckpointIO(TorchCheckpointIO):
 	"""Write checkpoints in the `Cherimoya.save` format.
 
-	`CherimoyaModule.on_save_checkpoint` puts the config and the EMA state
-	dict under the `cherimoya` key; only that is written, so the file
-	loads with `Cherimoya.load` and nothing else in Lightning's checkpoint
-	reaches disk. The one exception is the resume file, which is Lightning's
-	whole checkpoint without that key, written to a temporary file and
+	`CherimoyaModule.on_save_checkpoint` puts what `Cherimoya.save` writes under
+	the `cherimoya` key, and only that reaches disk. The resume file is instead
+	Lightning's checkpoint without that key, written to a temporary file and
 	renamed so that a crash while writing leaves the previous one intact.
 	"""
 
@@ -250,12 +217,11 @@ class _CherimoyaCheckpointIO(TorchCheckpointIO):
 class _ResumeCheckpoint(ModelCheckpoint):
 	"""Write the resume file at the end of every epoch but the last.
 
-	Lightning does not enter the fit loop, and so never calls `on_train_end`,
-	when it is resumed at an epoch that was the last one, so a run that died
-	while writing its final checkpoint would be resumed into a run that
-	finishes without one. A file written after an epoch that ends the run, by
-	`max_epochs` or by early stopping, is left unwritten: the run resumes
-	from the epoch before and repeats this one.
+	Resumed at an epoch that was the last one, Lightning does not enter the fit
+	loop and never calls `on_train_end`, so a run that died while writing its
+	final checkpoint would finish without one. No file is therefore written after
+	an epoch that ends the run, by `max_epochs` or by early stopping, and the
+	last epoch is repeated instead.
 	"""
 
 	def on_train_epoch_end(self, trainer, pl_module):
@@ -267,20 +233,13 @@ class _ResumeCheckpoint(ModelCheckpoint):
 class CherimoyaModule(lightning.LightningModule):
 	"""A Lightning module that trains a Cherimoya model.
 
-	Each training step zeroes the three optimizers, runs the model, weights
-	the per-group profile and count losses, and steps the optimizers, the
-	schedulers and the EMA, in that order. Optimization is manual because
-	the parameters are split across three optimizers (see
-	:func:`_split_parameters`).
+	Muon trains the MLP weights of the Cheri Blocks, SGD the two weights that
+	balance the profile and count losses, and AdamW everything else.
 
-	At the end of every epoch the EMA shadow weights are swapped in and
-	validated. Each device validates a contiguous block of the validation
-	set, and the per-locus statistics are gathered so that the metrics are
-	computed over the whole set, exactly as on one device.
-
-	Saved checkpoints hold the EMA shadow in the :meth:`Cherimoya.save`
-	format. A run can also write a resume file, which holds what it takes
-	to continue training from the end of an epoch (see :func:`fit`).
+	At the end of every epoch the EMA weights are validated. Each device
+	validates a contiguous block of the validation set, and the measures are
+	computed over the whole set, as on one device. Checkpoints hold the EMA
+	weights in the :meth:`Cherimoya.save` format.
 
 	Parameters
 	----------
@@ -288,15 +247,15 @@ class CherimoyaModule(lightning.LightningModule):
 		The model to train.
 
 	training_data: PeakNegativeSampler
-		The training dataset. It must accept `(epoch, index)` pairs, which
-		is how :class:`~cherimoya.io.ShardedEpochSampler` addresses it.
+		The training dataset. It must accept the ``(epoch, index)`` pairs of
+		:class:`~cherimoya.io.ShardedEpochSampler`.
 
 	X_valid: torch.tensor, shape=(n, 4, length)
 		Validation sequences.
 
 	y_valid: torch.tensor, shape=(n, sum(signal_groups), output_length)
-		Validation signal, in any dtype. It stays in host memory in that
-		dtype and is converted to float32 a slice at a time.
+		Validation signal, in any dtype. It stays in host memory in that dtype
+		and is converted to float32 a slice at a time.
 
 	X_ctl_valid: torch.tensor or None, shape=(n, n_control_tracks, length)
 		Validation controls, or None if the model takes none. Default is
@@ -304,12 +263,11 @@ class CherimoyaModule(lightning.LightningModule):
 
 	labels_valid: torch.tensor or None, shape=(n,)
 		1 for each validation peak and 0 for each negative. The profile
-		measures, the count Pearson and MSE, and the checkpoint criterion
-		are computed on the peaks alone. With negatives, the last four log
-		columns hold the count Pearson and MSE over peaks and negatives
-		together, and the AUROC and AUPRC of the predicted log counts
-		separating the two; without them, they are NaN. If None, every
-		example is a peak. Default is None.
+		measures, the count Pearson and MSE, and the choice of checkpoint use
+		the peaks alone. The last four measures in the log are the count Pearson
+		and MSE over peaks and negatives together, and the AUROC and AUPRC of
+		the predicted log counts separating the two; they are NaN without
+		negatives. If None, every example is a peak. Default is None.
 
 	batch_size: int, optional
 		The global batch size, split evenly across devices. Also the batch
@@ -324,10 +282,9 @@ class CherimoyaModule(lightning.LightningModule):
 		is 0.
 
 	n_decay_steps: int or None, optional
-		Steps of cosine decay for the Muon and AdamW rates after warmup.
-		Past it the cosine rises again. If None, the decay spans the rest
-		of the run, Lightning's estimate of its steps less the warmup. The
-		`lw` rate is held constant instead. Default is None.
+		Steps of cosine decay for the Muon and AdamW rates after warmup, past
+		which the cosine rises again. If None, the decay spans the rest of the
+		run. The `lw` rate is not decayed. Default is None.
 
 	muon_lr, muon_wd: float, optional
 		Muon learning rate and weight decay. Defaults are 0.025 and 0.03.
@@ -336,24 +293,22 @@ class CherimoyaModule(lightning.LightningModule):
 		AdamW learning rate and weight decay. Defaults are 0.001 and 0.
 
 	lw_lr, lw_wd, lw_momentum: float, optional
-		SGD learning rate, weight decay and momentum for `lw0` and `lw1`.
-		Defaults are 0.001, 0 and 0.9.
+		SGD learning rate, weight decay and momentum for `lw0` and `lw1`, the
+		learned weights of the profile and count losses. Defaults are 0.001, 0
+		and 0.9.
 
 	loss_weights: tuple or None, optional
-		Fixed `(profile, count)` weights replacing the learned Kendall
-		weights. The profile term is first divided by each group's
-		batch-mean read depth, and `lw0` / `lw1` stop receiving gradient.
-		If None, the Kendall weights are learned until the mean magnitude
-		of `lw0`'s gradient at the end of an epoch drops below 1, and are
-		held fixed after that. Default is None.
+		Fixed `(profile, count)` weights in place of the learned ones. The
+		profile loss is then first divided by each group's batch-mean read
+		depth. If None, the Kendall weights are learned until the mean magnitude
+		of `lw0`'s gradient at the end of an epoch drops below 1, and held fixed
+		after that. Default is None.
 
 	ema_decay: float, optional
 		Decay of the EMA of the weights. Default is 0.999.
 
 	verbose: bool, optional
-		Whether to print the training log as it is written: the header when
-		fitting starts, then one row per epoch, above the progress bar when
-		there is one. Default is False.
+		Whether to print the training log, one row per epoch. Default is False.
 	"""
 
 	def __init__(self, model, training_data, X_valid, y_valid,
@@ -403,7 +358,7 @@ class CherimoyaModule(lightning.LightningModule):
 		sampler.set_epoch(self.trainer.fit_loop.epoch_progress.current.processed)
 
 		# A dataset that runs mostly Python code would hold up the training loop
-		# from a thread, so only the sampler is read by one.
+		# from a thread, so only our own sampler is read by one.
 		dataset = self.training_data
 		threaded = self.num_workers == 1 and type(dataset) is PeakNegativeSampler
 		loader = _ThreadedLoader if threaded else torch.utils.data.DataLoader
@@ -420,9 +375,8 @@ class CherimoyaModule(lightning.LightningModule):
 			persistent_workers=num_workers > 0)
 
 	def val_dataloader(self):
-		# Each batch carries the indexes of its rows, with which
-		# `validation_step` takes their observed signal and labels: a slice
-		# when, as the sampler gives them, the rows are consecutive.
+		# The indexes are for `validation_step` to take the observed signal and
+		# labels of the batch's rows.
 		tensors = [self.X_valid]
 		if self.X_ctl_valid is not None:
 			tensors.append(self.X_ctl_valid)
@@ -469,27 +423,25 @@ class CherimoyaModule(lightning.LightningModule):
 		return [muon, adam, lw], schedulers
 
 	def setup(self, stage):
-		# Fixed weights take `lw0`/`lw1` out of the loss entirely. Turning
-		# off their gradient here, before DDP wraps the model, is what lets
-		# DDP leave them out of its gradient reduction.
+		# Fixed weights take `lw0` and `lw1` out of the loss. Their gradient is
+		# turned off before DDP wraps the model, so that DDP leaves them out of
+		# its gradient reduction.
 		if self.loss_weights is not None:
 			self.model.lw0.requires_grad = False
 			self.model.lw1.requires_grad = False
 
 		# Under DDP, torch.compile splits the graph at DDP's gradient buckets.
-		# With the model's CUDA-graph compile mode, that path fails when one
-		# rank recompiles for a validation batch of its own size, leaving the
-		# others waiting on it until the NCCL timeout, so it is turned off
-		# and the forward compiles as it does on one device. DDP still
-		# averages the gradients through its own hooks.
+		# With CUDA graphs that fails when one rank recompiles for a validation
+		# batch of its own size, and the others wait for it until the NCCL
+		# timeout. Without the split the forward compiles as on one device, and
+		# DDP still averages the gradients through its own hooks.
 		if self.trainer.world_size > 1:
 			import torch._dynamo
 			torch._dynamo.config.optimize_ddp = False
 
-			# Each rank must draw the same epochs to take its slice of them.
-			# An unseeded sampler draws its own seed on every rank, so rank
-			# 0's is used everywhere. Epochs are prepared lazily, so none
-			# has been drawn from the old seed yet.
+			# Each rank must draw the same epochs to take its slice of them, but
+			# an unseeded sampler draws a seed of its own. Epochs are prepared
+			# lazily, so none has been drawn from the old seed yet.
 			if hasattr(self.training_data, "_base_seed"):
 				self.training_data._base_seed = self.trainer.strategy.broadcast(
 					self.training_data._base_seed, src=0)
@@ -533,11 +485,9 @@ class CherimoyaModule(lightning.LightningModule):
 		if self.loss_weights is not None:
 			w0, w1 = self.loss_weights
 
-			# The depths divide the loss, so a device's share of the batch
-			# must use the depths of the whole global batch or the averaged
-			# gradient would not be the one-device gradient. Every device
-			# holds the same number of examples, so the mean of their means
-			# is the global mean.
+			# The averaged gradient is the one-device gradient only if every
+			# device divides by the depths of the global batch. Each holds the
+			# same number of examples, so those are the mean of the devices'.
 			reduce = None
 			if self.trainer.world_size > 1:
 				reduce = lambda d: self.all_gather(d).mean(dim=0)
@@ -582,9 +532,8 @@ class CherimoyaModule(lightning.LightningModule):
 		if not self._lw_frozen:
 			self._lw0_grad = self.model.lw0.grad.abs().mean().detach()
 
-		# Lightning runs the whole step under the precision plugin's
-		# autocast; the optimizers keep the precision they choose
-		# themselves, as they did outside it.
+		# Lightning runs the whole step under autocast, which the optimizers
+		# should not be, since they choose their own precision.
 		with torch.autocast(device_type=self.device.type, enabled=False):
 			muon.step()
 			adam.step()
@@ -624,15 +573,11 @@ class CherimoyaModule(lightning.LightningModule):
 
 		y_hat_logits, y_hat_logcounts = self.model(X, X_ctl)
 
-		# The measures are computed on the model's device, to which each slice
-		# of the observed signal is moved in the dtype it is held in. They
-		# are taken over slices of at most `_VALID_SLICE_BYTES` of logits and
-		# only what each row contributes is kept, rather than the logits of
-		# the whole validation set, which with many tracks are as large as
-		# its signal, or the measures' temporaries over a whole batch. Every
-		# measure is computed row by row and the losses are means of
-		# per-example terms, so the epoch's values are those of the whole set
-		# at once.
+		# Only what each row contributes to the measures is kept, since with many
+		# tracks the logits of the whole validation set are as large as its
+		# signal. The measures are taken row by row and the losses are means of
+		# per-example terms, so the epoch's values are those of the whole set at
+		# once. Slices bound the measures' temporaries.
 		signal_groups = self.model.signal_groups
 		start, stop = int(idxs[0]), int(idxs[-1]) + 1
 		if stop - start == len(idxs):
@@ -668,11 +613,8 @@ class CherimoyaModule(lightning.LightningModule):
 				logcounts_, y_.sum(dim=-1), terms), "cpu"))
 
 	def _gather_rows(self, x):
-		"""Every rank's rows of `x`, concatenated in rank order.
-
-		`all_gather` needs equal shapes, so each rank pads its block to the
-		largest block's length and the padding is dropped afterwards.
-		"""
+		"""Every rank's rows of `x`, concatenated in rank order. `all_gather`
+		needs equal shapes, so each rank pads its rows to the longest block."""
 
 		world_size = self.trainer.world_size
 		if world_size == 1:
@@ -710,8 +652,8 @@ class CherimoyaModule(lightning.LightningModule):
 			profile_loss, count_loss = _reduce_mixture_terms(
 				torch.cat(profile_terms), torch.cat(count_terms))
 
-		# The losses are means over this rank's peaks, so the mean over the
-		# whole set weights each rank by its peak count.
+		# The losses are means over this rank's peaks, so each rank is weighted
+		# by its number of peaks.
 		if self.trainer.world_size > 1:
 			losses = torch.stack([profile_loss, count_loss]) * peaks.sum()
 			losses = self.all_gather(losses.to(self.device)).sum(dim=0)
@@ -781,10 +723,8 @@ class CherimoyaModule(lightning.LightningModule):
 		self.ema.restore(self.model)
 
 	def on_train_epoch_end(self):
-		# Validation has already run for this epoch. The checkpoint and
-		# early-stopping callbacks read `valid_count_pearson` from here, and
-		# the latest validation Pearsons sit to the right of the progress
-		# bar through the next epoch.
+		# The checkpoint and early-stopping callbacks read `valid_count_pearson`
+		# from here. Validation has already run for this epoch.
 		valid_time, profile_mnll, profile_pearson, count_pearson, count_mse, \
 			saved, *negative_row = self._valid_row
 		self.log("valid_profile_pearson", profile_pearson, prog_bar=True)
@@ -807,7 +747,7 @@ class CherimoyaModule(lightning.LightningModule):
 			self._log.save("{}.log".format(name))
 			self._detailed_log.save("{}.detailed.log".format(name))
 
-		# `self.print` writes above the progress bar when there is one, and prints on rank 0 only.
+		# `self.print` writes above the progress bar, and on rank 0 only.
 		if self.verbose:
 			self.print("\t".join(map(str, [round(x, 4) if isinstance(x, float)
 				else x for x in row])))
@@ -818,19 +758,16 @@ class CherimoyaModule(lightning.LightningModule):
 	def on_train_end(self):
 		self.ema.apply_shadow(self.model)
 
-		# Written here rather than after `Trainer.fit` returns, because
-		# Lightning moves the model to the CPU when fitting ends, and the file
-		# should store the tensors where training left them, as
-		# `Cherimoya.save` on the trained model always has.
+		# Written here because Lightning moves the model to the CPU when fitting
+		# ends, and the file should store the tensors where training left them.
 		if self.final_checkpoint is not None:
 			self.trainer.save_checkpoint(self.final_checkpoint,
 				weights_only=True)
 
 	def on_save_checkpoint(self, checkpoint):
-		# The EMA weights are what gets saved, in exactly the object
-		# `Cherimoya.save` writes. The copy is deep because the swap back
-		# overwrites the parameters in place, and a deep copy of the state
-		# dict keeps its `_metadata`, which `load_state_dict` reads.
+		# The copy is deep because the swap back overwrites the parameters in
+		# place, and it keeps the state dict's `_metadata`, which
+		# `load_state_dict` reads.
 		swap = self.ema is not None and not self.ema._backup
 		if swap:
 			self.ema.apply_shadow(self.model)
@@ -889,9 +826,8 @@ def _plain(log):
 
 
 def _show_progress_bar(progress_bar):
-	"""Whether to draw the progress bar: as asked, or, when `progress_bar` is
-	None, only if stdout is a terminal or a Jupyter kernel. A bar redirected
-	to a file writes a carriage-return redraw on every step."""
+	"""Whether to draw the progress bar: as asked, or, for None, only if stdout is
+	a terminal or a Jupyter kernel. In a file, every step would add a redraw."""
 
 	if progress_bar is not None:
 		return bool(progress_bar)
@@ -902,10 +838,9 @@ def _show_progress_bar(progress_bar):
 def _strategy(devices, resume):
 	"""The Lightning strategy for `devices` devices.
 
-	DDP regroups its gradient buckets after its first step, and with more
-	than two devices the averaged gradients depend on the grouping, so the
-	first step of a resumed run, whose DDP has not regrouped, would differ
-	from the run it continues. `find_unused_parameters` stops the
+	DDP regroups its gradient buckets after its first step, and with more than
+	two devices the averaged gradients depend on the grouping, so a resumed run
+	would differ from the run it continues. `find_unused_parameters` stops the
 	regrouping, at the cost of a pass over the autograd graph each step.
 	"""
 
@@ -921,15 +856,14 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 	devices=1, verbose=False, progress_bar=None, resume=False, **kwargs):
 	"""Train a Cherimoya model and write its checkpoints and metrics.
 
-	Four files are written next to ``model.name``: ``{name}.torch``, the
-	EMA weights from the epoch with the highest mean validation count
-	Pearson; ``{name}.final.torch``, the EMA weights at the end of
-	training; ``{name}.log``, one tab-separated row per epoch of training
-	and validation measures; and ``{name}.detailed.log``, the same with
-	one profile Pearson, count Pearson, AUROC and AUPRC column per signal
-	group. The validation measures that use negatives are NaN unless
-	``labels_valid`` (see :class:`CherimoyaModule`) marks some examples as
-	negatives. The folder of ``model.name`` is created if it does not exist.
+	Four files are written, named after ``model.name``, whose folder is created
+	if it does not exist:
+
+	- ``{name}.torch``, the EMA weights from the epoch with the highest mean
+	  validation count Pearson.
+	- ``{name}.final.torch``, the EMA weights at the end of training.
+	- ``{name}.log``, a tab-separated row of measures per epoch.
+	- ``{name}.detailed.log``, the same with columns for each signal group.
 
 	A ``RuntimeError`` is raised if the model predicts NaN or infinite counts
 	in a validation pass, and a ``ValueError`` if the validation signal has
@@ -937,11 +871,6 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 	current step and ``SystemExit`` is raised with code 143. With several
 	devices this holds when the first process alone receives it; Lightning can
 	hang when the others do too.
-
-	With ``resume=True`` a fifth file, ``{name}.resume.ckpt``, is rewritten
-	at the end of every epoch and removed when the run finishes. It is not
-	a model file and ``Cherimoya.load`` does not read it. If it exists when
-	``fit`` is called, training continues from the epoch it was written at.
 
 	Parameters
 	----------
@@ -963,52 +892,41 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 		is None.
 
 	dtype: str, optional
-		``'float32'``, ``'bfloat16'`` or ``'float16'``. The two half
-		precisions run the forward pass under autocast, and ``'float16'``
-		also scales the loss. Default is ``'float32'``.
+		``'float32'``, ``'bfloat16'`` or ``'float16'``. The half precisions run
+		the forward pass under autocast, and ``'float16'`` also scales the loss.
+		Default is ``'float32'``.
 
 	accelerator: str, optional
 		The Lightning accelerator, e.g. ``'gpu'``, ``'cpu'`` or
 		``'auto'``. Default is ``'auto'``.
 
 	devices: int, optional
-		The number of devices. More than one trains with DDP, with the
-		global batch split evenly across them, and sets
+		The number of devices, or -1 for every visible one. With more than one,
+		DDP splits the global batch evenly across them, and Lightning starts the
+		other processes by re-running the current command, so this needs a
+		script rather than a Jupyter notebook. It also sets
 		``torch._dynamo.config.optimize_ddp`` to False in the training
-		process (see :meth:`CherimoyaModule.setup`). -1 uses every visible
-		device. Lightning starts the other processes by re-running the
-		current command, so more than one requires a script rather than a
-		Jupyter notebook. Default is 1.
+		processes. Default is 1.
 
 	verbose: bool, optional
-		Whether to print the per-epoch table of training and validation
-		measures (see :class:`CherimoyaModule`) and to allow a progress bar.
-		Lightning's own messages are not shown either way, only its
-		warnings. Default is False.
+		Whether to print the per-epoch table of measures and to allow a progress
+		bar. Of Lightning's own messages, only warnings are shown. Default is
+		False.
 
 	progress_bar: bool or None, optional
-		Whether to draw Lightning's progress bar when `verbose` is set. None
-		draws it only when stdout is a terminal or a Jupyter kernel, so that
-		output redirected to a file holds just the table. Several runs that
-		share one terminal overwrite each other's bars; pass False for them.
-		Default is None.
+		Whether to draw a progress bar when `verbose` is set. None draws it only
+		when stdout is a terminal or a Jupyter kernel. Several runs that share a
+		terminal overwrite each other's bars, so pass False for them. Default is
+		None.
 
 	resume: bool, optional
-		Whether to write ``{name}.resume.ckpt`` after every epoch and to
-		continue from it when it exists. A run that dies is continued by
-		calling `fit` again with the same arguments. Settings that shape
-		the training must match the run that wrote the file, or a
-		``ValueError`` names the ones that differ. An epoch in progress when
-		the run died is repeated from its start. On a CPU with one, two or
-		four devices the resumed run ends with the weights of one that did
-		not die; on a GPU it differs by about as much as two uninterrupted
-		runs do. On more than two devices DDP is kept from regrouping its
-		gradient buckets (``find_unused_parameters``), which changed the
-		step time by 0 to 2% on four GPUs for a 128-filter model. The number
-		of devices is not recorded; a run resumed on a different number
-		ends nearer the original run than one on the new number, but
-		identical to neither. Default is False, which writes only the files
-		above.
+		Whether to write ``{name}.resume.ckpt`` after every epoch, and to
+		continue from it if it exists. To continue a run that died, call `fit`
+		again with the same arguments; a ``ValueError`` names any training
+		setting that differs. The epoch in progress is repeated from its start.
+		The file is removed when the run finishes, and is not a model that
+		``Cherimoya.load`` reads. See :ref:`resuming-a-fit` for how close a
+		resumed run is to one that did not die. Default is False.
 
 	**kwargs
 		Passed to :class:`CherimoyaModule`.
@@ -1071,9 +989,8 @@ def fit(model, training_data, X_valid, y_valid, X_ctl_valid=None,
 			mode='max', patience=early_stopping,
 			check_on_train_epoch_end=True))
 
-	# Both cover building the Trainer as well as fitting, since Lightning
-	# warns and logs while the Trainer is constructed, and both are undone
-	# when fitting ends.
+	# Lightning also warns and logs while the Trainer is made, so both are held
+	# back from here until fitting ends.
 	loggers = [logging.getLogger(name) for name in _LIGHTNING_LOGGERS]
 	levels = [logger.level for logger in loggers]
 	for logger in loggers:
