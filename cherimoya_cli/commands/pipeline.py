@@ -7,12 +7,14 @@ def _validate_inputs(parameters):
 
 	Checks that local files referenced by the JSON and by the sections of the
 	steps that will run exist, and that a track named as
-	``"<file>#<track>"`` is in its figwig file. A section can name a file that
-	an earlier step makes, so in those a path that starts with a name the
-	pipeline writes to is not checked. Remote files
+	``"<file>#<track>"`` is in its figwig file. Remote files
 	(http://, https://, gs://, s3://) are skipped because resolving them
 	requires network access. Raises FileNotFoundError listing every
 	missing path and track so users see all problems at once.
+
+	The steps accept more in a section than the pipeline does at the top
+	level: an empty value for none, ``~``, any URL that pandas opens, and a
+	file that an earlier step makes. None of these is reported.
 
 	The recursive ``_check`` walks lists, so it correctly handles the
 	grouped ``signals``/``controls`` form (``list`` of ``str`` or
@@ -33,14 +35,20 @@ def _validate_inputs(parameters):
 	missing = []
 	track_names = {}
 
-	def _check(path, label, made=()):
+	def _found_by_step(path, made):
+		return ("://" in path or os.path.exists(os.path.expanduser(path))
+			or os.path.abspath(path).startswith(made))
+
+	def _check(path, label, made=None):
 		if path is None:
 			return
 		if isinstance(path, (list, tuple)):
 			for p in path:
 				_check(p, label, made)
 			return
-		if not _is_local(path) or os.path.exists(path) or path.startswith(made):
+		if not _is_local(path) or os.path.exists(path):
+			return
+		if made is not None and _found_by_step(path, made):
 			return
 
 		track = _figwig_track(path)
@@ -61,14 +69,18 @@ def _validate_inputs(parameters):
 		_check(parameters.get(key), key)
 
 	fits = parameters["model"] is None
-	own = tuple(name for name in (parameters["name"],
-		parameters["fit_parameters"].get("name")) if name)
+	made = tuple(os.path.abspath(path) for path in (parameters["name"],
+		parameters["fit_parameters"].get("name"),
+		parameters["seqlet_parameters"].get("output_filename"),
+		parameters["annotation_parameters"].get("output_filename")) if path)
 	has_motifs = parameters["motifs"] is not None
+	annotates = (has_motifs
+		or parameters["annotation_parameters"].get("motifs") is not None)
 	for name, runs, read in (
 		("fit_parameters", fits, _defaults.default_fit_parameters),
 		("attribute_parameters", True, _defaults.default_attribute_parameters),
 		("seqlet_parameters", True, _defaults.default_seqlet_parameters),
-		("annotation_parameters", True,
+		("annotation_parameters", annotates,
 			_defaults.default_annotation_parameters),
 		("modisco_report_parameters", True, ("motifs",)),
 		("marginalize_parameters", has_motifs,
@@ -78,7 +90,8 @@ def _validate_inputs(parameters):
 			continue
 		for key in keys:
 			if key in read:
-				_check(section.get(key), "{}.{}".format(name, key), own)
+				_check(section.get(key) or None, "{}.{}".format(name, key),
+					made)
 
 	if missing:
 		raise FileNotFoundError(

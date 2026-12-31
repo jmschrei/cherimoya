@@ -228,8 +228,10 @@ Symptom: ``FileNotFoundError: Pipeline cannot start; the following
 inputs are missing: ...`` from ``cherimoya pipeline``.
 
 The pre-flight check inside ``pipeline`` validates that every local
-input path exists before any expensive work starts, those named in the
-``*_parameters`` sections included. Remote paths
+path in ``sequences``, ``loci``, ``negatives``, ``signals``,
+``controls``, ``motifs``, ``model`` and ``exclusion_lists`` exists before
+any expensive work starts, at the top level of the JSON and in the
+``*_parameters`` sections of the steps that will run. Remote paths
 (``http://``, ``https://``, ``s3://``, ``gs://``) are skipped because
 resolving them requires network access. If a path looks remote but
 isn't (e.g. a relative URL fragment), the check won't catch it.
@@ -237,8 +239,9 @@ isn't (e.g. a relative URL fragment), the check won't catch it.
 If the missing path is a file the pipeline is *supposed* to generate
 later in the run (e.g. you specified ``loci`` pointing at the not-yet
 called peak file), set the offending key to ``null`` instead and let
-the pipeline produce it. In a section, a path that starts with the
-pipeline's ``name`` is taken for one of its own files and not checked.
+the pipeline produce it. In a section, a path that starts with ``name``,
+``fit_parameters.name`` or the ``output_filename`` of the seqlet or
+annotation step is taken for a file the pipeline makes and not checked.
 
 
 The pipeline stops before the first step

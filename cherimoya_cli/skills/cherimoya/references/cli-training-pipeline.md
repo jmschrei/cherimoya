@@ -117,8 +117,9 @@ cherimoya pipeline -p my_run.pipeline.json
 
 `pipeline` first runs a **pre-flight existence check** on every local input path
 and hard-fails with a list of everything missing before any expensive work.
-Paths inside the `*_parameters` sections are checked too, except those that
-start with the pipeline's `name`, which it may write itself. A
+The same keys inside the `*_parameters` sections of the steps that will run are
+checked too, except for paths that an earlier step makes, such as those that
+start with the pipeline's `name`. A
 figwig track that is not in its file (`"atlas.fw#name"`) is listed too.
 Remote paths (`http://`, `https://`, `s3://`, `gs://`) are skipped and streamed.
 If a path it complains about is something the pipeline will create later, set
