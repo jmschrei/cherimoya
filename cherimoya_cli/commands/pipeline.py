@@ -1,6 +1,29 @@
 # cherimoya_cli pipeline command
 # Author: Jacob Schreiber <jmschreiber91@gmail.com>
 
+import argparse
+import copy
+import json
+import os
+import subprocess
+import sys
+
+from . import attribute as attribute_cmd
+from . import fit as fit_cmd
+from . import marginalize as marginalize_cmd
+from . import negatives as negatives_cmd
+from . import seqlets as seqlets_cmd
+from .. import _checks
+from ..defaults import default_annotation_parameters
+from ..defaults import default_attribute_parameters
+from ..defaults import default_fit_parameters
+from ..defaults import default_marginalize_parameters
+from ..defaults import default_pipeline_parameters
+from ..defaults import default_seqlet_parameters
+from ..utils import _check_set
+from ..utils import _extract_set
+from ..utils import merge_parameters
+
 
 def _validate_inputs(parameters):
 	"""Validate the inputs to the pipeline before any expensive work.
@@ -21,13 +44,9 @@ def _validate_inputs(parameters):
 	``list`` of ``list[str]``).
 	"""
 
-	import os
-
 	from figwig import FigWigReader
 
 	from cherimoya.io import _figwig_track
-
-	from .. import defaults as _defaults
 
 	def _is_local(path):
 		return not path.startswith(("http://", "https://", "gs://", "s3://"))
@@ -77,14 +96,12 @@ def _validate_inputs(parameters):
 	annotates = (has_motifs
 		or parameters["annotation_parameters"].get("motifs") is not None)
 	for name, runs, read in (
-		("fit_parameters", fits, _defaults.default_fit_parameters),
-		("attribute_parameters", True, _defaults.default_attribute_parameters),
-		("seqlet_parameters", True, _defaults.default_seqlet_parameters),
-		("annotation_parameters", annotates,
-			_defaults.default_annotation_parameters),
+		("fit_parameters", fits, default_fit_parameters),
+		("attribute_parameters", True, default_attribute_parameters),
+		("seqlet_parameters", True, default_seqlet_parameters),
+		("annotation_parameters", annotates, default_annotation_parameters),
 		("modisco_report_parameters", True, ("motifs",)),
-		("marginalize_parameters", has_motifs,
-			_defaults.default_marginalize_parameters)):
+		("marginalize_parameters", has_motifs, default_marginalize_parameters)):
 		section = parameters[name]
 		if not runs or section.get("skip"):
 			continue
@@ -100,68 +117,48 @@ def _validate_inputs(parameters):
 		)
 
 
-def run(args):
-	import argparse
-	import copy
-	import json
-	import os
-	import subprocess
-	import sys
-
-	import pandas
+def _is_reads(signal):
+	"""Whether a signal is a file of reads, which is converted to bigWigs. A
+	figwig track is read as it is, whatever its name ends in."""
 
 	from cherimoya.io import _figwig_track
-	from cherimoya.io import normalize_signal_groups
 
-	from . import attribute as attribute_cmd
-	from . import fit as fit_cmd
-	from . import marginalize as marginalize_cmd
-	from . import negatives as negatives_cmd
-	from . import seqlets as seqlets_cmd
-	from .. import _checks
-	from ..defaults import (
-		default_fit_parameters,
-		default_attribute_parameters,
-		default_seqlet_parameters,
-		default_annotation_parameters,
-		default_marginalize_parameters,
-		default_pipeline_parameters,
-	)
-	from ..utils import _extract_set, _check_set, merge_parameters
+	return (signal.endswith((".sam", ".bam", ".bed", ".bed.gz", ".tsv", ".tsv.gz"))
+		and _figwig_track(signal) is None)
 
-	parameters = merge_parameters(args.parameters, default_pipeline_parameters)
-	if parameters["skip"]:
-		return
 
-	for name, defaults in default_pipeline_parameters.items():
-		if isinstance(defaults, dict):
-			parameters[name] = {**copy.deepcopy(defaults),
-				**(parameters[name] or {})}
+def _is_track(signal):
+	"""Whether a signal is a bigWig, a figwig file or a figwig track."""
 
-	preprocess_parameters = parameters["preprocessing_parameters"]
+	from cherimoya.io import _figwig_track
 
-	_checks.check_given(parameters, "name", "sequences", "signals")
-	_validate_inputs(parameters)
-	os.makedirs(os.path.dirname(parameters["name"]) or ".", exist_ok=True)
+	return (signal.lower().endswith((".bw", ".bigwig", ".fw"))
+		or _figwig_track(signal) is not None)
 
-	for key in ("loci", "negatives"):
-		if isinstance(parameters[key], str):
-			parameters[key] = [parameters[key]]
 
-	pname = parameters["name"]
+def _setting(parameters, name, key):
+	"""The value of a setting in the section `name`, where null is the
+	pipeline's own."""
 
-	signal_files, _ = normalize_signal_groups(parameters["signals"])
-	control_files, _ = normalize_signal_groups(parameters["controls"])
+	value = parameters[name].get(key)
+	return parameters[key] if value is None else value
 
-	ftypes = ".sam", ".bam", ".bed", ".bed.gz", ".tsv", ".tsv.gz"
 
-	# A figwig track is read as it is, whatever its name ends in.
-	def _is_reads(signal):
-		return signal.endswith(ftypes) and _figwig_track(signal) is None
+def _model_steps(parameters):
+	"""The sections of the steps that will run a model, each with its settings
+	that choose chromosomes."""
 
-	def _is_track(signal):
-		return (signal.lower().endswith((".bw", ".bigwig", ".fw"))
-			or _figwig_track(signal) is not None)
+	steps = {"attribute_parameters": ("chroms",)}
+	if parameters["model"] is None:
+		steps["fit_parameters"] = "training_chroms", "validation_chroms"
+	if parameters["motifs"] is not None:
+		steps["marginalize_parameters"] = ()
+	return {name: keys for name, keys in steps.items()
+		if not parameters[name].get("skip")}
+
+
+def _check_signals(parameters, signal_files, control_files):
+	"""Raise an error for signals that cannot be converted or used together."""
 
 	for key, files in ("signals", signal_files), ("controls", control_files):
 		if (files is not None and any(_is_reads(f) for f in files)
@@ -183,106 +180,47 @@ def run(args):
 		raise ValueError("`loci` is null, so MACS3 would call the peaks, which it "
 			"can only do from local files of reads. Give the peaks as `loci`.")
 
-	def _setting(section, key):
-		value = section.get(key)
-		return parameters[key] if value is None else value
 
-	steps = {"attribute_parameters": ("chroms",)}
-	if parameters["model"] is None:
-		steps["fit_parameters"] = "training_chroms", "validation_chroms"
-	if parameters["motifs"] is not None:
-		steps["marginalize_parameters"] = ()
-	steps = {name: keys for name, keys in steps.items()
-		if not parameters[name].get("skip")}
+def _check_steps(parameters, signal_files, control_files):
+	"""Raise an error for settings, devices and tools that would stop a step
+	after earlier ones have run."""
 
+	steps = _model_steps(parameters)
 	if "fit_parameters" in steps:
-		section = parameters["fit_parameters"]
-		_checks.check_splits(section)
-		_checks.check_windows(_setting(section, "in_window"),
-			_setting(section, "out_window"))
+		_checks.check_splits(parameters["fit_parameters"])
+		_checks.check_windows(_setting(parameters, "fit_parameters", "in_window"),
+			_setting(parameters, "fit_parameters", "out_window"))
 
 	if parameters["dry_run"]:
 		print("Dry run: the JSON of each step is written, and nothing is run.")
-	else:
-		for name in steps:
-			_checks.check_device(_setting(parameters[name], "device"))
+		return
 
-		tools = ["modisco"]
-		if parameters["loci"] is None:
-			tools.append("macs3")
-		if any(files is not None and _is_reads(files[0]) for files in
-			(signal_files, control_files)):
-			tools.append("figwig")
-		if ((parameters["motifs"] or parameters["annotation_parameters"]["motifs"])
-			and not parameters["annotation_parameters"].get("skip")):
-			tools.append("ttl")
-		_checks.check_tools(tools)
+	for name in steps:
+		_checks.check_device(_setting(parameters, name, "device"))
 
-	def _run_step(cmd_fn, json_path):
-		"""Invoke a CLI step in-process by calling its run(args) directly."""
-		if not parameters["dry_run"]:
-			cmd_fn(argparse.Namespace(parameters=json_path))
-
-	###
-	# Step 0.1: Run MACS3 to call peaks if not provided
-	###
-
+	tools = ["modisco"]
 	if parameters["loci"] is None:
-		if preprocess_parameters["verbose"]:
-			print("\nStep 0.1: Call peaks using MACS3.")
+		tools.append("macs3")
+	if any(files is not None and _is_reads(files[0]) for files in
+		(signal_files, control_files)):
+		tools.append("figwig")
+	if ((parameters["motifs"] or parameters["annotation_parameters"]["motifs"])
+		and not parameters["annotation_parameters"].get("skip")):
+		tools.append("ttl")
+	_checks.check_tools(tools)
 
-		if preprocess_parameters["callpeaks_format"] is None:
-			if preprocess_parameters["fragments"]:
-				file_format = "FRAG"
-			else:
-				fname = signal_files[0]
 
-				if fname.endswith(".gz"):
-					file_format = fname.split(".")[-2].upper()
-				else:
-					file_format = fname.split(".")[-1].upper()
+def _check_peaks(parameters):
+	"""Raise an error for peaks that a later step cannot use.
 
-				if preprocess_parameters["paired_end"]:
-					file_format += "PE"
+	Attribution would only raise after training. `fit` reports files that are
+	empty."""
 
-			preprocess_parameters["callpeaks_format"] = file_format
-
-		cmd_args = [
-			"macs3",
-			"callpeak",
-			"-f",
-			preprocess_parameters["callpeaks_format"],
-			"-g",
-			str(preprocess_parameters["callpeaks_gsize"]),
-			"-n",
-			pname,
-			"-q",
-			str(preprocess_parameters["callpeaks_q"]),
-			"-t",
-		]
-
-		cmd_args.extend(signal_files)
-
-		if control_files is not None:
-			cmd_args += ["-c"]
-			cmd_args.extend(control_files)
-
-		if preprocess_parameters["fragments"]:
-			cmd_args += ["--max-count", "1"]
-
-		parameters["loci"] = [pname + "_peaks.narrowPeak"]
-
-		if not parameters["dry_run"]:
-			subprocess.run(cmd_args, check=True)
-
-	# The chromosomes of these steps are looked for in their peaks here, since
-	# attribution would only raise after training. `fit` reports files that are
-	# empty.
-	for name, keys in steps.items():
+	for name, keys in _model_steps(parameters).items():
 		section = parameters[name]
 		if keys:
-			_checks.check_loci(_setting(section, "loci"),
-				_setting(section, "sequences"),
+			_checks.check_loci(_setting(parameters, name, "loci"),
+				_setting(parameters, name, "sequences"),
 				{"{}.{}".format(name, key): section[key] for key in keys},
 				summits=name == "fit_parameters" and section["summits"],
 				allow_empty=True)
@@ -290,346 +228,360 @@ def run(args):
 		_checks.check_loci(parameters["loci"], parameters["sequences"],
 			all_chroms=True, allow_empty=True)
 
-	###
-	# Step 0.2: Convert from SAM/BAMs to bigwigs if provided
-	###
 
+def _run_tool(parameters, command):
+	"""Run a command of another package, unless this is a dry run."""
+
+	if not parameters["dry_run"]:
+		subprocess.run(command, check=True)
+
+
+def _run_step(parameters, run, step, step_parameters):
+	"""Write the JSON of a step and, unless this is a dry run, give it to the
+	`run` of the step's command."""
+
+	filename = "{}.{}.json".format(parameters["name"], step)
+	with open(filename, "w") as outfile:
+		outfile.write(json.dumps(step_parameters, sort_keys=True, indent=4))
+
+	if not parameters["dry_run"]:
+		run(argparse.Namespace(parameters=filename))
+
+
+def _call_peaks(parameters, signal_files, control_files):
+	"""Step 0.1: call peaks with MACS3, which become the pipeline's loci."""
+
+	preprocessing = parameters["preprocessing_parameters"]
+	if preprocessing["verbose"]:
+		print("\nStep 0.1: Call peaks using MACS3.")
+
+	file_format = preprocessing["callpeaks_format"]
+	if file_format is None:
+		if preprocessing["fragments"]:
+			file_format = "FRAG"
+		else:
+			parts = signal_files[0].split(".")
+			file_format = parts[-2 if parts[-1] == "gz" else -1].upper()
+			if preprocessing["paired_end"]:
+				file_format += "PE"
+
+	command = [
+		"macs3", "callpeak",
+		"-f", file_format,
+		"-g", str(preprocessing["callpeaks_gsize"]),
+		"-n", parameters["name"],
+		"-q", str(preprocessing["callpeaks_q"]),
+		"-t", *signal_files,
+	]
+	if control_files is not None:
+		command += ["-c", *control_files]
+	if preprocessing["fragments"]:
+		command += ["--max-count", "1"]
+
+	parameters["loci"] = [parameters["name"] + "_peaks.narrowPeak"]
+	_run_tool(parameters, command)
+
+
+def _bam2bw(parameters, files, name, options=()):
+	"""Merge files of reads into the bigWigs of one experiment, and return those
+	as `signals` or `controls` lists them."""
+
+	preprocessing = parameters["preprocessing_parameters"]
+	command = [
+		"figwig", "bam2bw",
+		"-s", parameters["sequences"],
+		"-n", name,
+		"-ps", str(preprocessing["pos_shift"]),
+		"-ns", str(preprocessing["neg_shift"]),
+		*options,
+		"-p", str(preprocessing["n_jobs"]),
+	]
+	for key, flag in (("read_depth", "-r"), ("unstranded", "-u"),
+		("fragments", "-f"), ("verbose", "-v")):
+		if preprocessing[key]:
+			command.append(flag)
+
+	_run_tool(parameters, command + files)
+
+	if preprocessing["unstranded"]:
+		return [name + ".bw"]
+	return [[name + ".+.bw", name + ".-.bw"]]
+
+
+def _convert_reads(parameters, signal_files, control_files):
+	"""Step 0.2: convert signals and controls that are files of reads to
+	bigWigs, which take their place."""
+
+	preprocessing = parameters["preprocessing_parameters"]
 	if _is_reads(signal_files[0]):
-		if preprocess_parameters["verbose"]:
+		if preprocessing["verbose"]:
 			print("Step 0.2: Convert data to bigWigs")
 			if len(signal_files) > 1:
 				print("Merging {} files into one experiment.".format(
 					len(signal_files)))
 
-		cmd_args = [
-			"figwig",
-			"bam2bw",
-			"-s",
-			parameters["sequences"],
-			"-n",
-			pname,
-			"-ps",
-			str(preprocess_parameters["pos_shift"]),
-			"-ns",
-			str(preprocess_parameters["neg_shift"]),
-			"-sf",
-			str(preprocess_parameters["scale_factor"]),
-			"-p",
-			str(preprocess_parameters["n_jobs"]),
-		]
+		parameters["signals"] = _bam2bw(parameters, signal_files,
+			parameters["name"], ["-sf", str(preprocessing["scale_factor"])])
 
-		if preprocess_parameters["read_depth"]:
-			cmd_args += ["-r"]
+	if control_files is not None and _is_reads(control_files[0]):
+		parameters["controls"] = _bam2bw(parameters, control_files,
+			parameters["name"] + ".control")
 
-		if preprocess_parameters["unstranded"]:
-			cmd_args += ["-u"]
 
-		if preprocess_parameters["fragments"]:
-			cmd_args += ["-f"]
+def _sample_negatives(parameters):
+	"""Step 0.3: sample GC-matched negatives, which become the pipeline's."""
 
-		if preprocess_parameters["verbose"]:
-			cmd_args += ["-v"]
+	verbose = parameters["preprocessing_parameters"]["verbose"]
+	if verbose:
+		print("\nStep 0.3: Find GC-matched negative regions.")
 
-		cmd_args += signal_files
-		if not parameters["dry_run"]:
-			subprocess.run(cmd_args, check=True)
+	loci = parameters["loci"]
+	output = parameters["name"] + ".negatives.bed"
+	parameters["negatives"] = [output]
 
-		if preprocess_parameters["unstranded"]:
-			parameters["signals"] = [pname + ".bw"]
-		else:
-			parameters["signals"] = [[pname + ".+.bw", pname + ".-.bw"]]
-
-	if control_files is not None:
-		if _is_reads(control_files[0]):
-			cmd_args = [
-				"figwig",
-				"bam2bw",
-				"-s",
-				parameters["sequences"],
-				"-n",
-				pname + ".control",
-				"-ps",
-				str(preprocess_parameters["pos_shift"]),
-				"-ns",
-				str(preprocess_parameters["neg_shift"]),
-				"-p",
-				str(preprocess_parameters["n_jobs"]),
-			]
-
-			if preprocess_parameters["read_depth"]:
-				cmd_args += ["-r"]
-
-			if preprocess_parameters["unstranded"]:
-				cmd_args += ["-u"]
-
-			if preprocess_parameters["fragments"]:
-				cmd_args += ["-f"]
-
-			if preprocess_parameters["verbose"]:
-				cmd_args += ["-v"]
-
-			cmd_args += control_files
-			if not parameters["dry_run"]:
-				subprocess.run(cmd_args, check=True)
-
-			if preprocess_parameters["unstranded"]:
-				parameters["controls"] = [pname + ".control.bw"]
-			else:
-				parameters["controls"] = [
-					[pname + ".control.+.bw", pname + ".control.-.bw"]
-				]
-
-	###
-	# Step 0.3: Identify GC-matched negative regions
-	###
-
-	if parameters["negatives"] is None:
-		if preprocess_parameters["verbose"]:
-			print("\nStep 0.3: Find GC-matched negative regions.")
-
-		negatives_args = argparse.Namespace(
-			peaks=(parameters["loci"][0] if len(parameters["loci"]) == 1
-				else parameters["loci"]),
+	if not parameters["dry_run"]:
+		negatives_cmd.run(argparse.Namespace(
+			peaks=loci[0] if len(loci) == 1 else loci,
 			fasta=parameters["sequences"],
 			bigwig=None,
-			output=pname + ".negatives.bed",
+			output=output,
 			bin_width=0.02,
 			max_n_perc=0.1,
 			beta=0.5,
 			in_window=parameters["in_window"],
 			out_window=parameters["out_window"],
 			random_state=parameters["random_state"],
-			verbose=preprocess_parameters["verbose"],
-		)
+			verbose=verbose,
+		))
 
-		parameters["negatives"] = [pname + ".negatives.bed"]
 
-		if not parameters["dry_run"]:
-			negatives_cmd.run(negatives_args)
+def _fit_in_own_process(args):
+	"""Run `cherimoya fit` as a command.
 
-	###
-	# Step 1: Fit a Cherimoya model to the provided data
-	###
+	With more than one device, Lightning starts the other ranks by re-running
+	the current command, which here would re-run the whole pipeline."""
+
+	subprocess.run([sys.executable, "-m", "cherimoya_cli", "fit", "-p",
+		args.parameters], check=True)
+
+
+def _fit(parameters):
+	"""Step 1: train a model, which becomes the pipeline's, unless one is given."""
 
 	if parameters["verbose"]:
 		print("\nStep 1: Fitting a Cherimoya model")
 
-	fit_parameters = _extract_set(parameters, default_fit_parameters, "fit_parameters")
+	if parameters["model"] is not None:
+		return
 
-	if parameters.get("model", None) == None:
-		name = pname + ".fit.json"
-		parameters["model"] = fit_parameters["name"] + ".torch"
+	fit_parameters = _extract_set(parameters, default_fit_parameters,
+		"fit_parameters")
+	parameters["model"] = fit_parameters["name"] + ".torch"
 
-		with open(name, "w") as outfile:
-			outfile.write(json.dumps(fit_parameters, sort_keys=True, indent=4))
+	devices = fit_parameters.get("devices", default_fit_parameters["devices"])
+	_run_step(parameters, fit_cmd.run if devices == 1 else _fit_in_own_process,
+		"fit", fit_parameters)
 
-		# With more than one device, Lightning starts the other ranks by
-		# re-running the current command, which here would re-run the whole
-		# pipeline, so the fit gets a command line of its own.
-		if fit_parameters.get("devices", default_fit_parameters["devices"]) != 1:
-			if not parameters["dry_run"]:
-				subprocess.run([sys.executable, "-m", "cherimoya_cli", "fit",
-					"-p", name], check=True)
-		else:
-			_run_step(fit_cmd.run, name)
 
-	###
-	# Step 2: Calculate attributions
-	###
+def _attribute(parameters):
+	"""Step 2: calculate attributions, and return the settings used."""
 
 	if parameters["verbose"]:
 		print("\nStep 2: Calculating attributions")
 
-	attribute_parameters = _extract_set(
-		parameters, default_attribute_parameters, "attribute_parameters"
-	)
-	_check_set(attribute_parameters, "ohe_filename", pname + ".attributions.ohe.npz")
-	_check_set(attribute_parameters, "attr_filename", pname + ".attributions.attr.npz")
-	_check_set(attribute_parameters, "idx_filename", pname + ".attributions.idxs.npy")
+	name = parameters["name"]
+	attribute_parameters = _extract_set(parameters, default_attribute_parameters,
+		"attribute_parameters")
+	_check_set(attribute_parameters, "ohe_filename", name + ".attributions.ohe.npz")
+	_check_set(attribute_parameters, "attr_filename", name + ".attributions.attr.npz")
+	_check_set(attribute_parameters, "idx_filename", name + ".attributions.idxs.npy")
 
-	name = "{}.attribute.json".format(parameters["name"])
-	with open(name, "w") as outfile:
-		outfile.write(json.dumps(attribute_parameters, sort_keys=True, indent=4))
+	_run_step(parameters, attribute_cmd.run, "attribute", attribute_parameters)
+	return attribute_parameters
 
-	_run_step(attribute_cmd.run, name)
 
-	###
-	# Step 3.1: Identify seqlets from attributions
-	###
+def _call_seqlets(parameters, attribute_parameters):
+	"""Step 3.1: call seqlets in the attributions, and return the settings
+	used."""
 
 	if parameters["verbose"]:
 		print("\nStep 3.1: Seqlet identification")
 
-	seqlet_parameters = _extract_set(
-		parameters, default_seqlet_parameters, "seqlet_parameters"
-	)
+	seqlet_parameters = _extract_set(parameters, default_seqlet_parameters,
+		"seqlet_parameters")
 	for key in "ohe_filename", "attr_filename", "idx_filename", "chroms":
 		_check_set(seqlet_parameters, key, attribute_parameters[key])
-	_check_set(seqlet_parameters, "output_filename", pname + ".seqlets.bed")
+	_check_set(seqlet_parameters, "output_filename",
+		parameters["name"] + ".seqlets.bed")
 
 	# The attributions are of the attribute step's loci. `_extract_set` has
 	# already copied the top-level `loci`.
 	seqlet_parameters["loci"] = (parameters["seqlet_parameters"]["loci"]
 		or attribute_parameters["loci"])
 
-	name = "{}.seqlets.json".format(parameters["name"])
-	with open(name, "w") as outfile:
-		outfile.write(json.dumps(seqlet_parameters, sort_keys=True, indent=4))
+	_run_step(parameters, seqlets_cmd.run, "seqlets", seqlet_parameters)
+	return seqlet_parameters
 
-	_run_step(seqlets_cmd.run, name)
 
-	###
-	# Step 3.2: Annotate seqlets using motif database
-	###
+def _annotate_seqlets(parameters, seqlet_parameters):
+	"""Step 3.2: annotate the seqlets with a motif database, if one is given,
+	and count the seqlets of each motif."""
 
-	annotation_parameters = _extract_set(
-		parameters, default_annotation_parameters, "annotation_parameters"
-	)
+	import pandas
+
+	name = parameters["name"]
+	annotation_parameters = _extract_set(parameters,
+		default_annotation_parameters, "annotation_parameters")
 	_check_set(annotation_parameters, "seqlet_filename",
 		seqlet_parameters["output_filename"])
-	_check_set(
-		annotation_parameters, "output_filename", pname + ".seqlets_annotated.bed"
-	)
+	_check_set(annotation_parameters, "output_filename",
+		name + ".seqlets_annotated.bed")
 	_check_set(annotation_parameters, "motifs", parameters["motifs"])
+	annotation_parameters = merge_parameters(annotation_parameters,
+		default_annotation_parameters)
 
-	annotation_parameters = merge_parameters(
-		annotation_parameters, default_annotation_parameters
-	)
+	if annotation_parameters["motifs"] is None or annotation_parameters["skip"]:
+		return
 
-	if annotation_parameters["motifs"] is not None and not annotation_parameters["skip"]:
-		if parameters["verbose"]:
-			print("\nStep 3.2: Seqlet annotation")
+	if parameters["verbose"]:
+		print("\nStep 3.2: Seqlet annotation")
 
-		cmd = ["ttl"]
-		cmd += ["-f", annotation_parameters["sequences"]]
-		cmd += ["-b", annotation_parameters["seqlet_filename"]]
-		cmd += ["-s", str(annotation_parameters["n_score_bins"])]
-		cmd += ["-m", str(annotation_parameters["n_median_bins"])]
-		cmd += ["-a", str(annotation_parameters["n_target_bins"])]
-		cmd += ["-c", str(annotation_parameters["n_cache"])]
-		cmd += ["-j", str(annotation_parameters["n_jobs"])]
+	command = [
+		"ttl",
+		"-f", annotation_parameters["sequences"],
+		"-b", annotation_parameters["seqlet_filename"],
+		"-s", str(annotation_parameters["n_score_bins"]),
+		"-m", str(annotation_parameters["n_median_bins"]),
+		"-a", str(annotation_parameters["n_target_bins"]),
+		"-c", str(annotation_parameters["n_cache"]),
+		"-j", str(annotation_parameters["n_jobs"]),
+	]
+	if not annotation_parameters["reverse_complement"]:
+		command += ["-r"]
+	command += ["-t", annotation_parameters["motifs"]]
 
-		if not annotation_parameters["reverse_complement"]:
-			cmd += ["-r"]
+	if parameters["dry_run"]:
+		return
 
-		if annotation_parameters["motifs"] is not None:
-			cmd += ["-t", annotation_parameters["motifs"]]
+	with open(annotation_parameters["output_filename"], "w") as outfile:
+		subprocess.run(command, check=True, stdout=outfile)
 
-		if not parameters["dry_run"]:
-			with open(annotation_parameters["output_filename"], "w") as f:
-				subprocess.run(cmd, check=True, stdout=f)
+	motifs = pandas.read_csv(annotation_parameters["output_filename"], sep="\t",
+		header=None, usecols=(3,), names=["motifs"])
+	motifs.value_counts().to_csv(name + ".motif_seqlet_count.tsv", sep="\t")
 
-			annotated_seqlets = pandas.read_csv(
-				annotation_parameters["output_filename"],
-				sep="\t",
-				header=None,
-				usecols=(3,),
-				names=["motifs"],
-			)
 
-			seqlet_count = annotated_seqlets.value_counts()
-			seqlet_count.to_csv(pname + ".motif_seqlet_count.tsv", sep="\t")
-
-	###
-	# Step 4.1: Run TF-MoDISco
-	###
+def _discover_motifs(parameters, attribute_parameters):
+	"""Step 4.1: run TF-MoDISco on the attributions, and return the name of its
+	results."""
 
 	if parameters["verbose"]:
 		print("\nStep 4.1: TF-MoDISco motifs")
 
 	modisco_parameters = parameters["modisco_motifs_parameters"]
-
-	_check_set(modisco_parameters, "output_filename", pname + "_modisco_results.h5")
+	_check_set(modisco_parameters, "output_filename",
+		parameters["name"] + "_modisco_results.h5")
 	_check_set(modisco_parameters, "verbose", parameters["verbose"])
 
-	cmd = [
-		"modisco",
-		"motifs",
-		"-s",
-		attribute_parameters["ohe_filename"],
-		"-a",
-		attribute_parameters["attr_filename"],
-		"-n",
-		str(modisco_parameters["n_seqlets"]),
-		"-o",
-		modisco_parameters["output_filename"],
+	command = [
+		"modisco", "motifs",
+		"-s", attribute_parameters["ohe_filename"],
+		"-a", attribute_parameters["attr_filename"],
+		"-n", str(modisco_parameters["n_seqlets"]),
+		"-o", modisco_parameters["output_filename"],
 	]
-
 	if modisco_parameters["verbose"]:
-		cmd += ["-v"]
+		command += ["-v"]
 
-	if not parameters["dry_run"]:
-		subprocess.run(cmd, check=True)
+	_run_tool(parameters, command)
+	return modisco_parameters["output_filename"]
 
-	###
-	# Step 4.2: Generate the tf-modisco report
-	###
+
+def _report_motifs(parameters, modisco_filename):
+	"""Step 4.2: make the TF-MoDISco report, which compares the motifs with a
+	database if one is given."""
 
 	report_parameters = parameters["modisco_report_parameters"]
 	_check_set(report_parameters, "verbose", parameters["verbose"])
-	_check_set(report_parameters, "output_folder", pname + "_modisco/")
+	_check_set(report_parameters, "output_folder", parameters["name"] + "_modisco/")
 	_check_set(report_parameters, "motifs", parameters["motifs"])
 
 	if report_parameters["verbose"]:
 		print("\nStep 4.2: TF-MoDISco reports")
 
-	if not parameters["dry_run"]:
-		if report_parameters["motifs"] is not None:
-			subprocess.run(
-				[
-					"modisco",
-					"report",
-					"-i",
-					modisco_parameters["output_filename"],
-					"-o",
-					report_parameters["output_folder"],
-					"-s",
-					"./",
-					"-m",
-					report_parameters["motifs"],
-				],
-				check=True,
-			)
-		else:
-			subprocess.run(
-				[
-					"modisco",
-					"report",
-					"-i",
-					modisco_parameters["output_filename"],
-					"-o",
-					report_parameters["output_folder"],
-					"-s",
-					"./",
-				],
-				check=True,
-			)
+	command = [
+		"modisco", "report",
+		"-i", modisco_filename,
+		"-o", report_parameters["output_folder"],
+		"-s", "./",
+	]
+	if report_parameters["motifs"] is not None:
+		command += ["-m", report_parameters["motifs"]]
 
-	###
-	# Step 5: Marginalization experiments
-	###
+	_run_tool(parameters, command)
 
-	if parameters["motifs"] is None:
-		return
+
+def _marginalize(parameters):
+	"""Step 5: marginalize the motifs of the database over background loci."""
 
 	if parameters["verbose"]:
 		print("\nStep 5: Run marginalizations")
 
-	marginalize_parameters = _extract_set(
-		parameters, default_marginalize_parameters, "marginalize_parameters"
-	)
+	marginalize_parameters = _extract_set(parameters,
+		default_marginalize_parameters, "marginalize_parameters")
 
 	# The motifs are inserted into background loci. `_extract_set` has
 	# already copied the top-level `loci`, the peaks, so the negatives are
 	# set here unless the step names its own loci.
 	marginalize_parameters["loci"] = (
 		parameters["marginalize_parameters"]["loci"] or parameters["negatives"])
-	_check_set(marginalize_parameters, "output_filename", pname + "_marginalize/")
+	_check_set(marginalize_parameters, "output_filename",
+		parameters["name"] + "_marginalize/")
 	_check_set(marginalize_parameters, "motifs", parameters["motifs"])
 
-	name = "{}.marginalize.json".format(parameters["name"])
+	_run_step(parameters, marginalize_cmd.run, "marginalize",
+		marginalize_parameters)
 
-	with open(name, "w") as outfile:
-		outfile.write(json.dumps(marginalize_parameters, sort_keys=True, indent=4))
 
-	_run_step(marginalize_cmd.run, name)
+def run(args):
+	from cherimoya.io import normalize_signal_groups
+
+	parameters = merge_parameters(args.parameters, default_pipeline_parameters)
+	if parameters["skip"]:
+		return
+
+	for name, defaults in default_pipeline_parameters.items():
+		if isinstance(defaults, dict):
+			parameters[name] = {**copy.deepcopy(defaults),
+				**(parameters[name] or {})}
+
+	_checks.check_given(parameters, "name", "sequences", "signals")
+	_validate_inputs(parameters)
+	os.makedirs(os.path.dirname(parameters["name"]) or ".", exist_ok=True)
+
+	for key in ("loci", "negatives"):
+		if isinstance(parameters[key], str):
+			parameters[key] = [parameters[key]]
+
+	signal_files, _ = normalize_signal_groups(parameters["signals"])
+	control_files, _ = normalize_signal_groups(parameters["controls"])
+	_check_signals(parameters, signal_files, control_files)
+	_check_steps(parameters, signal_files, control_files)
+
+	# The steps up to the fit put what they make, such as the peaks and the
+	# model, into `parameters`, where the later steps find it.
+	if parameters["loci"] is None:
+		_call_peaks(parameters, signal_files, control_files)
+	_check_peaks(parameters)
+	_convert_reads(parameters, signal_files, control_files)
+	if parameters["negatives"] is None:
+		_sample_negatives(parameters)
+
+	_fit(parameters)
+	attribute_parameters = _attribute(parameters)
+	seqlet_parameters = _call_seqlets(parameters, attribute_parameters)
+	_annotate_seqlets(parameters, seqlet_parameters)
+	modisco_filename = _discover_motifs(parameters, attribute_parameters)
+	_report_motifs(parameters, modisco_filename)
+	if parameters["motifs"] is not None:
+		_marginalize(parameters)

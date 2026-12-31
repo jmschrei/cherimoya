@@ -18,6 +18,7 @@ def run(args):
 	from .._checks import check_device
 	from .._checks import check_given
 	from .._checks import check_loci
+	from .._data import locus_arguments
 	from ..defaults import default_attribute_parameters
 	from ..utils import merge_parameters
 
@@ -66,15 +67,8 @@ def run(args):
 			.format(len(model.signal_groups)))
 
 	X, idxs = extract_loci(
-		sequences=parameters["sequences"],
-		loci=parameters["loci"],
-		chroms=parameters["chroms"],
-		in_window=parameters["in_window"],
-		max_jitter=0,
-		exclusion_lists=parameters["exclusion_lists"],
-		ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
+		**locus_arguments(parameters, parameters["loci"], parameters["chroms"]),
 		return_mask=True,
-		verbose=parameters["verbose"],
 	)
 
 	n_idxs = X.sum(dim=(1, 2)) == X.shape[-1]
