@@ -1,6 +1,7 @@
 # cherimoya
 # Author: Jacob Schreiber
 
+from . import io  # noqa: F401
 from .cherimoya import Cherimoya
 from .cherimoya import EMA
 from .cheri import CheriBlock
