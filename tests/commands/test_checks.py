@@ -354,10 +354,32 @@ def test_training_and_evaluation_need_signals(tmp_path, monkeypatch, command,
 	monkeypatch.chdir(tmp_path)
 	Cherimoya(n_filters=8, n_layers=2, trimming=557, compile=False,
 		verbose=False).save("m.torch")
+	(tmp_path / "p.bed").write_text("chr8\t4000\t4500\n")
 	parameters = dict(defaults, sequences="g.fa", loci="p.bed", model="m.torch",
 		signals=signals, device="cpu", num_threads=None)
 	with pytest.raises(ValueError, match="`signals` must be given"):
 		command.run(argparse.Namespace(parameters=parameters))
+
+
+def test_evaluate_without_signals_or_loci_writes_nothing(tmp_path, monkeypatch,
+	capsys):
+	monkeypatch.chdir(tmp_path)
+	Cherimoya(n_filters=8, n_layers=2, trimming=557, compile=False,
+		verbose=False).save("m.torch")
+	(tmp_path / "p.bed").write_text("chr2\t4000\t4500\n")
+	evaluate.run(argparse.Namespace(parameters=dict(default_evaluate_parameters,
+		sequences="g.fa", loci="p.bed", model="m.torch", signals=None,
+		device="cpu")))
+	assert "No loci on chromosomes" in capsys.readouterr().out
+
+
+def test_evaluate_checks_the_signals_before_loading_the_model(tmp_path,
+	monkeypatch):
+	monkeypatch.chdir(tmp_path)
+	parameters = dict(default_evaluate_parameters, sequences="g.fa",
+		loci="p.bed", model="m.torch", signals=[], device="cpu")
+	with pytest.raises(ValueError, match="`signals` must be given"):
+		evaluate.run(argparse.Namespace(parameters=parameters))
 
 
 def test_seqlets_need_the_loci_of_the_attributions(tmp_path):
