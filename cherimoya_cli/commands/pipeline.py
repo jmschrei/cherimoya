@@ -384,7 +384,7 @@ def run(args):
 
 	if parameters.get("model", None) == None:
 		name = pname + ".fit.json"
-		parameters["model"] = pname + ".torch"
+		parameters["model"] = fit_parameters["name"] + ".torch"
 
 		with open(name, "w") as outfile:
 			outfile.write(json.dumps(fit_parameters, sort_keys=True, indent=4))
@@ -429,11 +429,14 @@ def run(args):
 	seqlet_parameters = _extract_set(
 		parameters, default_seqlet_parameters, "seqlet_parameters"
 	)
-	_check_set(seqlet_parameters, "ohe_filename", pname + ".attributions.ohe.npz")
-	_check_set(seqlet_parameters, "attr_filename", pname + ".attributions.attr.npz")
-	_check_set(seqlet_parameters, "idx_filename", pname + ".attributions.idxs.npy")
+	for key in "ohe_filename", "attr_filename", "idx_filename", "chroms":
+		_check_set(seqlet_parameters, key, attribute_parameters[key])
 	_check_set(seqlet_parameters, "output_filename", pname + ".seqlets.bed")
-	_check_set(seqlet_parameters, "chroms", attribute_parameters["chroms"])
+
+	# The attributions are of the attribute step's loci. `_extract_set` has
+	# already copied the top-level `loci`.
+	seqlet_parameters["loci"] = (parameters["seqlet_parameters"]["loci"]
+		or attribute_parameters["loci"])
 
 	name = "{}.seqlets.json".format(parameters["name"])
 	with open(name, "w") as outfile:
@@ -448,7 +451,8 @@ def run(args):
 	annotation_parameters = _extract_set(
 		parameters, default_annotation_parameters, "annotation_parameters"
 	)
-	_check_set(annotation_parameters, "seqlet_filename", pname + ".seqlets.bed")
+	_check_set(annotation_parameters, "seqlet_filename",
+		seqlet_parameters["output_filename"])
 	_check_set(
 		annotation_parameters, "output_filename", pname + ".seqlets_annotated.bed"
 	)

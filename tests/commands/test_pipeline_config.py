@@ -30,7 +30,12 @@ def _run_mocked(run_pipeline, **kwargs):
 	"""Run every step as a mock; return the `negatives` mock and the
 	commands."""
 
-	with mock.patch("subprocess.run") as commands:
+	def write_an_annotation(command, stdout=None, **kwargs):
+		if stdout is not None:
+			stdout.write("chr1\t0\t5\tmotif\n")
+
+	with mock.patch("subprocess.run", side_effect=write_an_annotation
+			) as commands:
 		patches = {step: mock.patch("cherimoya_cli.commands.{}.run".format(
 			step)) for step in STEPS}
 		mocks = {step: patch.start() for step, patch in patches.items()}
@@ -97,6 +102,51 @@ def test_null_elsewhere_inherits_the_value_of_the_pipeline(tmp_path,
 	assert attribute["device"] == "cpu"
 	assert attribute["batch_size"] == 16
 	assert attribute["attr_window"] == 400
+
+
+def test_files_named_in_a_section_reach_the_steps_that_read_them(tmp_path,
+	run_pipeline):
+	(tmp_path / "x2.bed").write_text("")
+	attributed = {"ohe_filename": "o.npz", "attr_filename": "a.npz",
+		"idx_filename": "i.npy", "loci": [str(tmp_path / "x2.bed")]}
+
+	_, commands = _run_mocked(run_pipeline, motifs=str(tmp_path / "m.meme"),
+		attribute_parameters=attributed,
+		seqlet_parameters={"output_filename": "s.bed"})
+
+	seqlets = _step(tmp_path, "seqlets")
+	assert {key: seqlets[key] for key in attributed} == attributed
+
+	ttl = next(c for c in commands if c[0] == "ttl")
+	assert ttl[ttl.index("-b") + 1] == "s.bed"
+	modisco = next(c for c in commands if c[:2] == ["modisco", "motifs"])
+	assert modisco[modisco.index("-s") + 1] == "o.npz"
+	assert modisco[modisco.index("-a") + 1] == "a.npz"
+
+
+@pytest.mark.parametrize("name", [None, "mine"])
+def test_the_steps_after_the_fit_use_its_model(tmp_path, run_pipeline, name):
+	run_pipeline(motifs=str(tmp_path / "m.meme"), fit_parameters={"name": name})
+	model = (name or "demo") + ".torch"
+	assert _step(tmp_path, "attribute")["model"] == model
+	assert _step(tmp_path, "marginalize")["model"] == model
+
+
+def test_the_seqlet_and_annotation_steps_can_name_their_own_files(tmp_path,
+	run_pipeline):
+	(tmp_path / "x2.bed").write_text("")
+	named = {"ohe_filename": "o.npz", "attr_filename": "a.npz",
+		"idx_filename": "i.npy", "loci": [str(tmp_path / "x2.bed")],
+		"chroms": ["chr1"]}
+
+	_, commands = _run_mocked(run_pipeline, motifs=str(tmp_path / "m.meme"),
+		seqlet_parameters=named,
+		annotation_parameters={"seqlet_filename": "mine.bed"})
+
+	seqlets = _step(tmp_path, "seqlets")
+	assert {key: seqlets[key] for key in named} == named
+	ttl = next(c for c in commands if c[0] == "ttl")
+	assert ttl[ttl.index("-b") + 1] == "mine.bed"
 
 
 def test_negatives_are_sampled_from_every_peak_file_with_the_seed(tmp_path,

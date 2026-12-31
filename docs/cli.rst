@@ -627,6 +627,10 @@ seqlet_parameters
    * - ``additional_flanks``
      - 3
      - Flanking bases retained on each side.
+   * - ``loci`` / ``chroms``
+     - inherit from ``attribute_parameters``
+     - The loci that were attributed, which give the seqlets their
+       coordinates.
    * - ``ohe_filename`` / ``attr_filename`` / ``idx_filename``
      - inherit from ``attribute_parameters``
      - Inputs from the attribute step.
@@ -1049,9 +1053,7 @@ CLI flags:
 
 * ``-p, --parameters`` (required) — path to a seqlets JSON.
 
-JSON schema: the ``seqlet_parameters`` table above, plus ``chroms``
-and ``loci`` (needed to convert example-relative seqlet coordinates
-back to genome coordinates). Loci that ``attribute`` excluded are
+JSON schema: the ``seqlet_parameters`` table above. Loci that ``attribute`` excluded are
 already marked in its index file, so ``seqlets`` takes no
 ``exclusion_lists``.
 
