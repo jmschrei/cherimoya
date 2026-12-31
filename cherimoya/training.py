@@ -12,12 +12,15 @@ across them by :class:`~cherimoya.io.ShardedEpochSampler` and DDP averages
 the gradients, so every step sees the examples one device would have.
 """
 
+import collections
 import copy
 import logging
 import os
 import sys
 import time
 import warnings
+
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy
 import torch
@@ -42,6 +45,7 @@ from ._muon import _BatchedMuon
 from .cherimoya import EMA
 from .cherimoya import _group_depths
 from .cherimoya import _paused_gc
+from .io import PeakNegativeSampler
 from .io import ShardedEpochSampler
 from .io import _signed_view
 from .io import _to_float
@@ -178,6 +182,50 @@ class _ContiguousShardSampler(torch.utils.data.Sampler):
 		return iter(range(self.start, self.stop))
 
 
+def _limit_threads(n):
+	"""Let PyTorch's CPU operations in the calling thread use at most `n`."""
+
+	# A thread takes up the shared count when it first asks for it, which
+	# would undo a count set before that.
+	torch.set_num_threads(min(n, torch.get_num_threads()))
+
+
+class _ThreadedLoader(torch.utils.data.DataLoader):
+	"""A `DataLoader` without workers whose batches a thread makes ahead.
+
+	A worker process would have to pass each batch back, which takes longer
+	than making it when there are many tracks. The sampler's work is copies
+	and flips of arrays, most of which run without Python's lock.
+	"""
+
+	_AHEAD = 2
+	_MAX_THREADS = 4
+
+	def __iter__(self):
+		batches = super().__iter__()
+
+		# Memory is pinned through the current GPU, which is set per thread.
+		setup = ((torch.cuda.set_device, (torch.cuda.current_device(),))
+			if self.pin_memory and torch.cuda.is_available() else (None, ()))
+
+		pool = ThreadPoolExecutor(1, "cherimoya-loader", *setup)
+		try:
+			# Splitting these small copies over many threads is far slower. The
+			# limit also changes what MKL and new threads use, so this thread's
+			# count is set again after.
+			n_threads = torch.get_num_threads()
+			pool.submit(_limit_threads, self._MAX_THREADS).result()
+			torch.set_num_threads(n_threads)
+
+			ahead = collections.deque(pool.submit(next, batches, None)
+				for _ in range(self._AHEAD))
+			while (batch := ahead.popleft().result()) is not None:
+				ahead.append(pool.submit(next, batches, None))
+				yield batch
+		finally:
+			pool.shutdown(cancel_futures=True)
+
+
 class _CherimoyaCheckpointIO(TorchCheckpointIO):
 	"""Write checkpoints in the `Cherimoya.save` format.
 
@@ -268,7 +316,8 @@ class CherimoyaModule(lightning.LightningModule):
 		size each device validates with. Default is 64.
 
 	num_workers: int, optional
-		Data-loading workers per device. Default is 1.
+		Data-loading workers per device. With 1, a :class:`PeakNegativeSampler`
+		is read by a thread rather than a process. Default is 1.
 
 	n_warmup_steps: int, optional
 		Steps of linear learning-rate warmup, from 1% of each rate. Default
@@ -353,10 +402,22 @@ class CherimoyaModule(lightning.LightningModule):
 		# Lightning starts worker prefetching before it sets the epoch.
 		sampler.set_epoch(self.trainer.fit_loop.epoch_progress.current.processed)
 
-		return torch.utils.data.DataLoader(self.training_data, sampler=sampler,
-			batch_size=sampler.local_batch_size, num_workers=self.num_workers,
+		# A dataset that runs mostly Python code would hold up the training loop
+		# from a thread, so only the sampler is read by one.
+		dataset = self.training_data
+		threaded = self.num_workers == 1 and type(dataset) is PeakNegativeSampler
+		loader = _ThreadedLoader if threaded else torch.utils.data.DataLoader
+		num_workers = 0 if threaded else self.num_workers
+
+		# The sampler keeps the epoch it is in. As in a worker process, that is
+		# a copy's, so the caller's sampler and other fits of it are unaffected.
+		if threaded:
+			dataset = copy.copy(dataset)
+
+		return loader(dataset, sampler=sampler,
+			batch_size=sampler.local_batch_size, num_workers=num_workers,
 			pin_memory=self.device.type != "cpu",
-			persistent_workers=self.num_workers > 0)
+			persistent_workers=num_workers > 0)
 
 	def val_dataloader(self):
 		# Each batch carries the indexes of its rows, with which

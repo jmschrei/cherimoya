@@ -509,7 +509,7 @@ class PeakNegativeSampler(torch.utils.data.Dataset):
 		self._base_seed = int(random_state) % (2**31 - 1)
 
 		# _last_idx detects epoch boundaries by wrap-around (idx jumping
-		# backward). Each forked worker maintains its own copy.
+		# backward). Each loader worker has its own copy.
 		self._last_idx = -1
 		self._epoch = -1
 		self._prepare_epoch(0)
