@@ -37,22 +37,16 @@ from tangermeme.saturation_mutagenesis import _check_span
 from torch.autograd.graph import saved_tensors_hooks
 from tqdm import tqdm
 
+from ._fast_path import _without_tf32
+from ._fast_path import raised
 from ._saturation_mutagenesis_engine import Engine
-from ._saturation_mutagenesis_engine import _without_tf32
 from ._saturation_mutagenesis_engine import supports
-from .wrappers import ControlWrapper
-from .wrappers import LogCountWrapper
-from .wrappers import NegativeEntropyWrapper
-from .wrappers import ProfileWrapper
+from .wrappers import _OUTPUTS
 from .wrappers import _check_group
 from .wrappers import _check_model
 from .wrappers import _running_on
+from .wrappers import _wrap_output
 
-
-_WRAPPERS = {
-	"logcounts": LogCountWrapper, "profile": ProfileWrapper,
-	"negative_entropy": NegativeEntropyWrapper,
-}
 
 _FAST_MIN_SECONDS = 0.1
 """The fast path is not tried for a job that would take the default path less
@@ -276,7 +270,7 @@ def _fast(model, wrapper, X, output, group, start, end, batch_size, dtype,
 
 	engine = Engine(model, channels=channels, groups=groups, profile=profile,
 		device=device)
-	objective = _WRAPPERS[output](_Predictions())
+	objective = _OUTPUTS[output](_Predictions())
 
 	def predictions(X):
 		profiles, logcounts = _forward(model, X, device)
@@ -439,11 +433,7 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 	"""
 
 	_check_model(model)
-	if output not in _WRAPPERS:
-		raise ValueError("output must be one of {}.".format(", ".join(
-			"`{}`".format(o) for o in _WRAPPERS)))
-
-	wrapper = _WRAPPERS[output](ControlWrapper(model), group=group)
+	wrapper = _wrap_output(model, output, group)
 	if device is None:
 		device = "cuda" if torch.cuda.is_available() else "cpu"
 	device = torch.device(device)
@@ -468,9 +458,8 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 						* X[:, :, start:stop].to("cpu", torch.int8))
 			except Exception as exc:
 				warnings.warn("saturation_mutagenesis is using the default path "
-					"because the fast path raised {}: {}. Pass fast=False to "
-					"skip the fast path.".format(type(exc).__name__,
-					str(exc).strip().split("\n")[0]), RuntimeWarning,
+					"because the fast path {}. Pass fast=False to skip the "
+					"fast path.".format(raised(exc)), RuntimeWarning,
 					stacklevel=2)
 
 		y = tangermeme.saturation_mutagenesis.saturation_mutagenesis(wrapper,

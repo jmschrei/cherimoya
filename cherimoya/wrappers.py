@@ -354,3 +354,24 @@ class ExpectedCountsWrapper(torch.nn.Module):
 			y_expected.append(probs * y_counts[:, i, None, None])
 
 		return torch.cat(y_expected, dim=1)
+
+
+_OUTPUTS = {
+	"logcounts": LogCountWrapper, "profile": ProfileWrapper,
+	"negative_entropy": NegativeEntropyWrapper,
+}
+"""The wrapper of each `output` that the analysis functions and the command
+line take."""
+
+
+def _check_output(output):
+	if output not in _OUTPUTS:
+		raise ValueError("output must be one of {}.".format(", ".join(
+			"`{}`".format(o) for o in _OUTPUTS)))
+
+
+def _wrap_output(model, output, group=None):
+	"""The wrapper of an output over `ControlWrapper(model)`."""
+
+	_check_output(output)
+	return _OUTPUTS[output](ControlWrapper(model), group=group)

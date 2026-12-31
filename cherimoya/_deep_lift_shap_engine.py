@@ -42,11 +42,7 @@ as its fast path, for float32 Cherimoya models only, and compares it with
 tangermeme's `deep_lift_shap` on every call that uses it.
 """
 
-import collections
 import contextlib
-import functools
-import gc
-import inspect
 import logging
 import time
 import types
@@ -68,6 +64,10 @@ from tangermeme.deep_lift_shap import hypothetical_attributions
 from tangermeme.ersatz import dinucleotide_shuffle
 from tqdm import tqdm
 
+from ._attribution_steps import Rejected
+from ._attribution_steps import available_memory
+from ._attribution_steps import compile_pass
+from ._attribution_steps import run_steps
 from .cheri import CONV_NORM_EPS
 from .cheri import _cheri_conv
 from .cheri import _cheri_conv_norm_cpu
@@ -88,11 +88,6 @@ FREE_MEMORY_FRACTION = 0.6
 """On CUDA a step is planned for at most `MEM_BUDGET` bytes and this fraction
 of the device memory the process can use."""
 
-RECOMPILE_LIMIT = 8
-"""Compiles allowed per compiled pass of one engine, where torch.compile
-takes `isolate_recompiles`: one per step size, and the step size halves at
-most 5 times from 32."""
-
 RELATIVE_DELTA_MAX = 0.01
 """`Engine.run` warns when the mean convergence delta exceeds this fraction
 of the mean |y_x - y_r|, the bound `deep_lift_shap` checks per batch."""
@@ -105,6 +100,13 @@ class BlockWeights(NamedTuple):
 	W1: torch.Tensor  # (H, C) linear1, no bias
 	W2: torch.Tensor  # (C, H) linear2, no bias
 	d: int  # dilation, 2**i
+
+
+def read_blocks(model, get):
+	"""The `BlockWeights` of every block, each tensor passed through `get`."""
+
+	return tuple(BlockWeights(get(b.conv.conv_weight), get(b.linear1.weight),
+		get(b.linear2.weight), int(b.dilation)) for b in model.blocks)
 
 
 class BlockSaved(NamedTuple):
@@ -124,14 +126,6 @@ class Result(NamedTuple):
 	deltas: torch.Tensor  # (N, K) convergence deltas
 	y_x: torch.Tensor  # (N,) the attributed output of each sequence
 	y_r: torch.Tensor  # (N, K) the attributed output of each reference
-
-
-class _Rejected(Exception):
-	"""Raised within `Engine.run` to end it when `accept` returns False."""
-
-	def __init__(self, n_done):
-		super().__init__(n_done)
-		self.n_done = n_done
 
 
 def dw3(h, cw, d):
@@ -398,47 +392,6 @@ def _joint_rows(X, references, S, pin_memory):
 	return rows
 
 
-def compile_pass(fn):
-	"""fn under torch.compile, as an engine runs its passes on CUDA.
-
-	Dynamo stops compiling a function after `recompile_limit` compiles, 8 by
-	default, and raises under fullgraph. Where torch.compile takes
-	`isolate_recompiles` (torch 2.13 and later), the compiled fn has its own
-	count. Before that, every compile of fn in the process counts towards
-	one limit, so the limit is raised to Dynamo's
-	`accumulated_recompile_limit` while fn runs, and engines of the same
-	shapes share their compiled code.
-
-
-	Parameters
-	----------
-	fn: callable
-		The pass, a module-level function of tensors.
-
-
-	Returns
-	-------
-	compiled: callable
-		The compiled fn.
-	"""
-
-	kwargs = {"fullgraph": True, "dynamic": False, "mode": "default"}
-	parameters = inspect.signature(torch.compile).parameters
-	if {"recompile_limit", "isolate_recompiles"} <= set(parameters):
-		return torch.compile(fn, recompile_limit=RECOMPILE_LIMIT,
-			isolate_recompiles=True, **kwargs)
-
-	compiled = torch.compile(fn, **kwargs)
-
-	@functools.wraps(fn)
-	def run(*args, **kwargs):
-		config = torch._dynamo.config
-		with config.patch(recompile_limit=config.accumulated_recompile_limit):
-			return compiled(*args, **kwargs)
-
-	return run
-
-
 class Engine:
 	"""DeepLIFT/DeepSHAP attributions of a Cherimoya model's count head or
 	profile: what ``deep_lift_shap(Wrapper(ControlWrapper(model), group), X,
@@ -522,9 +475,7 @@ class Engine:
 			return t.detach().to(self.device)
 
 		self.W0, self.b0 = get(model.iconv.weight), get(model.iconv.bias)
-		self.blocks = tuple(BlockWeights(get(b.conv.conv_weight),
-			get(b.linear1.weight), get(b.linear2.weight), int(b.dilation))
-			for b in model.blocks)
+		self.blocks = read_blocks(model, get)
 		self.Wl, self.bl = get(model.linear.weight), get(model.linear.bias)
 		self.output = output
 
@@ -614,7 +565,7 @@ class Engine:
 			progress.update(b - a)
 			if accept is not None and a < n_accept <= b:
 				if not accept(attr[:n_accept]):
-					raise _Rejected(b)
+					raise Rejected(b)
 
 		# The gradient of the attributed count at the final residual stream,
 		# which every pair shares: the head averages positions [T, L - T)
@@ -631,7 +582,7 @@ class Engine:
 		try:
 			with device:
 				self._steps(X, references, K, G0, consume)
-		except _Rejected as rejected:
+		except Rejected as rejected:
 			n = rejected.n_done
 			return Result(attr[:n], deltas[:n], y_x[:n], y_r[:n])
 		finally:
@@ -668,9 +619,7 @@ class Engine:
 		if self.seqs_per_step is not None:
 			S = self.seqs_per_step
 		elif self.device.type == "cuda":
-			free, _ = torch.cuda.mem_get_info(self.device)
-			available = (free + torch.cuda.memory_reserved(self.device)
-				- torch.cuda.memory_allocated(self.device))
+			available = available_memory(self.device)
 			per_sequence = step_bytes(1, K, L, self.C, self.H,
 				len(self.blocks), self.W0.dtype.itemsize,
 				0 if self.output == "logcounts" else len(self.Wf))
@@ -780,66 +729,12 @@ class Engine:
 		before it (the class docstring)."""
 
 		N, _, L = X.shape
-		cuda = self.device.type == "cuda"
-		S = self._step_size(N, K, L)
 
-		def finish(a, b, out, done):
-			if done is not None:
-				done.synchronize()
-
-			consume(a, b, out)
-
-		starts = collections.deque(range(0, N, S))
-		pending, compiles = None, cuda
-		while starts:
-			a = starts.popleft()
+		def prepare(a, S):
 			b = min(a + S, N)
-			rows = _joint_rows(X[a:b], self._references(X, references, a, b, K),
-				S, pin_memory=cuda)
+			return b, _joint_rows(X[a:b], self._references(X, references, a, b,
+				K), S, pin_memory=self.device.type == "cuda")
 
-			# The error is handled outside the except clause: its traceback
-			# holds the failed step's tensors, which must be freed before the
-			# cache is emptied.
-			failed, done = None, None
-			try:
-				out = self._step(rows.to(self.device, non_blocking=True), S, K,
-					G0)
-				if cuda:
-					out = [t.to("cpu", non_blocking=True) for t in out]
-					done = torch.cuda.Event(blocking=True)
-					done.record()
-			except torch.cuda.OutOfMemoryError as exc:
-				if S == 1:
-					raise
-
-				failed = str(exc).strip().split("\n")[0]
-
-			if failed is not None:
-				if pending is not None:
-					finish(*pending)
-					pending = None
-
-				torch.cuda.synchronize(self.device)
-				gc.collect()
-				torch.cuda.empty_cache()
-				logger.warning("out of GPU memory with %d sequences per step; "
-					"retrying with %d (%s)", S, S // 2, failed)
-				S //= 2
-				starts = collections.deque(range(a, N, S))
-				compiles = True
-				continue
-
-			# A call that compiles, the first at a step size, leaves Dynamo's
-			# tracing state in reference cycles that hold a whole step's
-			# activations. Only the cyclic garbage collector frees them.
-			if compiles:
-				gc.collect()
-				compiles = False
-
-			if pending is not None:
-				finish(*pending)
-
-			pending = (a, b, out, done)
-
-		if pending is not None:
-			finish(*pending)
+		run_steps(N, self._step_size(N, K, L), prepare,
+			lambda rows, S: self._step(rows, S, K, G0), consume, self.device,
+			"sequences per step", logger)

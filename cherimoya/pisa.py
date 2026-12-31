@@ -21,22 +21,19 @@ sequence in float32 for a model with the default trimming over 2,114 bp.
 from __future__ import annotations
 
 import contextlib
-import time
-import warnings
 
 from numbers import Integral
 
-import numpy
 import torch
 import tangermeme.pisa
 
 from tangermeme.ersatz import dinucleotide_shuffle
-from tangermeme.utils import validate_input
 
+from ._fast_path import _can_use_fast_path
+from ._fast_path import _times_input
+from ._fast_path import attribute_checked
+from ._fast_path import takes_references
 from ._pisa_engine import Engine
-from .deep_lift_shap import _can_use_fast_path
-from .deep_lift_shap import _disagreement
-from .deep_lift_shap import _times_input
 from .deep_lift_shap import attribution_ops
 from .wrappers import ControlWrapper
 from .wrappers import _check_model
@@ -207,12 +204,11 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 	X = _outside_inference_mode(X)
 	references = _outside_inference_mode(references)
 	threshold = float("inf") if warning_threshold is None else warning_threshold
-	given = isinstance(references, torch.Tensor)
 	dtype = next(model.parameters()).dtype
 
 	# tangermeme's pisa takes gradients with respect to X and the references
 	# as they are given, so they must be floating point.
-	def default(X_, references_):
+	def default(X_, references_, seed):
 		# tangermeme goes back through one graph several times, which a forward
 		# that was compiled under autocast does not allow.
 		uncompiled = (torch.compiler.set_stance("force_eager")
@@ -228,59 +224,23 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 				n_shuffles=n_shuffles, hypothetical=True,
 				warning_threshold=threshold,
 				additional_nonlinear_ops=attribution_ops(), device=device,
-				random_state=random_state, verbose=verbose)
+				random_state=seed, verbose=verbose)
 
-	def default_part(a, b=None):
-		return default(X[a:b], references[a:b] if given else references)
+	def fast_path(references_, seed, accept):
+		with _running_on(device):
+			engine = Engine(model, channel=channel, device=device,
+				n_shuffles=n_shuffles, random_state=seed,
+				warning_threshold=warning_threshold)
+			return engine.run(X, references_, verbose=verbose,
+				n_accept=_CHECK_SEQUENCES, accept=accept).attr
 
-	def finish(attributions):
-		return attributions if hypothetical else _times_input(attributions,
-			X.cpu()[:, None])
+	if (fast and _can_use_fast_path(model, device)
+			and isinstance(X, torch.Tensor) and len(X) > _CHECK_SEQUENCES
+			and takes_references(references)):
+		attributions = attribute_checked("pisa", X, references, random_state,
+			_CHECK_SEQUENCES, _FAST_MIN_SECONDS, default, fast_path)
+	else:
+		attributions = default(X, references, random_state)
 
-	n, half = _CHECK_SEQUENCES, _CHECK_SEQUENCES // 2
-	if not (fast and _can_use_fast_path(model, device)
-			and isinstance(X, torch.Tensor) and len(X) > n
-			and (references is dinucleotide_shuffle or given)):
-		return finish(default(X, references))
-
-	# The default path checks only the sequences it is given, so the whole
-	# input is checked here, before either path runs, as tangermeme checks
-	# it: an unknown character in a sequence the check does not attribute
-	# raises the same error with fast=True as with fast=False.
-	validate_input(X, "X", shape=(-1, -1, -1), ohe=True)
-	if given:
-		validate_input(references, "references", shape=(X.shape[0], -1,
-			X.shape[1], X.shape[2]), ohe=True, allow_N=True, ohe_dim=-2)
-
-	# Both paths draw the references of every sequence with the seed
-	# random_state, so they draw the same references only with a seed.
-	if random_state is None:
-		random_state = int(numpy.random.randint(0, 9_999_999))
-
-	checked = [default_part(0, half)]
-	began = time.perf_counter()
-	checked.append(default_part(half, n))
-	seconds = time.perf_counter() - began
-	checked = torch.cat(checked)
-
-	if seconds * (len(X) - half) / (n - half) >= _FAST_MIN_SECONDS:
-		try:
-			with _running_on(device):
-				engine = Engine(model, channel=channel, device=device,
-					n_shuffles=n_shuffles, random_state=random_state,
-					warning_threshold=warning_threshold)
-				attributions = engine.run(X, references if given else None,
-					verbose=verbose, n_accept=n, accept=lambda attr:
-					_disagreement(attr, checked) is None).attr
-			reason = _disagreement(attributions[:n], checked)
-			if reason is None:
-				return finish(attributions)
-		except Exception as exc:
-			reason = "it raised {}: {}".format(type(exc).__name__,
-				str(exc).strip().split("\n")[0])
-
-		warnings.warn("pisa is using the default path because the fast path "
-			"{}. Pass fast=False to skip the fast path.".format(reason),
-			RuntimeWarning, stacklevel=2)
-
-	return finish(torch.cat([checked, default_part(n)]))
+	return attributions if hypothetical else _times_input(attributions,
+		X.cpu()[:, None])

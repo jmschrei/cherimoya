@@ -35,10 +35,7 @@ without getting the fusion.
 
 from __future__ import annotations
 
-import time
-import warnings
 
-import numpy
 import torch
 import tangermeme.deep_lift_shap
 
@@ -46,22 +43,21 @@ from tangermeme._deep_lift_utils import _layer_normalization_grad
 from tangermeme._deep_lift_utils import _layer_normalization_stats
 from tangermeme._deep_lift_utils import _layer_normalization_terms
 from tangermeme.ersatz import dinucleotide_shuffle
-from tangermeme.utils import validate_input
 
 from ._deep_lift_shap_engine import Engine
-from ._deep_lift_shap_engine import OUTPUTS
+from ._fast_path import _agreement  # noqa: F401
+from ._fast_path import _can_use_fast_path
+from ._fast_path import _times_input
+from ._fast_path import attribute_checked
+from ._fast_path import takes_references
 from .cheri import CONV_NORM_EPS
 from .cheri import FusedDilatedConvNorm
 from .cheri import _cheri_conv
-from .cheri import _has_hooks
-from .cherimoya import Cherimoya
-from .wrappers import ControlWrapper
-from .wrappers import LogCountWrapper
-from .wrappers import NegativeEntropyWrapper
-from .wrappers import ProfileWrapper
 from .wrappers import _check_model
+from .wrappers import _check_output
 from .wrappers import _outside_inference_mode
 from .wrappers import _running_on
+from .wrappers import _wrap_output
 
 
 def conv_norm_op(module, grad_input, grad_output):
@@ -197,81 +193,18 @@ warms up the first time a process runs it, compiling its passes, which took
 23 seconds on an H200 with empty compile caches and from 7 to 23 with warm
 ones in our measurements."""
 
-_CHECK_PEARSON_MIN = 0.9999
-_CHECK_REL_L2_MAX = 1e-2
-"""The fast path's attributions of a sequence agree with the default path's
-when their Pearson correlation is at least `_CHECK_PEARSON_MIN` and their
-relative L2 distance at most `_CHECK_REL_L2_MAX`."""
-
 
 def _make_wrapper(model, output, group):
 	"""`LogCountWrapper`, `ProfileWrapper` or `NegativeEntropyWrapper` over
 	`ControlWrapper(model)`, the module `cherimoya attribute` attributes."""
 
-	if output not in OUTPUTS:
-		raise ValueError("output must be one of {}.".format(", ".join(
-			"`{}`".format(o) for o in OUTPUTS)))
-
+	_check_output(output)
 	if output == "logcounts" and group is None and len(model.signal_groups) > 1:
 		raise ValueError("deep_lift_shap attributes one output; set `group` "
 			"to one of the model's {} signal groups".format(
 			len(model.signal_groups)))
 
-	inner = ControlWrapper(model)
-	if output == "logcounts":
-		return LogCountWrapper(inner, group=group)
-
-	if output == "negative_entropy":
-		return NegativeEntropyWrapper(inner, group=group)
-
-	return ProfileWrapper(inner, group=group)
-
-
-def _can_use_fast_path(model, device):
-	"""Whether a fast path may stand in for calls to the model. It computes in
-	float32, whatever the caller's autocast, and calls no module, so a hook
-	would not run."""
-
-	return (isinstance(model, Cherimoya)
-		and all(p.dtype == torch.float32 for p in model.parameters())
-		and not _has_hooks(model.modules())
-		and not torch.is_autocast_enabled(torch.device(device).type))
-
-
-def _agreement(ours, stock):
-	"""The lowest Pearson correlation and the highest relative L2 distance,
-	||ours - stock|| / ||stock||, between the attributions of each sequence
-	(n, 4, length), in float64. A NaN in either gives NaN."""
-
-	a, b = ours.double().flatten(1), stock.double().flatten(1)
-	rel = (a - b).norm(dim=1) / b.norm(dim=1).clamp_min(1e-30)
-	ac = a - a.mean(dim=1, keepdim=True)
-	bc = b - b.mean(dim=1, keepdim=True)
-	r = (ac * bc).sum(dim=1) / (ac.norm(dim=1) * bc.norm(dim=1)).clamp_min(
-		1e-300)
-	return float(r.min()), float(rel.max())
-
-
-def _disagreement(ours, stock):
-	"""Why the attributions of the first sequences are too far from the default
-	path's, or None if they are not."""
-
-	pearson, rel_l2 = _agreement(ours, stock)
-	if pearson >= _CHECK_PEARSON_MIN and rel_l2 <= _CHECK_REL_L2_MAX:
-		return None
-
-	return ("its attributions of the first {} sequences had a Pearson "
-		"correlation as low as {:.6f} and a relative L2 distance as high as "
-		"{:.3g} with the default path's".format(len(stock), pearson, rel_l2))
-
-
-def _times_input(attributions, X):
-	"""The product of new attributions and X, in place where its dtype allows,
-	so that the largest tensor of a job is not held twice."""
-
-	if torch.result_type(attributions, X) == attributions.dtype:
-		return attributions.mul_(X)
-	return attributions * X
+	return _wrap_output(model, output, group)
 
 
 def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
@@ -404,70 +337,33 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	X = _outside_inference_mode(X)
 	references = _outside_inference_mode(references)
 	threshold = float("inf") if warning_threshold is None else warning_threshold
-	given = isinstance(references, torch.Tensor)
 
-	def default(X_, references_):
+	def default(X_, references_, seed):
 		with _running_on(device):
 			return tangermeme.deep_lift_shap.deep_lift_shap(wrapper, X_,
 				batch_size=batch_size, references=references_,
 				n_shuffles=n_shuffles, hypothetical=True,
 				warning_threshold=threshold,
 				additional_nonlinear_ops=attribution_ops(), dtype=dtype,
-				device=device, random_state=random_state, verbose=verbose)
+				device=device, random_state=seed, verbose=verbose)
 
-	def default_part(a, b=None):
-		return default(X[a:b], references[a:b] if given else references)
+	def fast_path(references_, seed, accept):
+		with _running_on(device):
+			engine = Engine(model, output=output, group=group, device=device,
+				n_shuffles=n_shuffles, random_state=seed,
+				warning_threshold=warning_threshold)
+			return engine.run(X, references_, verbose=verbose,
+				n_accept=_CHECK_SEQUENCES, accept=accept).attr
 
-	def finish(attributions):
-		return attributions if hypothetical else _times_input(attributions,
-			X.cpu())
-
-	n, half = _CHECK_SEQUENCES, _CHECK_SEQUENCES // 2
-	if not (fast and dtype in (None, "float32", torch.float32)
+	if (fast and dtype in (None, "float32", torch.float32)
 			and _can_use_fast_path(model, device)
-			and isinstance(X, torch.Tensor) and len(X) > n
-			and (references is dinucleotide_shuffle or given)):
-		return finish(default(X, references))
+			and isinstance(X, torch.Tensor) and len(X) > _CHECK_SEQUENCES
+			and takes_references(references)):
+		attributions = attribute_checked("deep_lift_shap", X, references,
+			random_state, _CHECK_SEQUENCES, _FAST_MIN_SECONDS, default,
+			fast_path)
+	else:
+		attributions = default(X, references, random_state)
 
-	# The default path checks only the sequences it is given, so the whole
-	# input is checked here, before either path runs, as tangermeme checks
-	# it: an unknown character in a sequence the check does not attribute
-	# raises the same error with fast=True as with fast=False.
-	validate_input(X, "X", shape=(-1, -1, -1), ohe=True)
-	if given:
-		validate_input(references, "references", shape=(X.shape[0], -1,
-			X.shape[1], X.shape[2]), ohe=True, allow_N=True, ohe_dim=-2)
-
-	# Both paths draw reference k of every sequence with the seed
-	# random_state + k, so they draw the same references only with a seed.
-	if random_state is None:
-		random_state = int(numpy.random.randint(0, 9_999_999))
-
-	checked = [default_part(0, half)]
-	began = time.perf_counter()
-	checked.append(default_part(half, n))
-	seconds = time.perf_counter() - began
-	checked = torch.cat(checked)
-
-	if seconds * (len(X) - half) / (n - half) >= _FAST_MIN_SECONDS:
-		try:
-			with _running_on(device):
-				engine = Engine(model, output=output, group=group,
-					device=device, n_shuffles=n_shuffles,
-					random_state=random_state,
-					warning_threshold=warning_threshold)
-				attributions = engine.run(X, references if given else None,
-					verbose=verbose, n_accept=n, accept=lambda attr:
-					_disagreement(attr, checked) is None).attr
-			reason = _disagreement(attributions[:n], checked)
-			if reason is None:
-				return finish(attributions)
-		except Exception as exc:
-			reason = "it raised {}: {}".format(type(exc).__name__,
-				str(exc).strip().split("\n")[0])
-
-		warnings.warn("deep_lift_shap is using the default path because the "
-			"fast path {}. Pass fast=False to skip the fast path."
-			.format(reason), RuntimeWarning, stacklevel=2)
-
-	return finish(torch.cat([checked, default_part(n)]))
+	return attributions if hypothetical else _times_input(attributions,
+		X.cpu())

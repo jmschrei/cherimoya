@@ -12,12 +12,9 @@ def run(args):
 	from tangermeme.saturation_mutagenesis import saturation_mutagenesis
 
 	from cherimoya import Cherimoya
-	from cherimoya import ControlWrapper
-	from cherimoya import LogCountWrapper
-	from cherimoya import NegativeEntropyWrapper
-	from cherimoya import ProfileWrapper
-	from cherimoya._deep_lift_shap_engine import OUTPUTS
 	from cherimoya.deep_lift_shap import deep_lift_shap
+	from cherimoya.wrappers import _check_output
+	from cherimoya.wrappers import _wrap_output
 	from .._checks import check_device
 	from .._checks import check_given
 	from .._checks import check_loci
@@ -39,9 +36,7 @@ def run(args):
 			stacklevel=2)
 		parameters["output"] = "logcounts"
 
-	if parameters["output"] not in OUTPUTS:
-		raise ValueError("output must be one of {}.".format(", ".join(
-			"`{}`".format(o) for o in OUTPUTS)))
+	_check_output(parameters["output"])
 
 	if not isinstance(parameters["fast"], bool):
 		raise ValueError("`fast` must be true or false, got {!r}".format(
@@ -118,9 +113,7 @@ def run(args):
 			fast=parameters["fast"],
 		)[:, :, start:end].float()
 	else:
-		wrapper = {"logcounts": LogCountWrapper, "profile": ProfileWrapper,
-			"negative_entropy": NegativeEntropyWrapper}[parameters["output"]](
-			ControlWrapper(model), group=group)
+		wrapper = _wrap_output(model, parameters["output"], group)
 
 		X_attr = saturation_mutagenesis(
 			wrapper,

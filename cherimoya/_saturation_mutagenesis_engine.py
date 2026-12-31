@@ -34,26 +34,23 @@ This module is private. `cherimoya.saturation_mutagenesis` runs it as its fast
 path.
 """
 
-import contextlib
 import math
-import threading
 
 import torch
 import torch.nn.functional as F
 
+from ._fast_path import _without_tf32
+from ._standard_model import not_standard
 from .cheri import CONV_NORM_EPS
 from .cheri import HAS_TRITON
-from .cheri import CheriBlock
-from .cheri import FusedDilatedConvNorm
-from .cheri import _has_hooks
-from .cherimoya import Cherimoya
-from .cherimoya import _is_same_padded
 
 if HAS_TRITON:
 	import triton
 	import triton.language as tl
 
 	from triton.runtime.errors import OutOfResources
+
+	from ._block_kernels import _gelu as _kernel_gelu
 
 
 EXACT_FRACTION = 0.05
@@ -78,68 +75,10 @@ MLP_SETTINGS = ((64, 32), (32, 32), (32, 16), (16, 16))
 tried. The first needs too many registers above 128 filters."""
 
 
-def _is_tanh_gelu(module):
-	return type(module) is torch.nn.GELU and module.approximate == 'tanh'
-
-
 def supports(model):
-	"""Why the engine cannot run a model, or None if it can.
+	"""Why the engine cannot run a model, or None if it can."""
 
-	The engine reads the weights rather than calling the modules, so each module
-	must be the one that `Cherimoya` builds, without hooks.
-	"""
-
-	if type(model) is not Cherimoya:
-		return "the model is not a Cherimoya"
-	if len(model.blocks) == 0:
-		return "the model has no blocks"
-	if any(type(block) is not CheriBlock for block in model.blocks):
-		return "a block is not a CheriBlock"
-	if not all(type(block.conv) is FusedDilatedConvNorm
-			and _is_tanh_gelu(block.activation)
-			and type(block.linear1) is type(block.linear2) is torch.nn.Linear
-			and block.linear1.bias is None and block.linear2.bias is None
-			for block in model.blocks):
-		return "a layer of a block was replaced"
-	if not (_is_same_padded(model.iconv) and _is_same_padded(model.fconv)
-			and _is_tanh_gelu(model.igelu)
-			and type(model.linear) is torch.nn.Linear
-			and model.linear.bias is not None):
-		return "the stem or a head was replaced"
-	if model.trimming < 0:
-		return "the trimming is negative"
-	if _has_hooks(model.modules()):
-		return "a module has a hook"
-	return None
-
-
-_tf32_lock = threading.Lock()
-_tf32_users = 0
-_tf32_before = None
-
-
-@contextlib.contextmanager
-def _without_tf32():
-	"""Run float32 products and convolutions without TF32.
-
-	The flags are the process's, so with several threads in here the first one
-	in saves them and the last one out restores them."""
-
-	global _tf32_users, _tf32_before
-
-	matmul, cudnn = torch.backends.cuda.matmul, torch.backends.cudnn
-	with _tf32_lock:
-		if _tf32_users == 0:
-			_tf32_before = matmul.allow_tf32, cudnn.allow_tf32
-			matmul.allow_tf32 = cudnn.allow_tf32 = False
-		_tf32_users += 1
-	try:
-		yield
-	finally:
-		with _tf32_lock:
-			_tf32_users -= 1
-			if _tf32_users == 0:
-				matmul.allow_tf32, cudnn.allow_tf32 = _tf32_before
+	return not_standard(model)
 
 
 def _gelu(x):
@@ -439,12 +378,6 @@ if HAS_TRITON:
 	#
 	# Positions within a batch's activations and within the fields are computed
 	# in 64 bits. Both can hold more than 2**31 values for long sequences.
-
-	@triton.jit
-	def _kernel_gelu(x):
-		r = tl.rsqrt(1.0 + tl.exp2(-2.3022082 * x * (1.0 + 0.044715 * x * x)))
-		return x * r * r
-
 
 	@triton.jit
 	def _load_taps(W_ptr, offs_c, C: tl.constexpr):

@@ -141,6 +141,7 @@ if HAS_TRITON:
 	from ._conv_norm_kernels import _is_h200
 	from ._conv_norm_kernels import needs_wide_positions
 	from . import _block_kernels
+	from ._block_kernels import _gelu
 
 	###
 	# FWD-BWD KERNELS FOR TRAINING AND GRADIENTS
@@ -542,16 +543,6 @@ if HAS_TRITON:
 	# FWD-ONLY KERNELS FOR INFERENCE, E.G., SATURATION MUTAGENESIS
 	###
 
-	@triton.jit
-	def _fwd_inf_gelu(x):
-		# gelu(x) = 0.5*x*(1+tanh(u)); 1+tanh(u) = 2/(1+exp(-2u));
-		# 2u = 2*sqrt(2/pi)*x*(1+0.044715*x^2). The constants include the
-		# log2(e) of an exp2. The square of a reciprocal square root takes
-		# fewer instructions than a division, and is 0 where exp2 is inf.
-		r = tl.rsqrt(1.0 + tl.exp2(-2.3022082 * x * (1.0 + 0.044715 * x * x)))
-		return x * r * r
-
-
 	@triton.autotune(
 		configs=[triton.Config({}, num_warps=nw, num_stages=ns)
 		         for nw, ns in itertools.product([4, 8, 16], [2, 3, 4, 5])],
@@ -712,7 +703,7 @@ if HAS_TRITON:
 			w2 = tl.load(W2_ptr + offs_c[None, :] * H + hk[:, None],
 			             mask=mask_c[None, :], other=0.0)
 			z = tl.dot(x_dot, w1, out_dtype=tl.float32)
-			h_post = _fwd_inf_gelu(z).to(W1_ptr.dtype.element_ty)
+			h_post = _gelu(z).to(W1_ptr.dtype.element_ty)
 			acc = tl.dot(h_post, w2, acc, out_dtype=tl.float32)
 
 		out = acc.to(Out_ptr.dtype.element_ty)
