@@ -9,6 +9,8 @@ import threading
 import time
 import warnings
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy
 import pandas
 import pytest
@@ -1151,21 +1153,25 @@ class _Dataset(torch.utils.data.Dataset):
 		return torch.tensor(i)
 
 
-def _loader_threads():
-	return [t for t in threading.enumerate()
-		if t.name.startswith("cherimoya-loader")]
+@pytest.fixture
+def loader_threads():
+	"""The loader threads started since the test began."""
+
+	before = set(threading.enumerate())
+	return lambda: [t for t in threading.enumerate() if t not in before
+		and t.name.startswith("cherimoya-loader")]
 
 
-def test_the_threaded_loader_gives_the_batches_in_order():
+def test_the_threaded_loader_gives_the_batches_in_order(loader_threads):
 	dataset = _Dataset()
 	loader = _ThreadedLoader(dataset, batch_size=4)
 	for _ in range(2):
 		assert torch.equal(torch.cat(list(loader)), torch.arange(40))
 	assert {name for _, name in dataset.read} == {"cherimoya-loader_0"}
-	assert _loader_threads() == []
+	assert loader_threads() == []
 
 
-def test_the_threaded_loader_reads_a_few_batches_ahead():
+def test_the_threaded_loader_reads_a_few_batches_ahead(loader_threads):
 	dataset = _Dataset()
 	batches = iter(_ThreadedLoader(dataset, batch_size=4))
 	next(batches)
@@ -1176,16 +1182,56 @@ def test_the_threaded_loader_reads_a_few_batches_ahead():
 	assert len(dataset.read) == 12
 
 	batches.close()
-	assert _loader_threads() == []
+	assert loader_threads() == []
 	assert len(dataset.read) == 12
 
 
-def test_the_threaded_loader_raises_the_error_of_an_example():
+def test_the_threaded_loader_raises_the_error_of_an_example(loader_threads):
 	batches = iter(_ThreadedLoader(_Dataset(fails_at=9), batch_size=4))
 	assert len(next(batches)) == len(next(batches)) == 4
 	with pytest.raises(ValueError, match="example 9 is broken"):
 		next(batches)
-	assert _loader_threads() == []
+	assert loader_threads() == []
+
+
+@pytest.mark.parametrize("n_threads,expected", [(3, 3), (6, 4)])
+def test_the_threaded_loader_limits_its_own_threads_alone(n_threads, expected):
+	counts = []
+
+	class Counted(_Dataset):
+		def __getitem__(self, i):
+			counts.append(torch.get_num_threads())
+			return super().__getitem__(i)
+
+	original = torch.get_num_threads()
+	try:
+		torch.set_num_threads(n_threads)
+		for _ in _ThreadedLoader(Counted(), batch_size=4):
+			assert torch.get_num_threads() == n_threads
+			with ThreadPoolExecutor(1) as new_thread:
+				assert (new_thread.submit(torch.get_num_threads).result()
+					== n_threads)
+	finally:
+		torch.set_num_threads(original)
+	assert set(counts) == {expected}
+
+
+def test_a_fit_leaves_the_sampler_and_no_thread(tmp_path, loader_threads):
+	model = _model([1])
+	data, X_valid, y_valid, _ = _data([1], 4)
+	model.name = str(tmp_path / "run")
+
+	epoch, labels = data._epoch, data._labels
+	examples = [data[i] for i in range(len(data))]
+	data._last_idx = -1
+	fit(model, data, X_valid, y_valid, max_epochs=3, accelerator="cpu",
+		batch_size=BATCH_SIZE, num_workers=1)
+
+	assert data._epoch == epoch and data._labels is labels
+	for i, example in enumerate(examples):
+		assert all(torch.equal(torch.as_tensor(a), torch.as_tensor(b))
+			for a, b in zip(data[i], example))
+	assert loader_threads() == []
 
 
 class _OwnSampler(PeakNegativeSampler):

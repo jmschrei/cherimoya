@@ -117,10 +117,10 @@ Training
   examples and their order are unchanged.
 * :func:`cherimoya.training.fit` with ``num_workers`` of 1, the default,
   makes the training batches in a thread rather than in another process,
-  which had to pass each batch back. With 256 signal tracks, the steps of a
-  bfloat16 fit on an H200 took 11 to 15 ms rather than 21 to 25, and 9.5
-  rather than 15.5 with the signals in ``uint16``. With 1 or 64 tracks they
-  take the same time as before. The examples and their order are the same. A
+  which had to pass each batch back. It uses up to four CPU threads. With
+  256 signal tracks, the steps of a bfloat16 fit on an H200 took 11 to 15 ms
+  rather than 21 to 25, and 9.5 rather than 15.5 with the signals in
+  ``uint16``. With 1 or 64 tracks they take the same time as before. The examples and their order are the same. A
   dataset other than :class:`cherimoya.io.PeakNegativeSampler` itself still
   gets a process.
 * With ``devices`` above 1, the ranks other than 0 release their copy
