@@ -568,8 +568,8 @@ def run(args):
 	_check_signals(parameters, signal_files, control_files)
 	_check_steps(parameters, signal_files, control_files)
 
-	# Each step puts what it makes, such as the peaks or the model, into
-	# `parameters`, where the later steps find it.
+	# The steps up to the fit put what they make, such as the peaks and the
+	# model, into `parameters`, where the later steps find it.
 	if parameters["loci"] is None:
 		_call_peaks(parameters, signal_files, control_files)
 	_check_peaks(parameters)
