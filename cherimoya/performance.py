@@ -13,11 +13,12 @@ AND THE SECOND ARGUMENT MUST BE IN COUNT SPACE FOR THESE FUNCTIONS.
 
 import torch
 
-from .io import _signed_view
-from .io import _sum_counts
-from .io import _to_float
-from .io import _validate_signal_groups
+from ._utils import _signed_view
+from ._utils import _sum_counts
+from ._utils import _to_float
+from ._utils import _validate_signal_groups
 from .losses import MNLLLoss
+from .losses import _pool_groups
 
 
 def smooth_gaussian1d(x, kernel_sigma, kernel_width):
@@ -487,21 +488,12 @@ def calculate_performance_measures(logps, true_counts, pred_log_counts,
 		if n_pred != len(signal_groups):
 			raise ValueError("signal_groups has {} groups but pred_log_counts "
 				"has {} count outputs.".format(len(signal_groups), n_pred))
-	if signal_groups is not None:
 		if sum(signal_groups) != per_channel.shape[-1]:
 			raise ValueError(
 				"sum(signal_groups)={} does not match true_counts channel "
 				"count ({})".format(sum(signal_groups),
 					per_channel.shape[-1]))
-		if len(signal_groups) == per_channel.shape[-1]:
-			per_target = per_channel
-		else:
-			group_idx = torch.repeat_interleave(
-				torch.arange(len(signal_groups), device=per_channel.device),
-				torch.tensor(signal_groups, device=per_channel.device))
-			per_target = torch.zeros(per_channel.shape[0], len(signal_groups),
-				device=per_channel.device, dtype=per_channel.dtype)
-			per_target.index_add_(1, group_idx, per_channel)
+		per_target = _pool_groups(per_channel, signal_groups)
 	else:
 		per_target = per_channel.sum(dim=-1, keepdim=True)
 

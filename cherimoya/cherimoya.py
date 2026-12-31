@@ -12,12 +12,14 @@ import gc
 import torch
 
 from . import _cpu_inference
+from ._utils import _has_hooks
+from ._utils import _is_same_padded
+from ._utils import _validate_signal_groups
 from .cheri import CheriBlock
 from .cheri import FusedDilatedConvNorm
 from .cheri import HAS_TRITON
-from .cheri import _has_hooks
 from .cheri import _renew_converted_weights
-from .io import _validate_signal_groups
+from .losses import _group_depths  # noqa: F401
 
 if HAS_TRITON:
 	from . import _block_kernels
@@ -42,17 +44,6 @@ def _paused_gc():
 	finally:
 		if enabled:
 			gc.enable()
-
-
-def _is_same_padded(module):
-	"""Whether a module is a plain convolution that keeps the length."""
-
-	return (type(module) is torch.nn.Conv1d
-		and module.kernel_size[0] % 2 == 1
-		and module.padding == (module.kernel_size[0] // 2,)
-		and module.stride == (1,) and module.dilation == (1,)
-		and module.groups == 1 and module.padding_mode == 'zeros'
-		and module.bias is not None)
 
 
 class EMA:
@@ -131,52 +122,6 @@ class EMA:
 			if name in self._backup:
 				p.copy_(self._backup[name])
 		self._backup = {}
-
-
-def _group_depths(y, signal_groups, reduce=None):
-	"""Batch-mean observed counts for each signal group.
-
-	The profile MNLL is a sum of per-read log-likelihoods, so it scales with
-	read depth; dividing each group's term by its own depth makes the
-	weighted term depth-invariant. The channel axis of ``y`` is ordered by
-	group, so a group's depth is a sum over its own channels only.
-
-	Summing over every group at once instead would rescale all groups by the
-	same number and leave their weights relative to each other untouched,
-	which is not a normalization across groups at all.
-
-
-	Parameters
-	----------
-	y: torch.tensor, shape=(batch_size, n_channels, length)
-		The observed counts.
-
-	signal_groups: list of int
-		Channels belonging to each group, in order.
-
-	reduce: callable or None, optional
-		Applied to the per-group means before the floor. Data-parallel
-		training passes one that averages them across devices, so that the
-		depths are those of the whole global batch. Default is None.
-
-
-	Returns
-	-------
-	depths: torch.tensor, shape=(n_groups,)
-		Batch-mean counts per group, floored at 1 so the division is safe on
-		a batch where a group has no reads.
-	"""
-
-	depths, lo = [], 0
-	for width in signal_groups:
-		depths.append(y[:, lo:lo + width].sum(dim=(1, 2)).float().mean())
-		lo += width
-
-	depths = torch.stack(depths)
-	if reduce is not None:
-		depths = reduce(depths)
-
-	return depths.clamp(min=1.0)
 
 
 class Cherimoya(torch.nn.Module):

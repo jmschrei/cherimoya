@@ -44,6 +44,7 @@ import torch
 import torch.nn.functional as F
 
 from ._autograd import first_derivative_only
+from ._utils import _has_hooks
 
 
 try:
@@ -902,13 +903,6 @@ class FusedDilatedConvNorm(torch.nn.Module):
 		assert X.shape[-1] == self.n_filters, (
 			f"channel dim {X.shape[-1]} != n_filters {self.n_filters}")
 		return fused_dilated_conv_norm(X, self.conv_weight, self.dilation)
-
-
-def _has_hooks(modules):
-	"""Whether any of the modules has a forward or backward hook."""
-
-	return any(m._forward_hooks or m._forward_pre_hooks or m._backward_hooks
-		or m._backward_pre_hooks for m in modules)
 
 
 def _rename_conv_key(module, destination, prefix, _local_metadata):

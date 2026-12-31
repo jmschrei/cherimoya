@@ -11,11 +11,11 @@ holds for.
 
 import torch
 
+from ._utils import _has_hooks
+from ._utils import _is_same_padded
 from .cheri import CheriBlock
 from .cheri import FusedDilatedConvNorm
-from .cheri import _has_hooks
 from .cherimoya import Cherimoya
-from .cherimoya import _is_same_padded
 
 
 def _is_tanh_gelu(module):

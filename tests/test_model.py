@@ -1055,3 +1055,13 @@ def test_a_pass_without_gradients_convolves_every_position_cuda():
 	with torch.no_grad():
 		model.train()(torch.randn(3, 4, 300).cuda())
 	assert lengths == [300]
+
+
+def test_importing_the_package_makes_its_io_module_available():
+	"""In its own process, as other tests import `cherimoya.io` themselves."""
+
+	import subprocess
+	import sys
+
+	subprocess.run([sys.executable, "-c",
+		"import cherimoya; cherimoya.io.normalize_signal_groups"], check=True)
