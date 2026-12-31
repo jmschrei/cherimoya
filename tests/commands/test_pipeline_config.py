@@ -124,11 +124,20 @@ def test_files_named_in_a_section_reach_the_steps_that_read_them(tmp_path,
 	assert modisco[modisco.index("-a") + 1] == "a.npz"
 
 
+@pytest.mark.parametrize("name", [None, "mine"])
+def test_the_steps_after_the_fit_use_its_model(tmp_path, run_pipeline, name):
+	run_pipeline(motifs=str(tmp_path / "m.meme"), fit_parameters={"name": name})
+	model = (name or "demo") + ".torch"
+	assert _step(tmp_path, "attribute")["model"] == model
+	assert _step(tmp_path, "marginalize")["model"] == model
+
+
 def test_the_seqlet_and_annotation_steps_can_name_their_own_files(tmp_path,
 	run_pipeline):
 	(tmp_path / "x2.bed").write_text("")
 	named = {"ohe_filename": "o.npz", "attr_filename": "a.npz",
-		"idx_filename": "i.npy", "loci": [str(tmp_path / "x2.bed")]}
+		"idx_filename": "i.npy", "loci": [str(tmp_path / "x2.bed")],
+		"chroms": ["chr1"]}
 
 	_, commands = _run_mocked(run_pipeline, motifs=str(tmp_path / "m.meme"),
 		seqlet_parameters=named,

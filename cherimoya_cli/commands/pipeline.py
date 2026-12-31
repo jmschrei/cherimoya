@@ -384,7 +384,7 @@ def run(args):
 
 	if parameters.get("model", None) == None:
 		name = pname + ".fit.json"
-		parameters["model"] = pname + ".torch"
+		parameters["model"] = fit_parameters["name"] + ".torch"
 
 		with open(name, "w") as outfile:
 			outfile.write(json.dumps(fit_parameters, sort_keys=True, indent=4))

@@ -345,9 +345,11 @@ Command line
   them. The seqlet step reads the ``ohe_filename``, ``attr_filename``,
   ``idx_filename`` and ``loci`` of ``attribute_parameters``, and the
   annotation step the ``output_filename`` of ``seqlet_parameters``, unless
-  their own sections name others. They read the files that the pipeline names
-  by default, so such a run failed after attribution, or gave the seqlets the
-  coordinates of other loci when both lists had the same length.
+  their own sections name others. The steps after the fit use the model that
+  the ``name`` of ``fit_parameters`` gives. They read the files that the
+  pipeline names by default, so such a run failed after training or
+  attribution, used files left there by an earlier run, or gave the seqlets
+  the coordinates of other loci when both lists had the same length.
 * The commands that read a JSON warn about a key that no command reads, and
   name the closest one that is read. They raise an error for a number or a
   boolean in quotes, and take ``1e5`` for a whole number.
