@@ -91,9 +91,9 @@ For fastest inference call `model.eval()` first.
 
 Cherimoya has a fused **inference megakernel** roughly **2× faster** than the
 default (training) forward, but it dispatches only when **the input is on a CUDA
-device and gradients are disabled** (GPU-only — CPU inputs always take the
-fallback). Wrap prediction in `torch.no_grad()` (or `torch.inference_mode()`);
-`model.eval()` alone does *not* disable grad, so without the wrapper the slower
+device and gradients are disabled** (GPU-only — on the CPU, disabling gradients
+gives a faster PyTorch path in float32 instead). Wrap prediction in
+`torch.no_grad()` (or `torch.inference_mode()`); `model.eval()` alone does *not* disable grad, so without the wrapper the slower
 default kernel runs:
 
 ```python

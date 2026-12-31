@@ -11,7 +11,9 @@ import gc
 
 import torch
 
+from . import _cpu_inference
 from .cheri import CheriBlock
+from .cheri import FusedDilatedConvNorm
 from .cheri import HAS_TRITON
 from .cheri import _has_hooks
 from .cheri import _renew_converted_weights
@@ -458,6 +460,9 @@ class Cherimoya(torch.nn.Module):
 		kwarg). Kept as a class-level method so that subclasses overriding
 		``forward`` can still call ``super().forward(...)``.
 
+		On the CPU without gradients, `_cpu_inference.forward` runs instead
+		where `_can_use_cpu_path` allows it, compiled model or not.
+
 		Before dispatching, any ``CheriBlock`` in the model, including one
 		inside another module, whose eval-time weight cache is older than
 		its weights (e.g. after an EMA swap in eval mode) has the cache
@@ -474,6 +479,9 @@ class Cherimoya(torch.nn.Module):
 		if torch.compiler.is_compiling():
 			return self._forward_fn(X, X_ctl)
 
+		if self._can_use_cpu_path(X, X_ctl):
+			return _cpu_inference.forward(self, X, X_ctl)
+
 		for block in self.modules():
 			if (isinstance(block, CheriBlock) and not block.training
 				and block._eval_cache_version != block._weight_versions()):
@@ -481,6 +489,44 @@ class Cherimoya(torch.nn.Module):
 
 		with _paused_gc() if self._compile else contextlib.nullcontext():
 			return self._forward_fn(X, X_ctl)
+
+	def _can_use_cpu_path(self, X, X_ctl):
+		"""Return True iff `_cpu_inference.forward` computes what the modules
+		would: on the CPU in float32, without gradients, with the layers that
+		`__init__` builds, no hooks on them and no `forward` set on one. It
+		writes in place, which tracing, `torch.func` and forward-mode
+		derivatives do not allow."""
+
+		if X.device.type != 'cpu' or torch.is_grad_enabled():
+			return False
+
+		is_gelu = lambda m: type(m) is torch.nn.GELU and m.approximate == 'tanh'
+		is_linear = lambda m: type(m) is torch.nn.Linear and m.bias is None
+		hooks = torch.nn.modules.module
+		layers = [m for m in self.modules() if m is not self]
+
+		return (type(self)._forward_impl is Cherimoya._forward_impl
+			and not torch.is_autocast_enabled('cpu')
+			and not torch.jit.is_tracing()
+			and not torch._C._are_functorch_transforms_active()
+			and torch.autograd.forward_ad._current_level < 0
+			and X.ndim == 3 and len(X) > 0 and self.trimming >= 0
+			and (X_ctl is None or (len(X_ctl) == len(X)
+				and X_ctl.shape[2:] == X.shape[2:]))
+			and _is_same_padded(self.iconv) and _is_same_padded(self.fconv)
+			and is_gelu(self.igelu)
+			and all(type(block) is CheriBlock
+				and type(block.conv) is FusedDilatedConvNorm
+				and is_linear(block.linear1) and is_linear(block.linear2)
+				and is_gelu(block.activation)
+				and isinstance(block.residual_scale, (int, float))
+				for block in self.blocks)
+			and all(x.dtype == torch.float32 and x.device.type == 'cpu'
+				for x in (X, *self.parameters()))
+			and not any('forward' in vars(m) for m in layers)
+			and not _has_hooks(layers)
+			and not hooks._global_forward_hooks
+			and not hooks._global_forward_pre_hooks)
 
 	def _can_use_products(self, X, X_ctl):
 		"""Return True iff the stem and the profile head run as products.

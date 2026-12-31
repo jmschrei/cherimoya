@@ -164,6 +164,10 @@ the ``cherimoya`` CLI:
        inference megakernel), backward parity against CPU
        autograd, weight-cache invalidation, models made in
        inference mode, dtype matrix.
+   * - ``tests/test_cpu_inference.py``
+     - Predictions on the CPU without gradients match those of the
+       model's modules, which still run for a model with hooks or
+       replaced layers, under autocast and in ``torch.func`` transforms.
    * - ``tests/test_cheri_autotune.py``
      - The first backward at a shape no earlier test has used, which
        is the only way the autotune path can be exercised.
