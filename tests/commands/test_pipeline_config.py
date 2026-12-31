@@ -149,6 +149,35 @@ def test_the_seqlet_and_annotation_steps_can_name_their_own_files(tmp_path,
 	assert ttl[ttl.index("-b") + 1] == "mine.bed"
 
 
+def test_files_missing_from_a_section_are_all_named_at_the_start(tmp_path,
+	run_pipeline):
+	missing = {"fit_parameters": "signals", "attribute_parameters": "loci",
+		"seqlet_parameters": "loci", "annotation_parameters": "motifs",
+		"modisco_report_parameters": "motifs", "marginalize_parameters": "loci"}
+	sections = {name: {key: "gone_{}".format(name)} for name, key in
+		missing.items()}
+
+	with pytest.raises(FileNotFoundError) as error:
+		run_pipeline(motifs=str(tmp_path / "m.meme"), **sections)
+	for name, key in missing.items():
+		assert "{0}.{1}: gone_{0}".format(name, key) in str(error.value)
+	assert not (tmp_path / "demo.fit.json").exists()
+
+
+@pytest.mark.parametrize("sections", [
+	{"marginalize_parameters": {"loci": "gone.bed"}},
+	{"annotation_parameters": {"motifs": "gone.meme", "skip": True}},
+	{"model": "p.json", "fit_parameters": {"signals": ["gone.bw"]}},
+	{"attribute_parameters": {"model": "demo.torch"}},
+	{"fit_parameters": {"name": "own"},
+		"attribute_parameters": {"model": "own.final.torch"}},
+	{"attribute_parameters": {"loci": "https://example.org/gone.bed"}},
+])
+def test_files_that_no_step_reads_or_an_earlier_one_makes_may_be_missing(
+	run_pipeline, sections):
+	run_pipeline(**sections)
+
+
 def test_negatives_are_sampled_from_every_peak_file_with_the_seed(tmp_path,
 	run_pipeline):
 	(tmp_path / "x2.bed").write_text("")

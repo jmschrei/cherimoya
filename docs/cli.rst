@@ -394,7 +394,8 @@ default, with these exceptions. ``test_chroms``, ``min_total_steps``,
        core runs it slower on a machine with many cores while taking those
        cores from other jobs.
        Raise it when training on the CPU, or set ``null`` to keep
-       PyTorch's default. The thread that makes the batches when
+       PyTorch's default, or with several devices to divide the machine's
+       cores among them. The thread that makes the batches when
        ``num_workers`` is 1 uses as many of its own, up to four, and a
        loader process uses one.
    * - ``signal_dtype``

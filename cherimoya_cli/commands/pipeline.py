@@ -5,8 +5,11 @@
 def _validate_inputs(parameters):
 	"""Validate the inputs to the pipeline before any expensive work.
 
-	Checks that local files referenced by the JSON exist, and that a track
-	named as ``"<file>#<track>"`` is in its figwig file. Remote files
+	Checks that local files referenced by the JSON and by the sections of the
+	steps that will run exist, and that a track named as
+	``"<file>#<track>"`` is in its figwig file. A section can name a file that
+	an earlier step makes, so in those a path that starts with a name the
+	pipeline writes to is not checked. Remote files
 	(http://, https://, gs://, s3://) are skipped because resolving them
 	requires network access. Raises FileNotFoundError listing every
 	missing path and track so users see all problems at once.
@@ -22,20 +25,22 @@ def _validate_inputs(parameters):
 
 	from cherimoya.io import _figwig_track
 
+	from .. import defaults as _defaults
+
 	def _is_local(path):
 		return not path.startswith(("http://", "https://", "gs://", "s3://"))
 
 	missing = []
 	track_names = {}
 
-	def _check(path, label):
+	def _check(path, label, made=()):
 		if path is None:
 			return
 		if isinstance(path, (list, tuple)):
 			for p in path:
-				_check(p, label)
+				_check(p, label, made)
 			return
-		if not _is_local(path) or os.path.exists(path):
+		if not _is_local(path) or os.path.exists(path) or path.startswith(made):
 			return
 
 		track = _figwig_track(path)
@@ -50,14 +55,30 @@ def _validate_inputs(parameters):
 			missing.append("{}: {} (the file has no track {!r})".format(label,
 				path, name))
 
-	_check(parameters.get("sequences"), "sequences")
-	_check(parameters.get("loci"), "loci")
-	_check(parameters.get("negatives"), "negatives")
-	_check(parameters.get("signals"), "signals")
-	_check(parameters.get("controls"), "controls")
-	_check(parameters.get("motifs"), "motifs")
-	_check(parameters.get("model"), "model")
-	_check(parameters.get("exclusion_lists"), "exclusion_lists")
+	keys = ("sequences", "loci", "negatives", "signals", "controls", "motifs",
+		"model", "exclusion_lists")
+	for key in keys:
+		_check(parameters.get(key), key)
+
+	fits = parameters["model"] is None
+	own = tuple(name for name in (parameters["name"],
+		parameters["fit_parameters"].get("name")) if name)
+	has_motifs = parameters["motifs"] is not None
+	for name, runs, read in (
+		("fit_parameters", fits, _defaults.default_fit_parameters),
+		("attribute_parameters", True, _defaults.default_attribute_parameters),
+		("seqlet_parameters", True, _defaults.default_seqlet_parameters),
+		("annotation_parameters", True,
+			_defaults.default_annotation_parameters),
+		("modisco_report_parameters", True, ("motifs",)),
+		("marginalize_parameters", has_motifs,
+			_defaults.default_marginalize_parameters)):
+		section = parameters[name]
+		if not runs or section.get("skip"):
+			continue
+		for key in keys:
+			if key in read:
+				_check(section.get(key), "{}.{}".format(name, key), own)
 
 	if missing:
 		raise FileNotFoundError(

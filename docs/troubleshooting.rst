@@ -228,7 +228,8 @@ Symptom: ``FileNotFoundError: Pipeline cannot start; the following
 inputs are missing: ...`` from ``cherimoya pipeline``.
 
 The pre-flight check inside ``pipeline`` validates that every local
-input path exists before any expensive work starts. Remote paths
+input path exists before any expensive work starts, those named in the
+``*_parameters`` sections included. Remote paths
 (``http://``, ``https://``, ``s3://``, ``gs://``) are skipped because
 resolving them requires network access. If a path looks remote but
 isn't (e.g. a relative URL fragment), the check won't catch it.
@@ -236,7 +237,8 @@ isn't (e.g. a relative URL fragment), the check won't catch it.
 If the missing path is a file the pipeline is *supposed* to generate
 later in the run (e.g. you specified ``loci`` pointing at the not-yet
 called peak file), set the offending key to ``null`` instead and let
-the pipeline produce it.
+the pipeline produce it. In a section, a path that starts with the
+pipeline's ``name`` is taken for one of its own files and not checked.
 
 
 The pipeline stops before the first step

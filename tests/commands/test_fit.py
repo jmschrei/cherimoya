@@ -3,6 +3,8 @@ right downstream calls without actually training."""
 
 import argparse
 import json
+import os
+
 from unittest import mock
 
 import pytest
@@ -295,6 +297,32 @@ def test_fit_sets_the_thread_count_before_loading_data(fit_json, num_threads):
 	captured = _run_capturing_training_fit(fit_json)
 	assert captured['num_threads'] == num_threads
 	assert torch.get_num_threads() == num_threads
+
+
+@pytest.mark.parametrize("devices,own,expected", [(1, None, None),
+	(2, None, "3"), (-1, None, "3"), (2, "8", "8")])
+def test_fit_keeps_lightning_from_replacing_the_thread_count(fit_json,
+	monkeypatch, devices, own, expected):
+	from lightning.fabric.utilities.distributed import (
+		_set_num_threads_if_needed)
+
+	import torch
+
+	monkeypatch.setenv("OMP_NUM_THREADS", own or "")
+	if own is None:
+		monkeypatch.delenv("OMP_NUM_THREADS")
+
+	with open(fit_json) as f:
+		cfg = json.load(f)
+	cfg.update(num_threads=3, devices=devices)
+	with open(fit_json, "w") as f:
+		json.dump(cfg, f)
+
+	_run_capturing_training_fit(fit_json)
+	assert os.environ.get("OMP_NUM_THREADS") == expected
+	if devices != 1:
+		_set_num_threads_if_needed(2)
+		assert torch.get_num_threads() == 3
 
 
 def test_fit_null_num_threads_keeps_the_thread_count(fit_json):
