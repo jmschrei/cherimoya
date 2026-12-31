@@ -134,6 +134,12 @@ def run(args):
 	if parameters["num_threads"] is not None:
 		torch.set_num_threads(parameters["num_threads"])
 
+		# Without this variable Lightning gives each process of a fit on
+		# several devices its share of the machine's cores instead.
+		if parameters["devices"] != 1:
+			os.environ.setdefault("OMP_NUM_THREADS",
+				str(parameters["num_threads"]))
+
 	check_splits(parameters)
 	check_windows(parameters["in_window"], parameters["out_window"])
 	check_device(parameters["device"])
@@ -268,7 +274,7 @@ def run(args):
 		say("Training Set Negatives: ", training_data.negative_sequences.shape[0])
 		say("Validation Set Size: ", n_valid_peaks)
 		say("Validation Set Negatives: ", n_valid_negatives, "\n")
-		say("Negative Ratio: 1:{:4.4} pos:neg\n".format(
+		say("Negative Ratio: 1:{:.4g} pos:neg\n".format(
 			parameters["negative_ratio"]))
 
 	###

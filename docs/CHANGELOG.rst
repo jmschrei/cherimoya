@@ -383,6 +383,13 @@ Command line
   ``device`` is one, the programs that its steps call, the windows, the
   chromosome splits, and that the peaks have loci on the chromosomes of the
   fit and attribution steps. It makes the folder in ``name`` if there is none.
+  The input files named in the sections of the steps that will run must exist
+  too, unless an earlier step makes them, rather than only those at the top
+  level of the JSON.
+* ``num_threads`` holds for ``cherimoya fit`` with ``devices`` above 1. Lightning
+  replaced it with each process's share of the machine's cores.
+* ``fit`` accepts a whole number, such as 1, for ``negative_ratio`` when
+  ``verbose`` is set. It raised a ``ValueError`` after loading the data.
 * ``fit``, ``evaluate``, ``attribute``, ``marginalize`` and ``negatives``
   name what is wrong with a BED file that they cannot use, and ``fit`` warns
   if a bigWig's chromosome lengths are not those of the FASTA file.
