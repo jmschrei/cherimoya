@@ -19,6 +19,7 @@ from tangermeme.ersatz import dinucleotide_shuffle
 from cherimoya._deep_lift_shap_engine import Engine
 from cherimoya.deep_lift_shap import _agreement
 from cherimoya.deep_lift_shap import _make_wrapper
+from cherimoya.deep_lift_shap import _times_input
 from cherimoya.deep_lift_shap import attribution_ops
 from cherimoya.deep_lift_shap import deep_lift_shap
 
@@ -216,6 +217,13 @@ def test_the_product_with_the_input(model, X, forced, dtype):
 		expected = hypothetical * X_
 		assert ours.dtype == expected.dtype and torch.equal(ours, expected)
 	assert torch.equal(X_, kept)
+
+
+def test_the_product_reuses_the_attributions_where_their_dtype_allows():
+	X = torch.ones(2, 4, 3, dtype=torch.int8)
+	attributions = torch.rand(2, 4, 3)
+	assert _times_input(attributions, X) is attributions
+	assert _times_input(attributions, X.double()).dtype == torch.float64
 
 
 def test_a_multi_group_model_needs_a_group_on_either_path():

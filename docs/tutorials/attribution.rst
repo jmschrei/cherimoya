@@ -216,7 +216,8 @@ seconds at that rate stays on it, because on a GPU the fast path warms up
 the first time a process runs it, compiling its passes, which took 23
 seconds on an H200 with empty compile caches and from 7 to 23 seconds with
 warm ones in our measurements. Otherwise the fast path
-attributes every sequence and is checked against those first four: a
+attributes every sequence and is checked against those first four as soon
+as it has done them: a
 Pearson correlation below 0.9999 or a relative L2 distance above 1e-2 on
 any of them, or an error in the fast path, gives a ``RuntimeWarning``, and
 tangermeme's ``deep_lift_shap`` attributes the rest.
@@ -337,7 +338,8 @@ checked first as tangermeme checks its input. Then the first two
 sequences are attributed with tangermeme's ``pisa``, and the second of them
 is timed. A job that would take tangermeme's path less than thirty seconds
 at that rate stays on it. Otherwise the fast path attributes every
-sequence and is checked against those first two with the bounds of the
+sequence and is checked against those first two, as soon as it has done
+them, with the bounds of the
 DeepLIFT/SHAP fast path, and falls back to tangermeme's ``pisa`` with a
 ``RuntimeWarning`` when they disagree or the fast path raises. On a GPU,
 the fast path's first call in a process compiles its passes and kernels:

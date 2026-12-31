@@ -302,7 +302,7 @@ def test_smaller_batches_after_running_out_of_memory(data, few_variants,
 
 	def limited(built, table, which, batch):
 		n = batch[2][-1] - batch[2][0]
-		if n > 100:
+		if n > 300:
 			failures.append(n)
 			raise torch.cuda.OutOfMemoryError("no memory")
 		sizes.append(n)

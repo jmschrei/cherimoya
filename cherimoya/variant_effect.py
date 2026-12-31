@@ -74,6 +74,10 @@ _TRIAL_BATCHES = 4
 _EXACT_BATCH = 256
 """The batch size of the variants scored exactly for the fast path."""
 
+_MAX_HALVINGS = 4
+"""How often the fast path halves a batch that does not fit on the GPU. Smaller
+batches save little memory and are soon slower than the exact path."""
+
 _FILTER_CHUNK = 2**18
 """How many variants are checked against the sequences at a time."""
 
@@ -372,7 +376,7 @@ def _run_in_parts(engine, table, which, batch, halvings=0):
 	"""`_run`, on halves of the batch when the GPU runs out of memory.
 
 	`engine.halvings` remembers how often a batch had to be halved, so that the
-	next one starts there."""
+	next one starts there. After `_MAX_HALVINGS` the error is raised."""
 
 	length, starts, firsts = batch
 	n = firsts[-1] - firsts[0]
@@ -382,7 +386,7 @@ def _run_in_parts(engine, table, which, batch, halvings=0):
 		try:
 			return _run(engine, table, which, batch)
 		except torch.cuda.OutOfMemoryError:
-			if n == 1:
+			if n == 1 or halvings >= _MAX_HALVINGS:
 				raise
 
 		torch.cuda.empty_cache()
@@ -580,7 +584,8 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 
 	batch_size: int, optional
 		The number of variants per batch on the exact path. The fast path sizes
-		its own batches. Default is 64.
+		its own batches, and halves them up to four times when the GPU runs
+		out of memory. Default is 64.
 
 	device: str or torch.device or None, optional
 		The device to compute on. None means "cuda" when CUDA is available and

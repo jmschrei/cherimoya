@@ -308,8 +308,8 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	than thirty seconds at that rate, the default path attributes the rest,
 	since the fast path's first compile on a GPU can take longer than it
 	saves. Otherwise the fast path attributes every sequence, and its
-	attributions of the first four are compared with the default path's.
-	When they disagree beyond rounding, with a Pearson correlation below
+	attributions of the first four are compared with the default path's as
+	soon as they are done. When they disagree beyond rounding, with a Pearson correlation below
 	0.9999 or a relative L2 distance above 1e-2 on any of them, or when the
 	fast path raises, a `RuntimeWarning` gives the reason and the default
 	path attributes the rest.

@@ -122,7 +122,7 @@ def pisa(model, X, channel=0, batch_size=32, references=dinucleotide_shuffle,
 	rate, the default path attributes the rest, since the fast path's first
 	compile on a GPU can take longer than it saves. Otherwise the fast path
 	attributes every sequence, and its attributions of the first two are
-	compared with the default path's. When they disagree beyond rounding,
+	compared with the default path's as soon as they are done. When they disagree beyond rounding,
 	with a Pearson correlation below 0.9999 or a relative L2 distance above
 	1e-2 on either of them, or when the fast path raises, a
 	`RuntimeWarning` gives the reason and the default path attributes the

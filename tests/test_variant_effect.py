@@ -1,6 +1,7 @@
 """Tests of `cherimoya.variant_effect.variant_effect` on the CPU, where it
 takes the exact path, against predictions for sequences built by hand."""
 
+import types
 import warnings
 
 import numpy
@@ -258,3 +259,41 @@ def test_the_cpu_does_not_try_the_fast_path(model, fasta, variants,
 
 	monkeypatch.setattr(module, "_fast", fail)
 	_ours(model, variants, fasta)
+
+
+@pytest.mark.parametrize("sizes", [[1], [7], [160], [3, 1, 1, 90, 2], [5] * 33])
+@pytest.mark.parametrize("fits", [1, 4, 11, 1000])
+def test_a_batch_that_does_not_fit_is_halved(monkeypatch, sizes, fits):
+	"""Each variant is scored once, in order and with its own reference, and
+	the error is raised when the smallest batch allowed does not fit."""
+
+	firsts = 10 + numpy.cumsum([0] + sizes)
+	batch = (64, numpy.arange(len(sizes)), firsts)
+	expected = torch.tensor([(v, r) for r, size in enumerate(sizes)
+		for v in range(firsts[r], firsts[r] + size)])
+	tried = []
+
+	def run(built, table, which, part):
+		length, starts, firsts = part
+		tried.append(int(firsts[-1] - firsts[0]))
+		if tried[-1] > fits:
+			raise torch.cuda.OutOfMemoryError("no memory")
+		return (torch.arange(firsts[0], firsts[-1]), torch.from_numpy(
+			numpy.repeat(starts, numpy.diff(firsts))))
+
+	monkeypatch.setattr(module, "_run", run)
+	built = types.SimpleNamespace(halvings=0)
+	try:
+		scored = module._run_in_parts(built, None, None, batch)
+	except torch.cuda.OutOfMemoryError:
+		assert built.halvings == module._MAX_HALVINGS
+		assert sum(n > fits for n in tried) == module._MAX_HALVINGS + 1
+		return
+
+	assert torch.equal(torch.stack(scored, dim=1), expected)
+	assert built.halvings <= module._MAX_HALVINGS
+
+	n_failed = sum(n > fits for n in tried)
+	tried.clear()
+	module._run_in_parts(built, None, None, batch)
+	assert max(tried) <= fits and (n_failed > 0) == (built.halvings > 0)
