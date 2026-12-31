@@ -14,6 +14,7 @@ def run(args):
 	from .._checks import check_device
 	from .._checks import check_given
 	from .._checks import check_loci
+	from .._data import locus_arguments
 	from ..defaults import default_marginalize_parameters
 	from ..utils import merge_parameters
 
@@ -43,15 +44,8 @@ def run(args):
 	extract_n_loci = None if parameters["shuffle"] else parameters["n_loci"]
 
 	X = extract_loci(
-		sequences=parameters["sequences"],
-		loci=parameters["loci"],
-		chroms=parameters["chroms"],
-		in_window=parameters["in_window"],
-		max_jitter=0,
-		exclusion_lists=parameters["exclusion_lists"],
-		ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
+		**locus_arguments(parameters, parameters["loci"], parameters["chroms"]),
 		n_loci=extract_n_loci,
-		verbose=parameters["verbose"],
 	).float()
 
 	if parameters["shuffle"] == True:

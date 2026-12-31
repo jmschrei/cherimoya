@@ -37,6 +37,7 @@ Repository layout
    │   ├── __main__.py             # Argparse driver and subcommand registry
    │   ├── defaults.py             # All default JSON parameter dicts
    │   ├── utils.py                # JSON merging and parameter helpers
+   │   ├── _data.py                # Loading of loci and signals that the commands share
    │   ├── skills/                 # The bundled Claude Code agent skill
    │   └── commands/               # One file per subcommand
    │       ├── pipeline.py

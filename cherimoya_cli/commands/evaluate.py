@@ -14,15 +14,12 @@ def run(args):
 
 	from sklearn.metrics import average_precision_score
 	from sklearn.metrics import roc_auc_score
-	from tangermeme.io import _interleave_loci
 	from tangermeme.io import extract_loci
 	from tangermeme.predict import predict
 	from tqdm import tqdm
 
 	from cherimoya import Cherimoya
 	from cherimoya import ControlWrapper
-	from cherimoya.io import _open_signals
-	from cherimoya.io import _resolve_dtype
 	from cherimoya.io import _sum_counts
 	from cherimoya.io import _to_float
 	from cherimoya.io import channel_permutation_from_groups
@@ -31,6 +28,9 @@ def run(args):
 	from .._checks import check_device
 	from .._checks import check_given
 	from .._checks import check_loci
+	from .._data import has_loci
+	from .._data import locus_arguments
+	from .._data import open_tracks
 	from ..defaults import default_evaluate_parameters
 	from ..utils import merge_parameters
 
@@ -45,12 +45,7 @@ def run(args):
 
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
-	parameters["signals"] = _open_signals(signal_files)
-	parameters["controls"] = _open_signals(control_files)
-	signal_dtype = _resolve_dtype(parameters["signal_dtype"],
-		parameters["signals"])
-	control_dtype = _resolve_dtype(parameters["control_dtype"],
-		parameters["controls"])
+	tracks = open_tracks(parameters, signal_files, control_files)
 
 	measure_names = [
 		"profile_mnll",
@@ -83,9 +78,7 @@ def run(args):
 			.format(max(out_window, 0), parameters["in_window"],
 				parameters["out_window"]))
 
-	# `extract_loci` raises when no locus falls on `chroms`, so that case
-	# is checked first, for the loci here and for the negatives below.
-	if len(_interleave_loci(parameters["loci"], parameters["chroms"])) == 0:
+	if not has_loci(parameters["loci"], parameters["chroms"]):
 		fname = parameters["performance_filename"]
 		print("No loci on chromosomes {}, so {} was not written.{}".format(
 			parameters["chroms"], fname, " The file of that name is from an "
@@ -93,20 +86,10 @@ def run(args):
 		return
 
 	examples = extract_loci(
-		sequences=parameters["sequences"],
-		signals=parameters["signals"],
-		in_signals=parameters["controls"],
-		loci=parameters["loci"],
-		chroms=parameters["chroms"],
-		in_window=parameters["in_window"],
+		**locus_arguments(parameters, parameters["loci"], parameters["chroms"]),
+		**tracks,
 		out_window=parameters["out_window"],
-		exclusion_lists=parameters["exclusion_lists"],
 		summits=parameters["summits"],
-		max_jitter=0,
-		ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
-		signal_dtype=signal_dtype,
-		in_signal_dtype=control_dtype,
-		verbose=parameters["verbose"],
 	)
 
 	# The signals of the peaks and the negatives are kept apart rather than
@@ -119,22 +102,11 @@ def run(args):
 	del examples
 
 	negatives = parameters.get("negatives")
-	if negatives is not None and len(_interleave_loci(negatives,
-		parameters["chroms"])) > 0:
+	if negatives is not None and has_loci(negatives, parameters["chroms"]):
 		negatives = extract_loci(
-			sequences=parameters["sequences"],
-			signals=parameters["signals"],
-			in_signals=parameters["controls"],
-			loci=parameters["negatives"],
-			chroms=parameters["chroms"],
-			in_window=parameters["in_window"],
+			**locus_arguments(parameters, negatives, parameters["chroms"]),
+			**tracks,
 			out_window=parameters["out_window"],
-			exclusion_lists=parameters["exclusion_lists"],
-			max_jitter=0,
-			ignore=list("QWERYUIOPSDFHJKLZXVBNM"),
-			signal_dtype=signal_dtype,
-			in_signal_dtype=control_dtype,
-			verbose=parameters["verbose"],
 		)
 		X_parts.append(negatives[0])
 		y_parts.append(negatives[1])
