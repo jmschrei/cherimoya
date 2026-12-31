@@ -35,7 +35,6 @@ without getting the fusion.
 
 from __future__ import annotations
 
-
 import torch
 import tangermeme.deep_lift_shap
 

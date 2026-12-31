@@ -365,12 +365,12 @@ line take."""
 
 
 def _check_output(output):
-	if output not in _OUTPUTS:
+	if output not in tuple(_OUTPUTS):
 		raise ValueError("output must be one of {}.".format(", ".join(
 			"`{}`".format(o) for o in _OUTPUTS)))
 
 
-def _wrap_output(model, output, group=None):
+def _wrap_output(model, output, group):
 	"""The wrapper of an output over `ControlWrapper(model)`."""
 
 	_check_output(output)

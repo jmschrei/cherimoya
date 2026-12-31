@@ -31,7 +31,7 @@ Repository layout
    │   ├── _variant_effect_exact.py  # Its exact path's kernels
    │   ├── _fast_path.py           # Choosing between a fast path and the default
    │   ├── _attribution_steps.py   # How the DeepLIFT/SHAP and PISA engines run steps
-   │   ├── _standard_model.py      # Which models the fast paths take
+   │   ├── _standard_model.py      # Whether a model has only Cherimoya's own layers
    │   └── performance.py          # Evaluation metrics
    ├── cherimoya_cli/              # The CLI entry-point package
    │   ├── __main__.py             # Argparse driver and subcommand registry

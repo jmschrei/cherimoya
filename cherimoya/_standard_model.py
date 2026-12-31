@@ -4,8 +4,9 @@
 """
 Whether a model is made of the modules that `Cherimoya` builds.
 
-The fast paths of the analysis functions read a model's weights rather than
-call its modules, so they are only for a model that this holds for.
+The fast paths of `saturation_mutagenesis` and `variant_effect` read a model's
+weights rather than call its modules, so they are only for a model that this
+holds for.
 """
 
 import torch

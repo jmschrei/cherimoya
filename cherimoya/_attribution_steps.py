@@ -16,8 +16,8 @@ import torch
 
 RECOMPILE_LIMIT = 8
 """Compiles allowed per compiled pass of one engine, where torch.compile
-takes `isolate_recompiles`: one per step size, and the step size halves at
-most 5 times from 32."""
+takes `isolate_recompiles`. A pass compiles once per step size, which halves
+each time memory runs out."""
 
 
 class Rejected(Exception):

@@ -7,6 +7,8 @@ import torch
 from numpy.testing import assert_array_almost_equal
 
 from cherimoya import Cherimoya
+from cherimoya.deep_lift_shap import deep_lift_shap
+from cherimoya.saturation_mutagenesis import saturation_mutagenesis
 from cherimoya.wrappers import ControlWrapper
 from cherimoya.wrappers import NegativeEntropyWrapper
 from cherimoya.wrappers import ProfileWrapper
@@ -604,3 +606,14 @@ def test_group_wrappers_reject_bad_group(wrapper, group, grouped_model):
 
 	with pytest.raises(ValueError, match="group"):
 		wrapper(grouped_model, group=group)
+
+
+@pytest.mark.parametrize("output", ["counts", None, ["profile"], {"a": 1}])
+def test_an_output_that_does_not_exist_is_named_as_such(output):
+	model = Cherimoya(n_filters=16, n_layers=1, compile=False)
+	X = torch.zeros(1, 4, 2114)
+	X[:, 0] = 1
+
+	for function in deep_lift_shap, saturation_mutagenesis:
+		with pytest.raises(ValueError, match="output must be one of"):
+			function(model, X, output=output, device="cpu")
