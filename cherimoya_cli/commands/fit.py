@@ -274,7 +274,7 @@ def run(args):
 		say("Training Set Negatives: ", training_data.negative_sequences.shape[0])
 		say("Validation Set Size: ", n_valid_peaks)
 		say("Validation Set Negatives: ", n_valid_negatives, "\n")
-		say("Negative Ratio: 1:{:4.4} pos:neg\n".format(
+		say("Negative Ratio: 1:{:.4g} pos:neg\n".format(
 			parameters["negative_ratio"]))
 
 	###

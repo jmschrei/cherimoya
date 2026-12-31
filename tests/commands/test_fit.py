@@ -846,6 +846,20 @@ def test_fit_banner_names_the_loss_balancing_in_force(fit_json, capsys,
 	assert forbidden not in out
 
 
+@pytest.mark.parametrize("ratio,shown", [(0.25, "1:0.25 "), (1, "1:1 "),
+	(0, "1:0 ")])
+def test_fit_prints_a_negative_ratio_of_any_number(fit_json, capsys, ratio,
+	shown):
+	with open(fit_json) as f:
+		cfg = json.load(f)
+	cfg.update(negative_ratio=ratio, verbose=True)
+	with open(fit_json, "w") as f:
+		json.dump(cfg, f)
+
+	_run_capturing_training_fit(fit_json)
+	assert "Negative Ratio: " + shown in capsys.readouterr().out
+
+
 def _run_fit_evaluations(fit_json, tmp_path, monkeypatch):
 	"""Run `fit.run` through its evaluate step with training and data
 	loading faked, and return the evaluate JSONs it passed on, in order."""
