@@ -1,121 +1,82 @@
-# Identifying the user's input files
+# Input files
 
-Before building a pipeline you need to know *what the user actually has*. This
-is a recognition guide: given a file (often just an extension), what is it, which
-pipeline slot does it fill, and what to confirm. For assay-driven settings
-(shifts, strandedness), see `references/assay-defaults.md`.
+What each file is, which slot of the pipeline it fills, and what to confirm.
 
-## The pipeline slots
+## Slots
 
-A training run has, at most, these inputs:
-
-| Slot | Flag (`pipeline-json`) | JSON key | Required? |
+| Slot | `pipeline-json` flag | JSON key | If missing |
 |---|---|---|---|
-| Reference genome | `-s` | `sequences` | **Yes** |
-| Signal | `-i` (repeatable) | `signals` | **Yes** |
-| Control | `-c` (repeatable) | `controls` | No |
-| Peaks | `-p` (repeatable) | `loci` | No — else MACS3 calls them |
-| Negatives | `-neg` (repeatable) | `negatives` | No — else sampled |
-| Motif database | `-m` | `motifs` | No — enables annotation + marginalization |
-| Exclusion list | *(none; JSON only)* | `exclusion_lists` | No — BED of regions to drop from train/validation |
+| Genome | `-s` | `sequences` | ask the user |
+| Signal | `-i`, repeatable | `signals` | ask the user |
+| Control | `-c`, repeatable | `controls` | trains without one |
+| Peaks | `-p`, repeatable | `loci` | MACS3 calls them, from local files of reads only |
+| Negatives | `-neg`, repeatable | `negatives` | GC-matched regions are sampled |
+| Motif database | `-m` | `motifs` | no seqlet annotation or marginalization |
+| Exclusion list | none, JSON only | `exclusion_lists` | no region is excluded |
 
-If a required slot is empty, ask the user for it. For each empty optional slot,
-tell the user what the pipeline will do instead. `exclusion_lists` has no flag —
-set it directly in the JSON to mask regions (e.g. ENCODE blacklist).
+## File types
 
-## Recognizing file types
+**Genome: `.fa`, `.fasta`.** It must be the build the reads were aligned to, with
+the same chromosome names (`chr8` or `8`) as the peaks. A compressed FASTA must be
+compressed with `bgzip`; plain gzip raises `UnsupportedCompressionFormat`.
 
-### Reference genome — `sequences`
-- **`.fa`, `.fasta`, `.fa.gz`** — the genome the reads were aligned to.
-- Must match the **genome build** of the signal and peaks (hg38 ≠ hg19 ≠ mm10).
-  The single most important thing to confirm; a mismatch trains a
-  silently-wrong model.
-- Chromosome names in the FASTA must match `training_chroms` /
-  `validation_chroms` in the JSON (e.g. `chr8` vs `8`).
+**Signal and control.** Do not mix reads with bigWig or figwig files in one key.
 
-### Signal — `signals`
-The measured coverage the model learns to predict. Two forms:
-- **Aligned reads / fragments: `.bam`, `.sam`, `.bed`, `.bed.gz`, `.tsv`,
-  `.tsv.gz`** — converted to bigWig by `figwig bam2bw` (step 0.2). Fragment files
-  (10x-style) need the `-f`/`fragments` flag.
-- **Coverage tracks: `.bw`, `.bigwig`** — already processed; used directly,
-  conversion skipped.
-- **Figwig files: `.fw`** — many tracks in one file; used directly, but `loci`
-  must be given (MACS3 cannot read them). `["atlas.fw"]` is every track, each its
-  own group except `+`/`-` pairs whose strands the file records;
-  `[["ctcf.fw"]]` is every track in one group; `"atlas.fw#ctcf.+"` is one track.
-  Check the grouping with `cherimoya.io.normalize_signal_groups(signals)`.
+| Files | What happens |
+|---|---|
+| reads: `.bam`, `.sam`, or fragments: `.bed`, `.tsv`, plain or `.gz` | `figwig bam2bw` converts them to bigWigs. Several `-i` are replicates, merged into one experiment. |
+| bigWig: `.bw`, `.bigwig` | Used as they are. Several are separate outputs of the model, not replicates: merge replicates first. `loci` is required. |
+| figwig: `.fw` | Used as it is; see below. `loci` is required. |
 
-Confirm with the user:
-- **Reads or fragments?** A `.bam` almost always holds **aligned reads**; a
-  `.tsv`/`.tsv.gz` (often `.bed`/`.bed.gz`) usually holds **fragments**. Decides
-  `-f` and `-pe` — see the reads-vs-fragments table in
-  `references/assay-defaults.md`.
-- **Stranded or unstranded?** ChIP/ATAC/DNase are usually unstranded (one
-  track); many TF/initiation assays are stranded (`+`/`-` pair). Decides `-u`
-  and the grouping (below). See `references/assay-defaults.md`.
-- **Replicates?** How they combine depends on input type. **BAM/SAM/fragment**
-  replicates passed as multiple `-i` are merged into one bigWig by `figwig bam2bw` (one
-  pooled track). **Pre-made bigWig** replicates are *not* pooled — a flat list is
-  read as N independent unstranded groups (see the grouping footgun below), so
-  pool them upstream first. (Peak calling pools all replicates as MACS3
-  treatments in both cases.)
+- Convert separate experiments of reads to bigWigs with `figwig bam2bw`, then give
+  those. `cherimoya pipeline` refuses several groups of reads.
+- Reads or fragments, `-f` and `-pe`: `references/assay-defaults.md`.
+- For ChIP-seq the control is the input or IgG. A model trained with controls has
+  to be evaluated with the same ones.
 
-> **Check flags against the filetype.** A mismatch is silent:
-> - `-f` (fragments) with a `.bam` of aligned reads, or a fragment `.tsv`
->   *without* `-f`, misparses the input.
-> - `-pe` only does something for a paired-end read BAM (sets MACS3's `BAMPE`);
->   it is **ignored for fragment files**, so `-f` with `-pe` is a contradiction —
->   the intent was `-f` alone.
-> If flags and filetype disagree, stop and ask which is correct.
+**Peaks: `.narrowPeak`, `.bed`, `.broadPeak`.** Windows are centered on the middle
+of each peak. `fit_parameters.summits: true` centers them on the summit, which
+needs a tenth column, so only a narrowPeak.
 
-### Control — `controls`
-- Same file types as signal. For ChIP-seq this is the **input / IgG control**
-  (unenriched DNA). A model trained *with* controls must be evaluated and used
-  *with* the same controls, or the count head sees garbage.
+**Negatives: `.bed`.** Background regions. `fit_parameters.negative_ratio` sets how
+many are drawn per peak in each epoch.
 
-### Peaks — `loci`
-- **`.narrowPeak`, `.bed`, `.broadPeak`** — genomic regions of interest
-  (positives). If absent, MACS3 calls them from the signal at q < 0.05.
-- `summits` in `fit_parameters` centers loci on the narrowPeak summit column.
-  Requires a true narrowPeak (10-column) file — don't set `summits` with a
-  `.broadPeak` or plain `.bed`, which have no summit column.
+**Motif database: `.meme`.** TF-MoDISco finds motifs without one, but its report
+does not name them.
 
-### Negatives — `negatives`
-- **`.bed`** — background regions the model also trains on. If absent, the
-  pipeline samples GC-matched negatives (step 0.3). `negative_ratio` (default
-  0.25) sets negatives per peak per epoch. Every negative on the validation
-  chromosomes is also scored at validation and evaluation, for the
-  peaks+negatives count metrics and the AUROC/AUPRC.
+## Grouping signals
 
-### Motif database — `motifs`
-- **`.meme`** — MEME-format known motifs (e.g. JASPAR, HOCOMOCO). Optional;
-  passing it enables tomtom-lite seqlet annotation and marginalization and lets
-  the TF-MoDISco report *name* discovered motifs. Without it, TF-MoDISco still
-  discovers motifs *de novo* but leaves them unnamed.
+The nesting of `signals` and `controls` sets what the model predicts:
 
-## The stranded-signal footgun (important)
+| JSON | Meaning |
+|---|---|
+| `["a.bw", "b.bw"]` | two unstranded tracks, each with its own count |
+| `[["plus.bw", "minus.bw"]]` | one stranded pair that shares a count |
+| `["atac.bw", ["ctcf.+.bw", "ctcf.-.bw"]]` | an unstranded and a stranded experiment |
 
-`signals` (and `controls`) accept a flat or nested list, and the shape changes
-the meaning:
+A stranded pair written flat raises no error. The model then treats the strands as
+two experiments, and reverse-complement augmentation does not swap them. The
+pipeline writes the right nesting for reads it converts. `pipeline-json` writes a
+flat list, so for a stranded pair of bigWigs nest `signals` in the JSON by hand.
 
-- **Flat list** → each entry is its own **independent unstranded** track:
-  `["a.bw", "b.bw"]` = two separate unstranded outputs.
-- **Nested list** → the inner list is one **multi-channel group**, e.g. a
-  stranded `(+, -)` pair: `[["ctcf.+.bw", "ctcf.-.bw"]]` = one stranded group.
+## Figwig files
 
-Getting this wrong is silent: a stranded pair written flat as
-`["plus.bw", "minus.bw"]` becomes two unstranded tracks and disables the `+/-`
-swap during reverse-complement augmentation. Wrap stranded pairs:
-`[["plus.bw", "minus.bw"]]`.
+A `.fw` file holds many tracks.
 
-When the pipeline converts BAMs itself (step 0.2) it writes the grouped form for
-you; you assemble it by hand only for pre-made bigWigs. Full semantics: the
-header comment in `cherimoya_cli/defaults.py`.
+| JSON | Meaning |
+|---|---|
+| `["atlas.fw"]` | every track, each its own group; a `+` track followed by its `-` track is a pair |
+| `[["ctcf.fw"]]` | every track in one group |
+| `["atlas.fw#ctcf"]` | the track named `ctcf` |
+
+Check the result with `cherimoya.io.normalize_signal_groups(signals)`, which
+returns the tracks and the group sizes.
 
 ## Remote files
 
-Any path can be a remote URL (`http://`, `https://`, `s3://`, `gs://`); the
-pipeline streams it via `figwig bam2bw` / `tangermeme.io` without downloading, and the
-pre-flight check skips it. Credentialed buckets need the usual environment
-variables (`AWS_*`, `GOOGLE_APPLICATION_CREDENTIALS`) set first.
+URLs (`http://`, `https://`, `s3://`, `gs://`) work for BAM files, if the peaks are
+given, and for BED files of peaks, negatives and excluded regions. The FASTA,
+bigWigs and motif database have to be local. The check before a run skips URLs, so
+a remote FASTA or bigWig only fails at the step that opens it. Private buckets
+need their credentials set in the environment (`AWS_*`,
+`GOOGLE_APPLICATION_CREDENTIALS`).

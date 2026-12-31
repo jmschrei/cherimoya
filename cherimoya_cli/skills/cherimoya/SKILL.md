@@ -1,132 +1,82 @@
 ---
 name: cherimoya
 description: >-
-  Train, evaluate, and use Cherimoya sequence-to-function genomic models
-  with the `cherimoya` command-line tools or Python API. Use when a user 
-  wants to run the end-to-end pipeline, use a trained model to do
-  downstream tasks, or troubleshoot a run. Designed for users who may be 
-  new to Cherimoya or to sequence modeling: ask clarifying questions 
-  whenever an input is ambiguous or missing, pick reasonable defaults, 
-  and explain in plain language what was chosen and why.
+  Train, evaluate and use Cherimoya sequence-to-function models of genomic data
+  (ATAC-seq, DNase-seq, ChIP-seq, CUT&RUN, PRO-seq) with the `cherimoya` command
+  line or Python API. Use whenever asked to train a model on BAM, fragment, bigWig
+  or figwig files; to write or fix a pipeline or fit JSON; to run or resume
+  `cherimoya pipeline`, `fit`, `evaluate`, `attribute`, `seqlets`, `marginalize`,
+  `negatives` or `detect-shift`; to load a `.torch` checkpoint; to compute
+  attributions, PISA, saturation mutagenesis or variant effects with a Cherimoya
+  model; to read performance.tsv, seqlets or TF-MoDISco output; or when a run
+  fails, runs out of memory or has a count Pearson near zero. Router skill: read
+  the task's file under `references/` first.
 ---
 
 # Cherimoya
 
-Cherimoya is a compact deep learning model that predicts genomic profile data —
-transcription-factor binding, chromatin accessibility, transcription initiation —
-directly from DNA sequence. It ships an end-to-end command-line pipeline that takes
-raw sequencing data through peak calling, training, attribution, and motif
-discovery in a couple of commands, and a small Python API for programmatic use.
+Cherimoya predicts the signal of a genomics assay from DNA sequence. The user
+may be new to sequence models: use plain language and define a term when you
+first use it.
 
-This skill helps you drive that pipeline for someone who may not know the
-terminology. **Most of the value here is behavioral, not encyclopedic:** be
-robust, ask before guessing, and always explain what a default did.
+## Rules for every task
 
-## How to use this skill
+1. **Ask about what a file cannot tell you.** A wrong answer to any of these
+   trains without an error and gives a wrong model:
+   - the assay, which decides strandedness and read shifts
+   - the genome build, which the reads, peaks, FASTA and chromosome split share
+   - whether the reads were already shifted (`cherimoya detect-shift` measures it)
+2. **Never invent a path.** Training needs a genome FASTA and a signal file. Ask
+   for a missing one. For a missing optional input, say what happens instead:
+   MACS3 calls the peaks, GC-matched negatives are sampled, and without a motif
+   database seqlet annotation and marginalization are skipped.
+3. **Say which defaults you used and why**, in one sentence each. Quote values
+   from `references/cli.md` or `cherimoya_cli/defaults.py`, not from memory.
+4. **Ask before using GPUs on a shared machine**: how many, and which.
 
-1. Read the three operating rules below — they apply to *every* task.
-2. Figure out what the user actually wants (train? evaluate? interpret results?
-   troubleshoot?) and which inputs they have.
-3. Open only the reference file that matches the task (table at the bottom).
-   Do not preload all of them.
-
-## Three operating rules (always in effect)
-
-### 1. Ask, don't guess — for anything biologically meaningful
-
-A wrong genome build, strandedness, or read-shift produces a model that trains
-without error and is quietly wrong. So before running anything, confirm the
-things that can't be recovered from a filename:
-
-- **What is the assay?** (ATAC-seq, DNase-seq, ChIP-seq, CUT&RUN, PRO-seq, …)
-  This drives stranded-vs-unstranded, fragment-vs-read, and read shifts. See
-  `references/assay-defaults.md`.
-- **What genome build are the reads aligned to?** (hg38, hg19, mm10, …) The
-  FASTA, the peaks, and the default chromosome split must all match it.
-- **Which files does the user actually have**, and what is each one? Never
-  invent a path. See `references/input-files.md`.
-- **What is the goal?** "Is my data any good?" → train + read
-  `{name}.test.performance.tsv`. "What motifs did it learn?" → attributions + seqlets +
-  TF-MoDISco. Map lay language onto subcommands before acting.
-
-When in doubt, ask a short question. One clarifying question is always cheaper
-than a wasted training run.
-
-### 2. Handle missing files by asking, not by inventing
-
-The required inputs for training are a **genome FASTA** and at least one
-**signal file**. Peaks, negatives, controls, and a motif database are optional
-(the pipeline generates or skips them). Before building a pipeline JSON:
-
-- List which required inputs are present and which are missing.
-- If a required input is missing, **ask the user for it** — do not fabricate a
-  path or silently proceed.
-- If an *optional* input is missing, say what the pipeline will do instead
-  (e.g. "no peaks given → MACS3 will call them", "no negatives given →
-  GC-matched negatives will be sampled") so the user can veto it.
-- `cherimoya pipeline` runs a pre-flight check and hard-fails listing every
-  missing local path. Your job is to catch this *earlier* by asking. Note that
-  remote paths (`http://`, `https://`, `s3://`, `gs://`) are skipped by the
-  check and streamed directly.
-- If a JSON key points at a file the pipeline is *supposed to produce later*
-  (e.g. `loci` pointing at a not-yet-called peak file), set that key to `null`
-  and let the pipeline make it — otherwise the pre-flight rejects the run.
-
-### 3. Use reasonable defaults — and explain them
-
-Every default lives in `cherimoya_cli/defaults.py`; quote the real value, never
-a guessed one. Whenever a default or an automatic step kicks in, tell the user
-in one plain sentence what happened and why. Examples:
-
-- "You didn't pass peaks, so MACS3 will call them at q < 0.05 (its default)."
-- "Training will use chr8 and chr20 as held-out validation — the hg38 default.
-  If your data isn't hg38, we need to change this."
-- "The model trains for at least 20 epochs, more if that is under 20,000
-  steps — early stopping is off by default — and
-  the checkpoint kept is the epoch with the best validation count Pearson."
-
-The point is that a novice should never be surprised by something the pipeline
-did on their behalf.
-
-## The common request: "train a model on my data"
-
-The end-to-end flow is two commands (details in
-`references/cli-training-pipeline.md`):
+## Train a model
 
 ```bash
-# 1. Turn raw-data pointers into a fully-populated JSON config.
 cherimoya pipeline-json -s genome.fa -i signal.bam -m motifs.meme \
     -n my_run -o my_run.pipeline.json
-
-# 2. Run every step from that JSON.
 cherimoya pipeline -p my_run.pipeline.json
 ```
 
-Before running step 1, walk rule 1 and rule 2: confirm the assay, the genome
-build, and which inputs exist. Ask how many GPUs the run may use; with more
-than one, training can split each batch across them (the "Several GPUs" edit
-in `references/cli-training-pipeline.md`). `pipeline-json` fills everything else from
-defaults, and step 2 runs every stage through to marginalization. Some stages
-are conditional — notably, tomtom-lite seqlet annotation and marginalization
-run only when a motif database (`-m`) is given. See
-`references/cli-training-pipeline.md` for the per-step table and what gates each
-step.
+The first command needs flags for the assay. Read, in order:
+`references/input-files.md`, `references/assay-defaults.md`,
+`references/cli-training-pipeline.md`.
 
-## Reference map — open the one that fits the task
+## Tasks
 
-| The user wants to… | Read |
+| To | Read |
 |---|---|
-| Understand a term or how the model works (profile vs counts, seqlets, EMA, …) | `references/concepts.md` |
-| Train / run the full pipeline from raw data | `references/cli-training-pipeline.md` |
-| Train on several GPUs, watch training progress | `references/cli-training-pipeline.md` |
-| Know what file types they have / need | `references/input-files.md` |
-| Set assay-specific options (shifts, strandedness) | `references/assay-defaults.md` |
-| Understand what the pipeline produced | `references/interpreting-outputs.md` |
-| Fix an error or a bad-looking result | `references/troubleshooting.md` |
-| Run one subcommand or find a flag | `references/cli.md` |
-| Save / load / run inference with the model in Python, or train from a Python script | `references/using-in-python.md` |
-| Attribute (DeepLIFT/SHAP, ISM), design, score variants | `references/using-tangermeme.md` |
+| recognize the user's files, group stranded or multi-task signals, use figwig or remote files | `references/input-files.md` |
+| choose strandedness, shifts, `-f` or `-pe`; measure a shift | `references/assay-defaults.md` |
+| write or edit a pipeline JSON, run it, rerun one step | `references/cli-training-pipeline.md` |
+| use another genome, several GPUs, SLURM or less memory; resume or repeat a run | `references/cli-training-pipeline.md` |
+| find a subcommand, flag or default | `references/cli.md` |
+| judge a model or explain an output file | `references/interpreting-outputs.md` |
+| load a checkpoint, predict or train in Python | `references/using-in-python.md` |
+| compute attributions, PISA, saturation mutagenesis or variant effects; design sequences | `references/using-tangermeme.md` |
+| explain a term | `references/concepts.md` |
 
-Full project documentation lives at <https://cherimoya.readthedocs.io> (glossary,
-architecture, per-assay recipes, API reference). When a detail isn't in these
-reference files, defer to the docs rather than guessing.
+## Symptoms
+
+Each is a heading of `references/troubleshooting.md`, unless another file is named.
+
+| If | Section |
+|---|---|
+| `Pipeline cannot start; the following inputs are missing` | *The pipeline stops before the first step* |
+| `No locus of ... is on the chromosomes of ...` | *The pipeline stops before the first step* |
+| `Could not open alignment file` for a URL | *A remote BAM cannot be opened* |
+| `Must provide value for '...'` or `is not a setting and has no effect` | *A JSON key is rejected or ignored* |
+| `CUDA out of memory` | *CUDA out of memory* |
+| `Training diverged` | *Training diverged* |
+| count Pearson near zero | *Count Pearson is near zero* |
+| `The resume file was written by a run with different settings` | *A resumed run is refused* |
+| `Convergence deltas too high` | *Convergence deltas too high* |
+| `torch._dynamo` or `CUDAGraphs` in a traceback | *torch.compile or CUDA graph error* |
+| `KeyError: 'config'` or `Weights only load failed` | *Cherimoya.load rejects a checkpoint* |
+| the loaded model scores differently than the training log | `references/interpreting-outputs.md`, *Checkpoints* |
+
+For anything not covered here, use <https://cherimoya.readthedocs.io>.

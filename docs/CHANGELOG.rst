@@ -397,6 +397,8 @@ Command line
   and ``evaluate`` for an ``out_window`` other than what the model predicts.
 * ``cherimoya detect-shift`` exits with 2 when it cannot read its input. It
   exited with 1, which means ``inconclusive``.
+* The bundled Claude Code skill is shorter and matches this version. Run
+  ``cherimoya install-skill --force`` to replace an installed copy.
 
 
 v0.3.1
