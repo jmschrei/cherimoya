@@ -388,6 +388,10 @@ Command line
   level of the JSON.
 * ``num_threads`` holds for ``cherimoya fit`` with ``devices`` above 1. Lightning
   replaced it with each process's share of the machine's cores.
+* ``cherimoya pipeline``, ``fit`` and ``evaluate`` say that ``signals`` must be
+  given when it is an empty list, and ``fit`` and ``evaluate`` when it is null.
+* ``cherimoya seqlets`` prints the number of seqlets with ``verbose``, which it
+  accepted and did not use.
 * ``fit`` accepts a whole number, such as 1, for ``negative_ratio`` when
   ``verbose`` is set. It raised a ``ValueError`` after loading the data.
 * ``fit``, ``evaluate``, ``attribute``, ``marginalize`` and ``negatives``

@@ -21,6 +21,7 @@ from cherimoya_cli import __main__ as cli
 from cherimoya_cli import _checks
 from cherimoya_cli.commands import detect_shift
 from cherimoya_cli.commands import evaluate
+from cherimoya_cli.commands import fit
 from cherimoya_cli.commands import seqlets
 from cherimoya_cli.defaults import default_evaluate_parameters
 from cherimoya_cli.defaults import default_fit_parameters
@@ -248,6 +249,7 @@ def test_tools_next_to_python_are_found(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("override,message", [
 	({"name": None}, "`name` must be given"),
+	({"signals": []}, "`signals` must be given"),
 	({"loci": None}, "MACS3"),
 	({"signals": ["s.bw", "s.bam"]}, "mixes"),
 	({"in_window": 2115}, "even number"),
@@ -342,6 +344,20 @@ def test_evaluate_checks_the_model(tmp_path, monkeypatch, model, message):
 		model=model)
 	with pytest.raises(ValueError, match=message):
 		evaluate.run(argparse.Namespace(parameters=parameters))
+
+
+@pytest.mark.parametrize("signals", [None, []])
+@pytest.mark.parametrize("command,defaults", [
+	(fit, default_fit_parameters), (evaluate, default_evaluate_parameters)])
+def test_training_and_evaluation_need_signals(tmp_path, monkeypatch, command,
+	defaults, signals):
+	monkeypatch.chdir(tmp_path)
+	Cherimoya(n_filters=8, n_layers=2, trimming=557, compile=False,
+		verbose=False).save("m.torch")
+	parameters = dict(defaults, sequences="g.fa", loci="p.bed", model="m.torch",
+		signals=signals, device="cpu", num_threads=None)
+	with pytest.raises(ValueError, match="`signals` must be given"):
+		command.run(argparse.Namespace(parameters=parameters))
 
 
 def test_seqlets_need_the_loci_of_the_attributions(tmp_path):

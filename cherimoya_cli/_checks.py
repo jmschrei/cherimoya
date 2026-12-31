@@ -60,10 +60,11 @@ def check_tools(names):
 
 
 def check_given(parameters, *keys):
-	"""Raise an error if a key that the command cannot do without is null."""
+	"""Raise an error if a key that the command cannot do without is null or an
+	empty list."""
 
 	for key in keys:
-		if parameters[key] is None:
+		if parameters[key] in (None, []):
 			raise ValueError("`{}` must be given.".format(key))
 
 

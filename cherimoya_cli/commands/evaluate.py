@@ -45,7 +45,6 @@ def run(args):
 
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
-	tracks = open_tracks(parameters, signal_files, control_files)
 
 	measure_names = [
 		"profile_mnll",
@@ -70,6 +69,8 @@ def run(args):
 	model = Cherimoya.load(parameters["model"], device=parameters["device"],
 		compile=parameters["compile"],
 		compile_mode=parameters["compile_mode"])
+	check_given(parameters, "signals")
+	tracks = open_tracks(parameters, signal_files, control_files)
 
 	out_window = parameters["in_window"] - 2 * model.trimming
 	if parameters["out_window"] != out_window:

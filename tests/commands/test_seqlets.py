@@ -14,6 +14,7 @@ from unittest import mock
 
 import numpy
 import pandas
+import pytest
 
 
 IN_WINDOW = 2114
@@ -54,7 +55,8 @@ def _write_inputs(tmp_path, n_loci=1, width=ATTR_WIDTH):
 	return bed, ohe, attr, idx
 
 
-def _run_seqlets(tmp_path, seqlet_frame, n_loci=1, width=ATTR_WIDTH):
+def _run_seqlets(tmp_path, seqlet_frame, n_loci=1, width=ATTR_WIDTH,
+	verbose=False):
 	"""Run the seqlets command with `recursive_seqlets` stubbed out to
 	return `seqlet_frame`, and return the emitted BED as a DataFrame."""
 
@@ -70,7 +72,7 @@ def _run_seqlets(tmp_path, seqlet_frame, n_loci=1, width=ATTR_WIDTH):
 		"additional_flanks": 0,
 		"chroms": [LOCUS_CHROM],
 		"exclusion_lists": None,
-		"verbose": False,
+		"verbose": verbose,
 		"loci": str(bed),
 		"ohe_filename": str(ohe),
 		"attr_filename": str(attr),
@@ -182,3 +184,13 @@ def test_no_seqlets_writes_an_empty_bed(tmp_path):
 	out = _run_seqlets(tmp_path, empty)
 
 	assert len(out) == 0
+
+
+@pytest.mark.parametrize("verbose", [True, False])
+def test_verbose_prints_the_number_of_seqlets(tmp_path, capsys, verbose):
+	frame = pandas.DataFrame({
+		"example_idx": [0, 0], "start": [0, 390], "end": [10, 400],
+		"attribution": [1.0, 0.5], "p-value": [0.0, 0.0]})
+
+	_run_seqlets(tmp_path, frame, verbose=verbose)
+	assert ("Seqlets:  2" in capsys.readouterr().out) == verbose

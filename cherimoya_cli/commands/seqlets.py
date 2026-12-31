@@ -43,6 +43,8 @@ def run(args):
 		max_seqlet_len=parameters["max_seqlet_len"],
 		additional_flanks=parameters["additional_flanks"],
 	).sort_values("attribution", ascending=False)
+	if parameters["verbose"]:
+		print("Seqlets: ", len(seqlets))
 
 	attr_window = X.shape[-1]
 
