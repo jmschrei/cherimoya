@@ -25,7 +25,7 @@ def _block(block, x, y, h):
 	"""Add a block's output to its input x, (N, L, C). y, of the same shape, and
 	h, (N * L, H), are overwritten."""
 
-	d, w, C = block.dilation, block.conv.conv_weight, x.shape[2]
+	d, w, C = block.conv.dilation, block.conv.conv_weight, x.shape[2]
 
 	torch.mul(x, w[1], out=y)
 	if d < x.shape[1]:
@@ -60,7 +60,8 @@ def forward(model, X, X_ctl):
 		if y is None or y.shape != x.shape:
 			y = torch.empty_like(x)
 			h = x.new_empty(len(x) * L, 1)
-		for block in model.blocks:
+		for j in range(model.n_layers):
+			block = model.blocks[j]
 			H = len(block.linear1.weight)
 			if h.shape[1] != H:
 				h = x.new_empty(len(x) * L, H)

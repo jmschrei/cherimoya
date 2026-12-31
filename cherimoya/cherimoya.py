@@ -493,14 +493,17 @@ class Cherimoya(torch.nn.Module):
 	def _can_use_cpu_path(self, X, X_ctl):
 		"""Return True iff `_cpu_inference.forward` computes what the modules
 		would: on the CPU in float32, without gradients, with the layers that
-		`__init__` builds and no hooks on them. It writes in place, which
-		tracing, `torch.func` and forward-mode derivatives do not allow."""
+		`__init__` builds, no hooks on them and no `forward` set on one. It
+		writes in place, which tracing, `torch.func` and forward-mode
+		derivatives do not allow."""
 
 		if X.device.type != 'cpu' or torch.is_grad_enabled():
 			return False
 
 		is_gelu = lambda m: type(m) is torch.nn.GELU and m.approximate == 'tanh'
 		is_linear = lambda m: type(m) is torch.nn.Linear and m.bias is None
+		hooks = torch.nn.modules.module
+		layers = [m for m in self.modules() if m is not self]
 
 		return (type(self)._forward_impl is Cherimoya._forward_impl
 			and not torch.is_autocast_enabled('cpu')
@@ -515,10 +518,15 @@ class Cherimoya(torch.nn.Module):
 			and all(type(block) is CheriBlock
 				and type(block.conv) is FusedDilatedConvNorm
 				and is_linear(block.linear1) and is_linear(block.linear2)
-				and is_gelu(block.activation) for block in self.blocks)
+				and is_gelu(block.activation)
+				and isinstance(block.residual_scale, (int, float))
+				for block in self.blocks)
 			and all(x.dtype == torch.float32 and x.device.type == 'cpu'
 				for x in (X, *self.parameters()))
-			and not _has_hooks(m for m in self.modules() if m is not self))
+			and not any('forward' in vars(m) for m in layers)
+			and not _has_hooks(layers)
+			and not hooks._global_forward_hooks
+			and not hooks._global_forward_pre_hooks)
 
 	def _can_use_products(self, X, X_ctl):
 		"""Return True iff the stem and the profile head run as products.

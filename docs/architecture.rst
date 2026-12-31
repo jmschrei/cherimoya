@@ -206,8 +206,9 @@ model runs all of its blocks as one function rather than calling each. It
 takes a few sequences at a time and reuses its buffers. With 16 threads,
 the default model took 5.0 ms per sequence at a batch size of 64, against
 20.9 ms through its blocks and 10.0 ms with those compiled. Its error
-against float64 is that of the blocks. Autocast, a hook, a replaced layer
-and a ``torch.func`` transform each make the model call its blocks.
+against float64 is about that of the blocks. Autocast, a hook on a layer, a
+replaced layer and a ``torch.func`` transform each make the model call its
+blocks.
 
 For the kernel-level implementation, the autotune config space, and
 the inference-megakernel weight-cache details, see :doc:`api/cheri`.

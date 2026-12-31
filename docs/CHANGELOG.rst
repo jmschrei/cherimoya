@@ -297,7 +297,8 @@ Prediction
   for ``torch.compile``, which took about 5 seconds. The blocks run on a few
   sequences at a time and reuse their buffers; new ones came from the
   operating system for every operation. Predictions change by floating-point
-  rounding, and models with hooks or replaced layers run as before.
+  rounding, and models with hooks on their layers or replaced layers run as
+  before.
 * The predictions of existing models change by floating-point rounding.
   Over 50 trained models in float32, the error against float64 is 1.00
   times the previous one in the median for the profile logits and 1.01

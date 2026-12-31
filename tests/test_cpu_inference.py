@@ -10,6 +10,7 @@ import torch
 from cherimoya import Cherimoya
 from cherimoya import CheriBlock
 from cherimoya import _cpu_inference
+from cherimoya.cheri import FusedDilatedConvNorm
 
 
 CONFIGS = {
@@ -32,7 +33,9 @@ def _model(**kwargs):
 	# Blocks far from the identity, so that an error in one shows.
 	with torch.no_grad():
 		for block in model.blocks:
-			block.linear2.weight.mul_(20)
+			block.conv.conv_weight.mul_(50)
+			block.linear1.weight.mul_(10)
+			block.linear2.weight.mul_(50)
 	return model
 
 
@@ -60,10 +63,12 @@ def taken(monkeypatch):
 	return calls
 
 
-def _assert_close(a, b, atol=2e-6):
+def _assert_close(a, b, tol=1e-5):
+	"""Equal to within `tol` times the largest value."""
+
 	for x, y in zip(a, b):
 		assert x.shape == y.shape and x.dtype == y.dtype
-		torch.testing.assert_close(x, y, rtol=1e-5, atol=atol)
+		torch.testing.assert_close(x, y, rtol=0, atol=tol * float(y.abs().max()))
 
 
 @pytest.mark.parametrize("chunk", [1, 3 * 200 * 16, 2**22])
@@ -145,14 +150,87 @@ def _with_head(model):
 	model.fconv = torch.nn.Conv1d(16, 1, 75, padding=37, padding_mode="circular")
 
 
+def _with_stem_activation(model):
+	model.igelu = torch.nn.ReLU()
+
+
+def _with_stem(model):
+	model.iconv = torch.nn.Conv1d(4, 16, 21, padding=10, padding_mode="circular")
+
+
+def _with_second_bias(model):
+	model.blocks[1].linear2 = torch.nn.Linear(32, 16)
+
+
+class _Conv(FusedDilatedConvNorm):
+	def forward(self, X):
+		return super().forward(X) * 2
+
+
+def _with_conv(model):
+	model.blocks[1].conv = _Conv(16, 2)
+	torch.nn.init.ones_(model.blocks[1].conv.conv_weight)
+
+
+def _with_learned_scale(model):
+	model.blocks[1].residual_scale = torch.nn.Parameter(torch.tensor([0.3]))
+
+
+def _with_forward_of_a_block(model):
+	model.blocks[1].forward = lambda X: X * 2
+
+
+def _with_forward_of_a_layer(model):
+	forward = model.blocks[1].linear1.forward
+	model.blocks[1].linear1.forward = lambda X: forward(X) * 2
+
+
 @pytest.mark.parametrize("change", [_with_block, _with_relu, _with_bias,
-	_with_head])
+	_with_head, _with_stem_activation, _with_stem, _with_second_bias,
+	_with_conv, _with_learned_scale, _with_forward_of_a_block,
+	_with_forward_of_a_layer])
 def test_replaced_layers_run_as_they_are(taken, change):
 	model = _model()
 	change(model)
 	X, _ = _inputs(model)
 	with torch.no_grad():
 		assert all(map(torch.equal, model(X), model._forward_impl(X)))
+	assert taken == []
+
+
+def _set_block_dilation(model):
+	model.blocks[1].dilation = 7
+
+
+def _set_conv_dilation(model):
+	model.blocks[1].conv.dilation = 7
+
+
+def _set_scale(model):
+	model.blocks[1].residual_scale = 0.4
+
+
+def _set_n_layers(model):
+	model.n_layers = 1
+
+
+@pytest.mark.parametrize("change", [_set_block_dilation, _set_conv_dilation,
+	_set_scale, _set_n_layers])
+def test_edited_attributes_mean_what_they_do_to_the_modules(taken, change):
+	model = _model()
+	change(model)
+	X, _ = _inputs(model)
+	with torch.no_grad():
+		_assert_close(model(X), model._forward_impl(X))
+	assert taken == [5]
+
+
+@pytest.mark.parametrize("shape", [(5, 2, 400), (5, 2, 150), (1, 2, 200)])
+def test_controls_that_do_not_match_raise(taken, shape):
+	model = _model(**CONFIGS["controls"])
+	X, _ = _inputs(model)
+	with torch.no_grad(), pytest.raises(RuntimeError, match="must match"):
+		model(X, torch.zeros(shape))
 	assert taken == []
 
 
@@ -177,6 +255,33 @@ def test_hooks_are_called(taken):
 		model.register_forward_hook(lambda *args: calls.append(2))
 		model(X)
 	assert calls == [1, 2] and taken == [5]
+
+
+@pytest.mark.parametrize("register", [
+	torch.nn.modules.module.register_module_forward_hook,
+	torch.nn.modules.module.register_module_forward_pre_hook])
+def test_hooks_on_every_module_are_called(taken, register):
+	model, seen = _model(), []
+	X, _ = _inputs(model)
+	handle = register(lambda module, *args: seen.append(module))
+	try:
+		with torch.no_grad():
+			model(X)
+	finally:
+		handle.remove()
+	assert taken == [] and model.blocks[1].linear2 in seen
+
+
+@pytest.mark.parametrize("layer", ["iconv", "blocks.1", "blocks.1.conv",
+	"blocks.1.activation"])
+def test_a_hook_on_any_layer_is_called(taken, layer):
+	model, calls = _model(), []
+	X, _ = _inputs(model)
+	model.get_submodule(layer).register_forward_pre_hook(
+		lambda *args: calls.append(1))
+	with torch.no_grad():
+		model(X)
+	assert calls == [1] and taken == []
 
 
 def test_autocast_takes_the_modules(taken):
