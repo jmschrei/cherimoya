@@ -74,6 +74,10 @@ _TRIAL_BATCHES = 4
 _EXACT_BATCH = 256
 """The batch size of the variants scored exactly for the fast path."""
 
+_MAX_HALVINGS = 4
+"""How often the fast path halves a batch that does not fit on the GPU. Smaller
+batches save little memory and are soon slower than the exact path."""
+
 _FILTER_CHUNK = 2**18
 """How many variants are checked against the sequences at a time."""
 
@@ -368,6 +372,39 @@ def _run(engine, table, which, batch):
 	return effects.cpu(), features.cpu()
 
 
+def _run_in_parts(engine, table, which, batch, halvings=0):
+	"""`_run`, on halves of the batch when the GPU runs out of memory.
+
+	`engine.halvings` remembers how often a batch had to be halved, so that the
+	next one starts there. After `_MAX_HALVINGS` the error is raised."""
+
+	length, starts, firsts = batch
+	n = firsts[-1] - firsts[0]
+	if halvings >= engine.halvings or n == 1:
+		# The cache is emptied outside of the except clause, whose traceback
+		# holds the tensors of the failed call.
+		try:
+			return _run(engine, table, which, batch)
+		except torch.cuda.OutOfMemoryError:
+			if n == 1 or halvings >= _MAX_HALVINGS:
+				raise
+
+		torch.cuda.empty_cache()
+		engine.halvings = halvings + 1
+
+	middle = len(starts) // 2
+	halves = ((starts[:middle], firsts[:middle + 1]), (starts[middle:],
+		firsts[middle:]))
+	if middle == 0:
+		cut = firsts[0] + n // 2
+		halves = (starts, numpy.array([firsts[0], cut])), (starts,
+			numpy.array([cut, firsts[1]]))
+
+	parts = [_run_in_parts(engine, table, which, (length, *half), halvings + 1)
+		for half in halves]
+	return tuple(torch.cat(part) for part in zip(*parts))
+
+
 def _fast_is_faster(exact, n_exact, fast, n_fast, device):
 	"""Whether `n_fast` runs of one function take less time than `n_exact` of
 	another. Each is timed after a run that can compile kernels."""
@@ -427,7 +464,7 @@ def _fast(model, tables, group, in_window, batch_size, device, progress):
 		_TRIAL_BATCHES * batch_size)).astype(int)]
 	if not _fast_is_faster(lambda: _exact(model, table, some, group, in_window,
 			batch_size, device), (n - len(order)) / len(some),
-			lambda: _run(engine, table, which, batches[largest][0]),
+			lambda: _run_in_parts(engine, table, which, batches[largest][0]),
 			sum(len(b) for b in batches), device):
 		return None
 
@@ -439,7 +476,7 @@ def _fast(model, tables, group, in_window, batch_size, device, progress):
 	effects, features = [], []
 	for table, which, some in zip(tables, scored, batches):
 		for batch in some:
-			y, f = _run(engine, table, which, batch)
+			y, f = _run_in_parts(engine, table, which, batch)
 			effects.append(y)
 			features.append(f)
 			progress.update(len(y))
@@ -547,7 +584,8 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 
 	batch_size: int, optional
 		The number of variants per batch on the exact path. The fast path sizes
-		its own batches. Default is 64.
+		its own batches, and halves them up to four times when the GPU runs
+		out of memory. Default is 64.
 
 	device: str or torch.device or None, optional
 		The device to compute on. None means "cuda" when CUDA is available and

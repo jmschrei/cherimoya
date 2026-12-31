@@ -509,6 +509,7 @@ class Engine:
 		self.reach, self.trimming = reach(model), model.trimming
 		self.n_out = in_window - 2 * model.trimming
 		self.block_l = 64 if C <= 128 else 32
+		self.halvings = 0
 
 		linear = model.linear.weight.detach()[:, :C]
 		self.linear = full(linear.mean(dim=0) if group is None

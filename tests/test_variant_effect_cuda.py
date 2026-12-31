@@ -290,6 +290,32 @@ def test_a_wrong_fast_path_is_not_used(data, few_variants, monkeypatch, wrong):
 	assert torch.equal(effects, exact)
 
 
+def test_smaller_batches_after_running_out_of_memory(data, few_variants,
+	monkeypatch):
+	"""The halves hold every variant once, in order, down to a part of the
+	variants of one reference."""
+
+	model, variants, genome = data
+	kwargs = {"in_window": WINDOW, "device": "cuda"}
+	expected = variant_effect(model, variants, genome, **kwargs)[0]
+	run, sizes, failures = module._run, [], []
+
+	def limited(built, table, which, batch):
+		n = batch[2][-1] - batch[2][0]
+		if n > 300:
+			failures.append(n)
+			raise torch.cuda.OutOfMemoryError("no memory")
+		sizes.append(n)
+		return run(built, table, which, batch)
+
+	monkeypatch.setattr(module, "_run", limited)
+	with warnings.catch_warnings():
+		warnings.simplefilter("error", RuntimeWarning)
+		effects = variant_effect(model, variants, genome, **kwargs)[0]
+	assert len(sizes) > len(failures) > 0
+	assert torch.allclose(effects, expected, atol=1e-3)
+
+
 def test_the_exact_path_is_used_when_it_is_faster(data, few_variants,
 	monkeypatch):
 	model, variants, genome = data

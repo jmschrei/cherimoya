@@ -210,6 +210,38 @@ def test_a_failing_fast_path_falls_back_with_a_warning(model, X, forced,
 	assert torch.equal(ours, expected)
 
 
+def test_a_fast_path_that_disagrees_stops_early(model, X, forced, monkeypatch):
+	"""The steps that hold the first 2 sequences run, and the one that is
+	queued before the last of them is read."""
+
+	steps, step = [], Engine._sequence
+
+	def wrong(self, *args):
+		*rest, attr = step(self, *args)
+		steps.append(1)
+		return (*rest, attr * 1.1)
+
+	expected = _ours(model, X, fast=False)
+	monkeypatch.setattr(Engine, "_sequence", wrong)
+	with pytest.warns(RuntimeWarning, match="its attributions of the first"):
+		ours = _ours(model, X)
+
+	assert len(steps) == 3
+	assert torch.allclose(ours, expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [torch.int8, torch.float32, torch.float64])
+def test_the_product_with_the_input(model, X, forced, dtype):
+	X_ = X.to(dtype)
+	kept = X_.clone()
+	for fast in (True, False):
+		ours = _ours(model, X_, fast=fast)
+		hypothetical = _ours(model, X_, fast=fast, hypothetical=True)
+		expected = hypothetical * X_[:, None]
+		assert ours.dtype == expected.dtype and torch.equal(ours, expected)
+	assert torch.equal(X_, kept)
+
+
 @pytest.mark.parametrize("channel", [-1, 3, 1.0, True, None])
 def test_a_channel_must_index_the_profile_channels(channel):
 	stranded = tiny.tiny_model("B")

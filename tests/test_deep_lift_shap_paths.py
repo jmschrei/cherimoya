@@ -19,6 +19,7 @@ from tangermeme.ersatz import dinucleotide_shuffle
 from cherimoya._deep_lift_shap_engine import Engine
 from cherimoya.deep_lift_shap import _agreement
 from cherimoya.deep_lift_shap import _make_wrapper
+from cherimoya.deep_lift_shap import _times_input
 from cherimoya.deep_lift_shap import attribution_ops
 from cherimoya.deep_lift_shap import deep_lift_shap
 
@@ -183,6 +184,46 @@ def test_a_failing_fast_path_falls_back_with_a_warning(model, X, forced,
 		ours = _ours(model, X)
 
 	assert torch.equal(ours, expected)
+
+
+def test_a_fast_path_that_disagrees_stops_early(model, X, forced, monkeypatch):
+	"""The steps that hold the first 4 sequences run, and the one that is
+	queued before the last of them is read."""
+
+	steps, step = [], Engine._step
+
+	def wrong(self, *args):
+		*rest, attr = step(self, *args)
+		steps.append(1)
+		return (*rest, attr * 1.1)
+
+	expected = _ours(model, X, fast=False)
+	monkeypatch.setattr(Engine, "_step", wrong)
+	monkeypatch.setattr("cherimoya._deep_lift_shap_engine.CPU_SEQS_PER_STEP", 3)
+	with pytest.warns(RuntimeWarning, match="its attributions of the first"):
+		ours = _ours(model, X)
+
+	assert len(steps) == 3
+	assert torch.allclose(ours, expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [torch.int8, torch.float32, torch.float64])
+def test_the_product_with_the_input(model, X, forced, dtype):
+	X_ = X.to(dtype)
+	kept = X_.clone()
+	for fast in (True, False):
+		ours = _ours(model, X_, fast=fast)
+		hypothetical = _ours(model, X_, fast=fast, hypothetical=True)
+		expected = hypothetical * X_
+		assert ours.dtype == expected.dtype and torch.equal(ours, expected)
+	assert torch.equal(X_, kept)
+
+
+def test_the_product_reuses_the_attributions_where_their_dtype_allows():
+	X = torch.ones(2, 4, 3, dtype=torch.int8)
+	attributions = torch.rand(2, 4, 3)
+	assert _times_input(attributions, X) is attributions
+	assert _times_input(attributions, X.double()).dtype == torch.float64
 
 
 def test_a_multi_group_model_needs_a_group_on_either_path():

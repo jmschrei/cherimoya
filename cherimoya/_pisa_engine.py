@@ -71,6 +71,7 @@ from ._deep_lift_shap_engine import BlockWeights
 from ._deep_lift_shap_engine import FREE_MEMORY_FRACTION
 from ._deep_lift_shap_engine import ICONV_PADDING
 from ._deep_lift_shap_engine import MEM_BUDGET
+from ._deep_lift_shap_engine import _Rejected
 from ._deep_lift_shap_engine import compile_pass
 from ._deep_lift_shap_engine import dw3
 from ._deep_lift_shap_engine import forward_save
@@ -1454,7 +1455,7 @@ class Engine:
 		(self.forward, self.rule_terms, self.backward, self.epilogue,
 			self.basis) = passes
 
-	def run(self, X, references=None, verbose=False):
+	def run(self, X, references=None, verbose=False, n_accept=0, accept=None):
 		"""The hypothetical attributions of X at every output position,
 		averaged over each sequence's references, as ``pisa(...,
 		hypothetical=True)`` returns them, with each convergence delta and
@@ -1477,6 +1478,14 @@ class Engine:
 
 		verbose: bool, optional
 			Whether to show a progress bar. Default is False.
+
+		n_accept: int, optional
+			How many sequences `accept` judges. Default is 0.
+
+		accept: callable or None, optional
+			Given the attributions of the first `n_accept` sequences as soon as
+			they are done, whether to go on. If not, the result holds only the
+			sequences done by then. Default is None, to go on.
 
 
 		Returns
@@ -1504,6 +1513,9 @@ class Engine:
 				kept[i] = values
 
 			progress.update(1)
+			if accept is not None and i + 1 == n_accept:
+				if not accept(attr[:n_accept]):
+					raise _Rejected(n_accept)
 
 		# Whether `_sequence` runs iconv's input gradient in `stem_backward`,
 		# and the blocks by position where B allows.
@@ -1517,6 +1529,9 @@ class Engine:
 		try:
 			with device:
 				self._sequences(X, references, K, n_outputs, consume)
+		except _Rejected as rejected:
+			n = rejected.n_done
+			return Result(attr[:n], deltas[:n], y_x[:n], y_r[:n])
 		finally:
 			progress.close()
 
