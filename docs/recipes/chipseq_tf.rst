@@ -66,8 +66,8 @@ Edit these in the JSON before running it. Every setting is in :doc:`../cli`.
      - 64 for faster experiments, 192 for very complex assays.
    * - ``fit_parameters.n_layers``
      - 9
-     - Fewer shrink the receptive field (see :doc:`../architecture`), and the
-       trimming with it, so ``in_window`` or ``out_window`` has to change too.
+     - Fewer shrink the receptive field (see :doc:`../architecture`). The windows can
+       stay as they are.
    * - ``fit_parameters.max_epochs``
      - 20
      - Raise it if the validation count Pearson still climbs at the last epoch. For a

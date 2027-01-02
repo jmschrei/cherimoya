@@ -82,7 +82,7 @@ figwig bam2bw says "Could not open alignment file" for a remote URL
 ``figwig bam2bw`` streams BAM files from ``http://``, ``https://``, ``s3://`` and
 ``gs://`` URLs, which needs a server that supports range requests. If the file
 needs credentials, set them in the environment first (``AWS_*`` for S3,
-``GOOGLE_APPLICATION_CREDENTIALS`` for GCS). See :ref:`what can be remote <cli-conventions>`.
+``GCS_OAUTH_TOKEN`` for GCS). See :ref:`what can be remote <cli-conventions>`.
 
 
 CUDA out of memory at the start of training
@@ -150,9 +150,10 @@ Training loss is NaN
 Symptom: ``fit`` stops with ``Training diverged: the model predicts NaN or
 infinite counts after epoch N``.
 
-Lower ``muon_lr`` and ``adam_lr``. With ``resume``, delete
-``{name}.resume.ckpt`` first, since a resumed run must keep the settings it
-started with. If ``dtype`` is ``"float16"``, whose largest value is 65,504, try
+Check the signal and the controls for NaN, infinite or extreme values, and lower
+``muon_lr`` and ``adam_lr``. With ``resume``, delete ``{name}.resume.ckpt``
+before changing a setting, since a resumed run must keep those it started with.
+If ``dtype`` is ``"float16"``, whose largest value is 65,504, try
 ``"bfloat16"`` or ``"float32"``, which hold far larger ones.
 
 
@@ -245,8 +246,11 @@ which has its own ``compile``, off by default.
 Symptom: ``Cherimoya.load("...torch")`` raises ``KeyError: 'config'``
 or ``UnpicklingError: Weights only load failed``.
 
-The file was written with ``torch.save(model, ...)`` by a version before 0.1.0,
-which cannot be loaded. Retrain the model.
+``{name}.resume.ckpt`` is not a model, and gives the first error. Load
+``{name}.torch``, or run ``fit`` again to finish the training (see
+:ref:`resuming-a-fit`). Any other such file was written with
+``torch.save(model, ...)`` by a version before 0.1.0, which cannot be loaded.
+Retrain the model.
 
 
 Loaded model gives different predictions than training did

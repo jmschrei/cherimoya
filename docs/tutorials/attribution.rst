@@ -262,8 +262,9 @@ Saturation mutagenesis instead of DeepLIFT/SHAP
 
 *In silico* saturation mutagenesis (ISM) predicts the effect of every
 substitution. It needs three predictions per position. On one H200 at a batch
-size of 8, tangermeme's functions took about 5 ms per sequence for DeepLIFT/SHAP
-and 73 ms for ISM of the central 400 bp.
+size of 8, tangermeme's function took about 73 ms per sequence for the central
+400 bp.
+
 ``cherimoya attribute`` with ``"algorithm": "saturation_mutagenesis"`` uses
 tangermeme's function. From Python,
 :func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis` has a faster path:
@@ -371,8 +372,8 @@ a batch size of 32 and 103 to 119 ms at 512 with 128 filters.
 
 **When it is used.** The fast path takes a :class:`~cherimoya.Cherimoya` with
 float32 parameters, no hooks and no replaced modules, and sequences without unknown
-characters. Both paths run on part of the first sequence, and the faster one is
-used if the two agree; the docstring of
+characters. Both paths run on the first sequence, the default one on part of its
+edits, and the faster one is used if the two agree; the docstring of
 :func:`~cherimoya.saturation_mutagenesis.saturation_mutagenesis` gives the bounds.
 When they do not agree, a ``RuntimeWarning`` gives the reason and the default path
 is used. The choice depends on the timing, so two calls can take different paths

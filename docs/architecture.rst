@@ -23,10 +23,10 @@ Model overview
 2. **Backbone**. ``n_layers`` Cheri Blocks with dilations ``1, 2, 4, …,
    2^(n_layers-1)``, which operate on channels-last ``(N, L, C)`` activations.
 
-3. **Output heads**, both of which use only the positions of the output window.
-   A convolution (``kernel_size=75``, padding 37) predicts the profile, with a
-   channel for each signal channel. A linear layer on the mean of the backbone's
-   features predicts the log-counts, with one value for each signal *group*, so
+3. **Output heads**. A convolution (``kernel_size=75``, padding 37) predicts the
+   profile over the output window, with a channel for each signal channel. A
+   linear layer on the mean of the backbone's features over the output window
+   predicts the log-counts, with one value for each signal *group*, so
    the two strands of a pair share a count.
 
 The default model has 128 filters, 9 layers and about 610K parameters.

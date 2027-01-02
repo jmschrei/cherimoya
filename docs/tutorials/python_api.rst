@@ -259,7 +259,9 @@ Evaluating performance
        print(f"{name}: {values.mean().item():.4f}")
 
 The predictions are the logits and log-counts, and ``y_test`` the measured signal. Without
-``measures``, all of them are computed. See :doc:`../api/performance`.
+``measures``, all of them are computed. With ``labels``, 1 for each peak and 0 for each
+negative, every measure is over both together and again, as ``within_peak_...``, over the
+peaks alone, and the AUROC and AUPRC of the first count output are added. See :doc:`../api/performance`.
 
 
 .. _metrics:

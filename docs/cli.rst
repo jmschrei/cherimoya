@@ -42,10 +42,10 @@ Common conventions
 * **Remote files.** ``signals`` and ``controls`` can be ``http://``,
   ``https://``, ``s3://`` or ``gs://`` URLs of BAM files, which ``figwig
   bam2bw`` streams, as long as ``loci`` is given, because MACS3 only reads
-  local files. BED files of loci, negatives and exclusion lists can be URLs
-  too. ``sequences``, ``motifs``, fragment files and bigWigs have to be local
-  files. ``cherimoya pipeline`` does not check URLs beforehand, so one that
-  cannot be read fails at the step that opens it.
+  local files. BED files of loci, negatives and exclusion lists can be
+  ``http://`` or ``https://`` URLs. ``sequences``, ``motifs``, fragment files
+  and bigWigs have to be local files. ``cherimoya pipeline`` does not check
+  URLs beforehand, so one that cannot be read fails at the step that opens it.
 
 
 cherimoya pipeline-json
@@ -65,8 +65,10 @@ Write a pipeline JSON, with every setting in it, from a few flags.
      - Reference genome FASTA.
    * - ``-i, --inputs``
      - path (repeatable, required)
-     - Signal file: a BAM, SAM or fragment file, or a bigWig. Repeat for
-       the replicates of one experiment, which are merged.
+     - Signal file: a BAM, SAM or fragment file, or a bigWig. Files of reads
+       are merged, so repeat the flag for the replicates of one experiment.
+       Each bigWig is an output of its own: merge replicates first, and nest a
+       stranded pair in the JSON.
    * - ``-c, --controls``
      - path (repeatable)
      - Control file.
@@ -224,7 +226,8 @@ earlier step, with the default of the command itself in parentheses.
 ``null`` is a setting of its own for some keys: ``test_chroms`` (no test
 evaluation), ``min_total_steps`` (no minimum), ``num_threads`` (PyTorch's own
 number), ``group`` (every group), ``chroms`` and ``n_loci`` (all of them), and
-``warning_threshold`` (no warning). In ``preprocessing_parameters`` only
+``warning_threshold`` (no warning). The ``chroms`` of ``seqlet_parameters``
+are an exception: ``null`` takes those of the attribute step. In ``preprocessing_parameters`` only
 ``callpeaks_format`` can be ``null``, and ``n_seqlets`` of
 ``modisco_motifs_parameters`` cannot be.
 
@@ -315,7 +318,8 @@ fit_parameters
        than ``min_total_steps`` steps.
    * - ``min_total_steps``
      - 20000
-     - The fewest optimizer steps to train for. The steps in an epoch are
+     - The fewest optimizer steps to train for, counting a partial last batch
+       of each epoch, which training drops. The steps in an epoch are
        proportional to the number of peaks, so this raises ``max_epochs`` for
        experiments with few of them. The learning rate schedules cover the
        raised number. ``null`` sets no minimum.

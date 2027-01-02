@@ -77,10 +77,12 @@ Training
   ``fit_parameters`` and the ``cherimoya evaluate`` JSON, set the dtype that the signals and
   controls are held in. The default, ``"auto"``, takes the narrowest that holds every value
   for figwig files and float32 for the others, and values that a dtype cannot hold are
-  capped or rounded, with a warning. The ``tangermeme`` requirement is now 1.8.0.
+  capped or rounded, with a warning. :func:`~cherimoya.training.fit` and
+  :func:`~cherimoya.performance.calculate_performance_measures` take signals of any dtype.
+  The ``tangermeme`` requirement is now 1.8.0.
 * ``cherimoya fit`` and ``cherimoya evaluate`` hold less host memory, with the same results.
-  With 1,024 bigWigs the peak of a fit went from 40.1 to 23.7 GB, and on a CPU with
-  ``"uint16"`` signals from 22.1 to 11.9 GB. With ``devices`` above 1, the other processes
+  With 1,024 bigWigs the peak of a fit went from 40.1 to 23.7 GB. Holding them in
+  ``"uint16"`` rather than float32 lowers it further, from 22.1 to 11.9 GB on a CPU. With ``devices`` above 1, the other processes
   release their data when training ends.
 * Training on a GPU takes about a quarter to a third less time per step and about a quarter
   of the memory. For the default model on an H200, at a batch size of 64 with
@@ -141,8 +143,8 @@ Prediction
   10.0 compiled and 20.9 with ``compile=False``. Models with hooks on their layers or
   replaced layers run as before.
 * The predictions of existing models change by floating-point rounding. Over 50 trained models
-  in float32, the error against float64 is about the same as before in the median, for the
-  profile logits and the log-counts.
+  in float32, the error against float64 is about the same as before in the median, and at
+  most 1.14 times as large for the profile logits and 1.59 times for the log-counts.
 * The ``state_dict`` of a model with bfloat16 weights has the same keys in evaluation mode as in
   training mode. Each block added ``_w1_eval_bf16``.
 * A copy of a compiled model, from ``copy.deepcopy``, runs its own weights. It ran the

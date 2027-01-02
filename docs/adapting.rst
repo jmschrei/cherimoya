@@ -101,8 +101,8 @@ run:
    fit(model, data, valid.X, valid.y, max_epochs=1, batch_size=8, accelerator="cpu")
 
 ``trimming``, the number of positions cut from each end of the output, defaults to ``46 +
-sum(2 ** i for i in range(n_layers))``, the reach of the stem, the default blocks and the
-profile head to each side. Give it to the constructor when your blocks reach further or
+sum(2 ** i for i in range(n_layers))``, one less than the reach of the stem, the default
+blocks and the profile head to each side. Give it to the constructor when your blocks reach further or
 less far, and change ``out_window`` of the data to match.
 
 .. warning::
@@ -215,8 +215,28 @@ learned weights has to freeze them first:
 ``fit`` always trains with ``CherimoyaModule`` itself, so a subclass needs a ``Trainer`` of
 your own. Keep ``inference_mode=False``, ``use_distributed_sampler=False`` and
 ``num_sanity_val_steps=0``, which ``fit`` sets too. This run leaves the EMA weights of the
-last epoch in the model. It does not choose the best epoch, for which you can add
-Lightning's ``ModelCheckpoint`` with ``monitor="valid_count_pearson"`` and ``mode="max"``.
+last epoch in the model. To keep the best epoch, set ``enable_checkpointing=True`` and add
+Lightning's ``ModelCheckpoint`` with ``monitor="valid_count_pearson"`` and ``mode="max"``. Its
+files are Lightning's, which ``Cherimoya.load`` does not read, but they hold the model in
+Cherimoya's format too:
+
+.. code-block:: python
+
+   from lightning.pytorch.callbacks import ModelCheckpoint
+
+   model = Cherimoya(name="best", **tiny)
+   model.lw0.requires_grad = False
+   model.lw1.requires_grad = False
+
+   best = ModelCheckpoint(monitor="valid_count_pearson", mode="max", dirpath="best")
+   trainer = lightning.Trainer(max_epochs=2, accelerator="cpu", inference_mode=False,
+       use_distributed_sampler=False, num_sanity_val_steps=0, logger=False,
+       callbacks=[best], enable_model_summary=False, enable_progress_bar=False)
+   trainer.fit(SumModule(model, data, valid.X, valid.y, batch_size=8))
+
+   checkpoint = torch.load(best.best_model_path, weights_only=False)
+   torch.save(checkpoint["cherimoya"], "best.torch")
+   model = Cherimoya.load("best.torch", compile=False)
 
 To change the optimizers, override ``configure_optimizers``. It has to return a list of three
 optimizers and a list of their three schedulers, since ``training_step`` steps each of them.
@@ -254,7 +274,8 @@ The model is an ordinary ``torch.nn.Module``, so any PyTorch loop trains it:
 
 A :class:`~cherimoya.io.PeakNegativeSampler` has a new draw of examples for each epoch.
 Read it through :class:`cherimoya.io.ShardedEpochSampler`, and call ``set_epoch`` on that
-before each epoch, instead of ``shuffle=True``.
+before each epoch, instead of ``shuffle=True``. Its sequences are int8 and its signals can
+be of any dtype, so convert both with ``.float()``.
 
 
 Starting from a trained model
@@ -308,7 +329,8 @@ GPU and Triton.
        Replaced layers and hooks inside the block are **not** noticed.
      - The layers run one by one.
    * - The stem and the profile head
-     - Convolutions with ``padding='same'``, a tanh GELU, no hooks on them or on the last
+     - Plain ``Conv1d`` layers with a bias, an odd width and ``padding=width // 2`` (not
+       ``padding='same'``), a tanh GELU, no hooks on them or on the last
        block, and at most 13 output tracks.
      - The layers run one by one.
    * - Predicting on the CPU
@@ -328,8 +350,11 @@ GPU and Triton.
        ``expansion * n_filters`` a multiple of 32.
      - Predictions of both alleles by the model, without a warning.
 
-A changed model thus gives its own results on every path except in the case that the second
-row names.
+A changed model thus gives its own results, with two exceptions. One is the case that the
+second row names. The other is a subclass whose attributions are within 1% of those of its
+layers without your change, in relative L2 distance on the first sequences: the comparison
+of DeepLIFT/SHAP and PISA lets that difference through. Use ``fast=False`` with a subclass
+that overrides ``forward``.
 
 **DeepLIFT** also needs a rule for each new kind of nonlinear layer. ``tangermeme`` has
 rules for the common activations of ``torch.nn``, which it finds by the type of the

@@ -19,6 +19,9 @@ shifted already. This reports which shift a file carries (see :doc:`../cli`):
 
    cherimoya detect-shift -i atac.bam -s hg38.fa
 
+For a verdict of ``+4/-4``, leave out ``-ps`` and ``-ns``. For ``+4/-5``, the strands are
+still a base apart: use ``-ps 0 -ns 1``.
+
 
 Generate the pipeline JSON
 --------------------------

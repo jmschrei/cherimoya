@@ -106,4 +106,5 @@ prediction, and ``[1, 2]`` is one of each. See :doc:`multi_task`.
    print(y_counts.shape)    # torch.Size([2, 1]), one shared count
 
 ``tangermeme.utils.one_hot_encode`` makes ``X`` from a string, and
-``tangermeme.io.extract_loci`` from a FASTA and a BED file.
+``tangermeme.io.extract_loci`` from a FASTA and a BED file. Both give integers, so
+call the model on ``X.float()``.
