@@ -111,6 +111,7 @@ def run(args):
 	from . import evaluate as evaluate_cmd
 	from .._checks import check_device
 	from .._checks import check_genome
+	from .._checks import check_given
 	from .._checks import check_loci
 	from .._checks import check_splits
 	from .._checks import check_windows
@@ -140,6 +141,7 @@ def run(args):
 			os.environ.setdefault("OMP_NUM_THREADS",
 				str(parameters["num_threads"]))
 
+	check_given(parameters, "signals")
 	check_splits(parameters)
 	check_windows(parameters["in_window"], parameters["out_window"])
 	check_device(parameters["device"])

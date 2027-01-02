@@ -21,6 +21,7 @@ from cherimoya_cli import __main__ as cli
 from cherimoya_cli import _checks
 from cherimoya_cli.commands import detect_shift
 from cherimoya_cli.commands import evaluate
+from cherimoya_cli.commands import fit
 from cherimoya_cli.commands import seqlets
 from cherimoya_cli.defaults import default_evaluate_parameters
 from cherimoya_cli.defaults import default_fit_parameters
@@ -248,6 +249,7 @@ def test_tools_next_to_python_are_found(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("override,message", [
 	({"name": None}, "`name` must be given"),
+	({"signals": []}, "`signals` must be given"),
 	({"loci": None}, "MACS3"),
 	({"signals": ["s.bw", "s.bam"]}, "mixes"),
 	({"in_window": 2115}, "even number"),
@@ -341,6 +343,42 @@ def test_evaluate_checks_the_model(tmp_path, monkeypatch, model, message):
 		loci="p.bed", signals=["s.bw"], device="cpu", in_window=1000,
 		model=model)
 	with pytest.raises(ValueError, match=message):
+		evaluate.run(argparse.Namespace(parameters=parameters))
+
+
+@pytest.mark.parametrize("signals", [None, []])
+@pytest.mark.parametrize("command,defaults", [
+	(fit, default_fit_parameters), (evaluate, default_evaluate_parameters)])
+def test_training_and_evaluation_need_signals(tmp_path, monkeypatch, command,
+	defaults, signals):
+	monkeypatch.chdir(tmp_path)
+	Cherimoya(n_filters=8, n_layers=2, trimming=557, compile=False,
+		verbose=False).save("m.torch")
+	(tmp_path / "p.bed").write_text("chr8\t4000\t4500\n")
+	parameters = dict(defaults, sequences="g.fa", loci="p.bed", model="m.torch",
+		signals=signals, device="cpu", num_threads=None)
+	with pytest.raises(ValueError, match="`signals` must be given"):
+		command.run(argparse.Namespace(parameters=parameters))
+
+
+def test_evaluate_without_signals_or_loci_writes_nothing(tmp_path, monkeypatch,
+	capsys):
+	monkeypatch.chdir(tmp_path)
+	Cherimoya(n_filters=8, n_layers=2, trimming=557, compile=False,
+		verbose=False).save("m.torch")
+	(tmp_path / "p.bed").write_text("chr2\t4000\t4500\n")
+	evaluate.run(argparse.Namespace(parameters=dict(default_evaluate_parameters,
+		sequences="g.fa", loci="p.bed", model="m.torch", signals=None,
+		device="cpu")))
+	assert "No loci on chromosomes" in capsys.readouterr().out
+
+
+def test_evaluate_checks_the_signals_before_loading_the_model(tmp_path,
+	monkeypatch):
+	monkeypatch.chdir(tmp_path)
+	parameters = dict(default_evaluate_parameters, sequences="g.fa",
+		loci="p.bed", model="m.torch", signals=[], device="cpu")
+	with pytest.raises(ValueError, match="`signals` must be given"):
 		evaluate.run(argparse.Namespace(parameters=parameters))
 
 

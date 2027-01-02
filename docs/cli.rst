@@ -636,6 +636,9 @@ seqlet_parameters
      - inherit from ``attribute_parameters``
      - The loci that were attributed, which give the seqlets their
        coordinates.
+   * - ``verbose``
+     - inherit
+     - Whether to print the number of seqlets.
    * - ``ohe_filename`` / ``attr_filename`` / ``idx_filename``
      - inherit from ``attribute_parameters``
      - Inputs from the attribute step.
@@ -1077,7 +1080,8 @@ CLI flags:
 
 JSON schema: the ``marginalize_parameters`` table above, plus
 ``sequences``, ``model``, ``motifs``, ``in_window`` (the model's
-input width; default 2114) and ``exclusion_lists``.
+input width; default 2114) and ``exclusion_lists``. ``out_window`` is
+accepted and has no effect, as the model sets the width of its output.
 
 
 cherimoya negatives

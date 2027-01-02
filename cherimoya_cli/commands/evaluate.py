@@ -43,6 +43,10 @@ def run(args):
 	check_loci(parameters["loci"], parameters["sequences"],
 		summits=parameters["summits"], allow_empty=True)
 
+	# A null is an error only if there are loci to evaluate.
+	if parameters["signals"] is not None:
+		check_given(parameters, "signals")
+
 	signal_files, signal_groups = normalize_signal_groups(parameters["signals"])
 	control_files, control_groups = normalize_signal_groups(parameters["controls"])
 	tracks = open_tracks(parameters, signal_files, control_files)
@@ -84,6 +88,8 @@ def run(args):
 			parameters["chroms"], fname, " The file of that name is from an "
 			"earlier run." if os.path.exists(fname) else ""))
 		return
+
+	check_given(parameters, "signals")
 
 	examples = extract_loci(
 		**locus_arguments(parameters, parameters["loci"], parameters["chroms"]),
