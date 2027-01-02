@@ -201,6 +201,9 @@ Command line
   loci on the chromosomes of the fit and attribution steps, and the input files named in
   the sections of the steps that will run. It makes the folder in ``name`` if there is
   none.
+* ``cherimoya pipeline`` refuses a URL for the FASTA file, a bigWig or figwig file, a
+  fragment file, the motifs or the model before it runs anything. Such a run failed at the
+  step that opened the file, which for the motifs is after training.
 * ``num_threads`` holds for ``cherimoya fit`` with ``devices`` above 1. Lightning
   replaced it with each process's share of the machine's cores.
 * ``cherimoya pipeline``, ``fit`` and ``evaluate`` say that ``signals`` must be

@@ -44,8 +44,9 @@ Common conventions
   bam2bw`` streams, as long as ``loci`` is given, because MACS3 only reads
   local files. BED files of loci, negatives and exclusion lists can be
   ``http://`` or ``https://`` URLs. ``sequences``, ``motifs``, fragment files
-  and bigWigs have to be local files. ``cherimoya pipeline`` does not check
-  URLs beforehand, so one that cannot be read fails at the step that opens it.
+  and bigWigs have to be local files, and ``cherimoya pipeline`` refuses a URL
+  for them before it runs anything. It does not check that the other URLs
+  exist, so a wrong one fails at the step that opens it.
 
 
 cherimoya pipeline-json

@@ -25,12 +25,18 @@ from ..utils import _extract_set
 from ..utils import merge_parameters
 
 
+# The inputs that are read with pandas, which opens URLs.
+_REMOTE_BEDS = ("loci", "negatives", "exclusion_lists")
+
+
 def _validate_inputs(parameters):
-	"""Raise an error that lists every local input that does not exist.
+	"""Raise an error that lists every input that does not exist or is a URL that
+	its step cannot read.
 
 	Checked are the files in the JSON and in the sections of the steps that will
 	run, and that a track named as ``"<file>#<track>"`` is in its figwig file.
-	Remote files are skipped, since finding them needs the network.
+	Whether a URL that a step can read exists is not checked, since that needs the
+	network.
 
 	The steps accept more in a section than the pipeline does at the top level:
 	an empty value for none, ``~``, any URL that pandas opens, and a file that an
@@ -41,9 +47,6 @@ def _validate_inputs(parameters):
 
 	from cherimoya.io import _figwig_track
 
-	def _is_local(path):
-		return not path.startswith(("http://", "https://", "gs://", "s3://"))
-
 	missing = []
 	track_names = {}
 
@@ -51,14 +54,19 @@ def _validate_inputs(parameters):
 		return ("://" in path or os.path.exists(os.path.expanduser(path))
 			or os.path.abspath(path).startswith(made))
 
-	def _check(path, label, made=None):
+	def _check(path, label, made=None, streams=lambda path: False):
 		if path is None:
 			return
 		if isinstance(path, (list, tuple)):
 			for p in path:
-				_check(p, label, made)
+				_check(p, label, made, streams)
 			return
-		if not _is_local(path) or os.path.exists(path):
+		if _checks._is_remote(path):
+			if not streams(path):
+				missing.append("{}: {} (a URL, but this has to be a local file)"
+					.format(label, path))
+			return
+		if os.path.exists(path):
 			return
 		if made is not None and _found_by_step(path, made):
 			return
@@ -77,10 +85,23 @@ def _validate_inputs(parameters):
 
 	keys = ("sequences", "loci", "negatives", "signals", "controls", "motifs",
 		"model", "exclusion_lists")
-	for key in keys:
-		_check(parameters.get(key), key)
-
 	fits = parameters["model"] is None
+	fit_section = parameters["fit_parameters"]
+
+	def _can_stream(key):
+		"""Whether the step that reads the top-level `key` takes a URL."""
+
+		if key not in ("signals", "controls"):
+			return lambda path: key in _REMOTE_BEDS
+
+		# Only the fit reads tracks, and only if its section names no others.
+		unread = not fits or fit_section.get("skip") or fit_section.get(key)
+		return lambda path: (path.endswith((".bam", ".sam")) or
+			(unread and not _is_reads(path)))
+
+	for key in keys:
+		_check(parameters.get(key), key, streams=_can_stream(key))
+
 	made = tuple(os.path.abspath(path) for path in (parameters["name"],
 		parameters["fit_parameters"].get("name"),
 		parameters["seqlet_parameters"].get("output_filename"),
@@ -101,7 +122,7 @@ def _validate_inputs(parameters):
 		for key in keys:
 			if key in read:
 				_check(section.get(key) or None, "{}.{}".format(name, key),
-					made)
+					made, lambda path: key in _REMOTE_BEDS)
 
 	if missing:
 		raise FileNotFoundError(

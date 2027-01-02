@@ -288,3 +288,53 @@ def test_negatives_avoid_and_match_the_peaks_of_every_file(tmp_path, genome):
 	starts = {int(line.split("\t")[1]) for line in both}
 	for i in range(2):
 		assert starts.isdisjoint(range(2000 + 1000 * i, 90_000, 8000))
+
+
+URL = "https://example.org/"
+
+
+@pytest.mark.parametrize("key,value", [("sequences", "g.fa"),
+	("motifs", "m.meme"), ("model", "m.torch"), ("signals", ["s.bw"]),
+	("signals", [["s.+.bw", "s.-.bw"]]), ("signals", ["s.fw#a"]),
+	("signals", ["s.tsv.gz"]), ("controls", ["c.bw"]),
+	("controls", ["c.bed"])])
+@pytest.mark.parametrize("scheme", [URL, "s3://bucket/"])
+def test_a_url_that_no_step_can_read_is_refused_at_the_start(tmp_path,
+	run_pipeline, key, value, scheme):
+	def remote(value):
+		if isinstance(value, list):
+			return [remote(v) for v in value]
+		return scheme + value
+
+	with pytest.raises(FileNotFoundError) as error:
+		run_pipeline(**{key: remote(value)})
+	assert "{}: {}".format(key, scheme) in str(error.value)
+	assert "has to be a local file" in str(error.value)
+	assert not (tmp_path / "demo.fit.json").exists()
+
+
+@pytest.mark.parametrize("section,key,name", [
+	("fit_parameters", "signals", "s.bw"),
+	("fit_parameters", "signals", "s.bam"),
+	("attribute_parameters", "model", "m.torch"),
+	("annotation_parameters", "motifs", "m.meme"),
+	("modisco_report_parameters", "motifs", "m.meme")])
+def test_a_url_in_a_section_that_its_step_cannot_read_is_refused(run_pipeline,
+	section, key, name):
+	value = [URL + name] if key == "signals" else URL + name
+	with pytest.raises(FileNotFoundError, match="{}.{}: {}".format(section, key,
+		URL)):
+		run_pipeline(**{section: {key: value}})
+
+
+@pytest.mark.parametrize("override", [
+	{"signals": ["s3://bucket/s.bam"], "controls": [URL + "c.bam"]},
+	{"loci": [URL + "x.bed"], "negatives": [URL + "n.bed.gz"],
+		"exclusion_lists": [URL + "e.bed"]},
+	{"fit_parameters": {"loci": URL + "x.bed"}},
+	{"model": "p.json", "signals": [URL + "s.bw"]},
+	{"signals": [URL + "s.bw"], "fit_parameters": {"signals": ["s.bw"]}},
+	{"annotation_parameters": {"motifs": URL + "m.meme", "skip": True}}])
+def test_a_url_that_a_step_can_read_or_that_none_reads_is_accepted(
+	run_pipeline, override):
+	run_pipeline(**override)
