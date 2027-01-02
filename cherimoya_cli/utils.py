@@ -148,4 +148,8 @@ def merge_parameters(parameters, default_parameters):
 
 	_check_types(parameters, default_parameters)
 
+	# An empty list of controls means none, which the commands take as null.
+	if parameters.get("controls") == []:
+		parameters["controls"] = None
+
 	return parameters
