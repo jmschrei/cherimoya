@@ -609,8 +609,9 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 		random. Default is True.
 
 	min_counts: float or None, optional
-		The fewest counts, summed across positions and tracks, that a locus is
-		kept with. If None, there is no minimum. Default is None.
+		The fewest counts that a locus is kept with, summed over the positions
+		of the first signal track. If None, there is no minimum. Default is
+		None.
 
 	max_counts: float or None, optional
 		The most counts, summed in the same way, that a locus is kept with. If

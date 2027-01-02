@@ -365,9 +365,10 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 
 	dtype: str or torch.dtype or None, optional
 		The dtype to run the model in, with autocasting, or None for the
-		model's. The fast path computes in the same precision whatever it is.
-		For a 16-bit `dtype` the result is in float32, whichever path is used,
-		unless `fast` is False. Default is None.
+		model's. The fast path computes in the same precision whatever it is,
+		with the changes that an edit makes in float16 on a GPU and float32 on
+		the CPU. For a 16-bit `dtype` the result is in float32, whichever path
+		is used, unless `fast` is False. Default is None.
 
 	device: str or torch.device or None, optional
 		The device to compute on. None means "cuda" when CUDA is available and

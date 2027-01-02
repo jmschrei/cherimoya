@@ -1404,10 +1404,10 @@ class Engine:
 		return Result(attr, deltas, y_x, y_r)
 
 	def _chunk_size(self, n_outputs, K, L):
-		"""B: `outputs_per_chunk` if given, or the most output positions whose estimated
-		bytes fit, lowered to the size of the equal chunks that cover the positions
-		with that many chunks.
-		"""
+		"""B: `outputs_per_chunk` if given, and otherwise the most output positions
+		whose estimated bytes fit on a GPU, or a constant on the CPU. It is lowered
+		to the size of the equal chunks that cover the positions with that many
+		chunks."""
 
 		if self.outputs_per_chunk is not None:
 			B = self.outputs_per_chunk

@@ -534,15 +534,16 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 	changes in those numbers, with a linear regression fitted for the model on
 	2,048 of the variants, which are scored exactly.
 
-	The fast path applies on a GPU with Triton, to a `Cherimoya` with float32
-	parameters, no hooks and no replaced modules, and at least 12,288 variants
-	that it can score. The default path scores the others: those with an allele
-	above 50 bp or an unknown first base, and those near the end of a chromosome.
-	Both paths are timed on a sample and the faster one is used, so two calls can
-	take different paths when the two take similar times. The fast path's error
-	is measured on another 1,024 variants, and when the relative L2 distance
-	between the two paths' effects is above 0.25, or the fast path raises, a
-	`RuntimeWarning` gives the reason and the default path is used.
+	The fast path applies on a GPU with Triton, to a `Cherimoya` that the
+	kernels described under `model` support and whose reach fits in `in_window`,
+	and to at least 12,288 variants that it can score. The default path scores
+	the others: those with an allele above 50 bp or an unknown first base, and
+	those near the end of a chromosome. Both paths are timed on a sample and the
+	faster one is used, so two calls can take different paths when the two take
+	similar times. The fast path's error is measured on another 1,024 variants,
+	and when the relative L2 distance between the two paths' effects is above
+	0.25, or the fast path raises, a `RuntimeWarning` gives the reason and the
+	default path is used.
 
 
 	Parameters
@@ -552,7 +553,8 @@ def variant_effect(model, variants, sequences, group=0, in_window=2114,
 		Triton, the default path has kernels of its own, which multiply in
 		float16, for a model with float32 parameters, no hooks, no replaced
 		modules, a power of two of at least 16 filters and a multiple of 32
-		hidden units. Other models make the predictions themselves.
+		hidden units. Other models make the predictions themselves, as does one
+		whose kernels do not fit the GPU or overflow float16.
 
 	variants: str, os.PathLike, or pandas.DataFrame
 		The path to a VCF, or a DataFrame with the columns CHROM, POS, REF and

@@ -499,9 +499,8 @@ class Engine:
 		return Result(attr, deltas, y_x, y_r)
 
 	def _step_size(self, N, K, L):
-		"""S for N sequences: `seqs_per_step` if given, or what `step_bytes` estimates
-		fits.
-		"""
+		"""S for N sequences: `seqs_per_step` if given, and otherwise what
+		`step_bytes` estimates fits on a GPU, or a constant on the CPU."""
 
 		if self.seqs_per_step is not None:
 			S = self.seqs_per_step
