@@ -206,8 +206,8 @@ def _check_steps(parameters, signal_files, control_files):
 def _check_peaks(parameters):
 	"""Raise an error for peaks or background loci that a later step cannot use.
 
-	The steps after the fit would only raise after training. `fit` reports files
-	that are empty."""
+	The steps after the fit would only raise after training. Files that are empty
+	pass, and `fit` reports those that it reads."""
 
 	for name, keys in _model_steps(parameters).items():
 		section = parameters[name]
