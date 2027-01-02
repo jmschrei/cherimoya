@@ -8,6 +8,7 @@ import torch
 
 from cherimoya import CheriBlock
 from cherimoya import Cherimoya
+from cherimoya.cheri import FusedDilatedConvNorm
 
 
 DEVICES = ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda,
@@ -39,6 +40,16 @@ def _new_parameter(block):
 	block.linear1.weight = torch.nn.Parameter(torch.randn(64, 32))
 
 
+def _widths(block):
+	block.linear1 = torch.nn.Linear(32, 40, bias=False)
+	block.linear2 = torch.nn.Linear(40, 32, bias=False)
+
+
+def _instance_forward(block):
+	forward = block.linear1.forward
+	block.linear1.forward = lambda X: 2 * forward(X)
+
+
 CHANGES = {
 	"activation": lambda block: setattr(block, "activation", torch.nn.ReLU()),
 	"exact_gelu": lambda block: setattr(block, "activation", torch.nn.GELU()),
@@ -47,6 +58,12 @@ CHANGES = {
 	"subclass": _linear(_Doubled, 32, 64, bias=False),
 	"low_rank": _linear(_LowRank, 32, 64),
 	"parameter": _new_parameter,
+	"widths": _widths,
+	"dilation": lambda block: setattr(block, "conv",
+		FusedDilatedConvNorm(32, 7)),
+	"instance_forward": _instance_forward,
+	"channel_scale": lambda block: setattr(block, "residual_scale",
+		torch.nn.Parameter(torch.linspace(0.1, 1, 32))),
 	"residual_scale": lambda block: setattr(block, "residual_scale", 0.9),
 	"hook": lambda block: block.linear1.register_forward_hook(
 		lambda module, args, output: 2 * output),
@@ -93,18 +110,21 @@ def test_a_changed_block_computes_what_its_layers_do(name, after_eval, device):
 		1e-4 if name == "exact_gelu" else 5e-2)
 
 
-def test_weights_that_reuse_the_memory_of_earlier_ones_are_noticed():
-	"""A freed weight's id can go to a later one with the same version."""
+def test_a_cached_weight_is_noticed_when_a_later_one_gets_its_id():
+	"""The id of a freed weight can go to a later one of the same version."""
 
+	# An `assert` in the loop would keep weights alive, and no id would recur.
 	X = torch.zeros(1, 8, 32)
-	for _ in range(20):
-		block = _block("cpu")
+	n_stale = 0
+	for _ in range(50):
+		block = CheriBlock(32, 2)
 		block.linear1 = torch.nn.Linear(32, 64, bias=False)
 		block.eval()
 		for _ in range(5):
 			block.linear1 = torch.nn.Linear(32, 64, bias=False)
 			w1, _ = block._cast_weights(X)
-			assert torch.equal(w1, block.linear1.weight.to(w1.dtype))
+			n_stale += not torch.equal(w1, block.linear1.weight.to(w1.dtype))
+	assert n_stale == 0
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -138,3 +158,65 @@ def test_a_changed_model_predicts_the_same_with_and_without_gradients(device):
 	for y, e, u in zip(predicted, expected, unchanged):
 		assert (y - e).norm() / e.norm() < 1e-3
 		assert (u - e).norm() / e.norm() > 1e-2
+
+
+def _model(**kwargs):
+	return Cherimoya(n_filters=32, n_layers=2, signal_groups=[2],
+		compile=False, verbose=False, random_state=0, **kwargs)
+
+
+def _sequences():
+	X = torch.nn.functional.one_hot(torch.randint(4, (2, 400)), 4)
+	return X.transpose(1, 2).float()
+
+
+def test_a_prediction_leaves_the_mode_of_a_new_layer():
+	"""Dropout that is added in evaluation mode, for Monte Carlo estimates,
+	stays on."""
+
+	model, X = _model().eval(), _sequences()
+	dropout = torch.nn.Dropout(0.5)
+	model.blocks[0].activation = torch.nn.Sequential(
+		torch.nn.GELU(approximate="tanh"), dropout)
+	with torch.no_grad():
+		first, second = model(X)[0], model(X)[0]
+	assert dropout.training
+	assert not torch.equal(first, second)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_a_learned_scale_is_trained_and_read_after_an_edit(device):
+	block = _block(device)
+	block.residual_scale = torch.nn.Parameter(torch.tensor(0.1, device=device))
+	X = torch.randn(2, 200, 32, device=device)
+	block(X).square().sum().backward()
+	assert block.residual_scale.grad.abs() > 0
+
+	block.eval()
+	with torch.no_grad():
+		block(X)
+		block.residual_scale.fill_(0.9)
+		expected, added = _layers(block, X)
+		assert (block(X) - expected).norm() / added.norm() < 1e-2
+
+
+def test_a_change_after_eval_renews_or_clears_the_cached_weights():
+	"""What the inference kernels would read, checked without a GPU."""
+
+	model, X = _model().eval(), _sequences()
+	block = model.blocks[0]
+	block.residual_scale = 0.9
+	_, w2 = block._cast_weights(torch.zeros(1, 8, 32))
+	assert torch.equal(w2, (block.linear2.weight * 0.9).to(w2.dtype))
+
+	# With gradients, since predictions on the CPU have a path of their own.
+	model(X)
+	assert torch.equal(block._w2_eval_native, block.linear2.weight * 0.9)
+
+	hook = block.linear1.register_forward_hook(lambda *args: None)
+	model(X)
+	assert not block._can_skip_submodules()
+	assert block._w2_eval_native is None
+	hook.remove()
+	model(X)
+	assert torch.equal(block._w2_eval_native, block.linear2.weight * 0.9)

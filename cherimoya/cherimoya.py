@@ -386,7 +386,7 @@ class Cherimoya(torch.nn.Module):
 		for block in self.modules():
 			if (isinstance(block, CheriBlock) and not block.training
 				and block._eval_cache_version != block._weight_versions()):
-				block.train(False)
+				block._refresh_eval_cache()
 
 		with _paused_gc() if self._compile else contextlib.nullcontext():
 			return self._forward_fn(X, X_ctl)

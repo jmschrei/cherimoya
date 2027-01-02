@@ -347,6 +347,11 @@ GPU and Triton.
        ``expansion * n_filters`` a multiple of 32.
      - Predictions of both alleles by the model, without a warning.
 
+The original layers of a block are those of the same kind as ``CheriBlock`` builds: tanh
+GELU, linear layers without a bias, and the convolution with the dilation of the block. Their
+weights can have other values. A ``residual_scale`` that is a tensor, such as a learned one,
+counts as a changed layer.
+
 A changed model thus gives its own results, with one exception: a subclass whose
 attributions are within 1% of those of its layers without your change, in relative L2
 distance on the first sequences. The comparison of DeepLIFT/SHAP and PISA lets that

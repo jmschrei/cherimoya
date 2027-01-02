@@ -869,8 +869,9 @@ class CheriBlock(torch.nn.Module):
 	* On CUDA otherwise, a fused kernel for the convolution and normalization
 	  and PyTorch operations for the rest.
 
-	The second and third do not call the submodules, so a block whose submodules
-	have hooks or were replaced by other types runs as the fourth.
+	The second and third do not call the submodules. A block whose submodules have
+	hooks or were replaced by other kinds, or whose ``residual_scale`` is a tensor,
+	runs as the fourth.
 
 	Parameters
 	----------
@@ -995,7 +996,14 @@ class CheriBlock(torch.nn.Module):
 		mode or clear it, keeping its memory, on entering training mode."""
 
 		super().train(mode)
-		if mode or not self._has_original_layers():
+		self._refresh_eval_cache()
+		return self
+
+	def _refresh_eval_cache(self):
+		"""Fill the cache of MLP weights if the inference kernels can use it, and
+		clear it otherwise."""
+
+		if self.training or not self._can_skip_submodules():
 			self._w1_eval_bf16 = None
 			self._w2_eval_bf16 = None
 			self._w2_eval_native = None
@@ -1011,7 +1019,6 @@ class CheriBlock(torch.nn.Module):
 			self._eval_cache_version = self._weight_versions()
 			self._eval_cache_weights = (self.linear1.weight,
 				self.linear2.weight)
-		return self
 
 	def _in_eval_memory(self, tensors):
 		"""The tensors, copied to the memory of the last evaluation's if it
@@ -1032,8 +1039,8 @@ class CheriBlock(torch.nn.Module):
 
 	def _weight_versions(self):
 		"""What the cache derives from: the two weights, as their version counters
-		and ids, and the residual scale. None if layers were replaced by other
-		types, which leaves nothing to cache.
+		and ids, and the residual scale. None if the kernels that read the cache
+		cannot run this block.
 
 		A counter advances on every in-place write that does not go through
 		``.data``, such as an optimizer step or an EMA swap, so a cache whose
@@ -1042,7 +1049,7 @@ class CheriBlock(torch.nn.Module):
 		then counts as current, and an edit made inside that mode is not seen.
 		"""
 
-		if not self._has_original_layers():
+		if not self._can_skip_submodules():
 			return None
 
 		w1, w2 = self.linear1.weight, self.linear2.weight
@@ -1051,16 +1058,21 @@ class CheriBlock(torch.nn.Module):
 		return (w1._version, w2._version, id(w1), id(w2), self.residual_scale)
 
 	def _has_original_layers(self):
-		"""Whether the submodules are of the types that `__init__` builds, so that
-		their weights tell what they compute."""
+		"""Whether the submodules are what `__init__` builds, apart from the values
+		and the hidden width of their weights, and residual_scale is a number, so
+		that the weights tell what the block computes."""
 
+		conv, activation = self.conv, self.activation
 		linear1, linear2 = self.linear1, self.linear2
-		activation = self.activation
-		return (type(self.conv) is FusedDilatedConvNorm
+		return (type(conv) is FusedDilatedConvNorm
+			and conv.dilation == self.dilation
 			and type(linear1) is type(linear2) is torch.nn.Linear
 			and linear1.bias is None and linear2.bias is None
 			and type(activation) is torch.nn.GELU
-			and activation.approximate == 'tanh')
+			and activation.approximate == 'tanh'
+			and isinstance(self.residual_scale, (int, float))
+			and not any('forward' in vars(m)
+				for m in (conv, linear1, linear2, activation)))
 
 	def _can_skip_submodules(self):
 		"""Whether the kernels, which read the weights and call no submodule, give
@@ -1073,13 +1085,12 @@ class CheriBlock(torch.nn.Module):
 		BLOCK_HK that the kernel autotunes over, and Triton's smallest reduction
 		width for a dot."""
 
-		hidden = self.expansion * self.n_filters
 		return (HAS_TRITON
 			and X.is_cuda
 			and not torch.is_grad_enabled()
-			and hidden % 16 == 0
 			and self.n_filters >= 16
-			and self._can_skip_submodules())
+			and self._can_skip_submodules()
+			and self.linear1.weight.shape[0] % 16 == 0)
 
 	def _can_use_training_path(self, X):
 		"""Whether the block runs as one differentiable function.
