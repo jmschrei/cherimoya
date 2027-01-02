@@ -54,12 +54,12 @@ def _validate_inputs(parameters):
 		return ("://" in path or os.path.exists(os.path.expanduser(path))
 			or os.path.abspath(path).startswith(made))
 
-	def _check(path, label, made=None, streams=lambda path: False):
+	def _check(path, label, streams, made=None):
 		if path is None:
 			return
 		if isinstance(path, (list, tuple)):
 			for p in path:
-				_check(p, label, made, streams)
+				_check(p, label, streams, made)
 			return
 		if _checks._is_remote(path):
 			if not streams(path):
@@ -89,18 +89,20 @@ def _validate_inputs(parameters):
 	fit_section = parameters["fit_parameters"]
 
 	def _can_stream(key):
-		"""Whether the step that reads the top-level `key` takes a URL."""
+		"""A function of a URL, for whether the step that reads the top-level `key`
+		takes it."""
 
 		if key not in ("signals", "controls"):
 			return lambda path: key in _REMOTE_BEDS
 
 		# Only the fit reads tracks, and only if its section names no others.
-		unread = not fits or fit_section.get("skip") or fit_section.get(key)
+		unread = not fits or fit_section.get("skip") or (
+			fit_section.get(key) is not None)
 		return lambda path: (path.endswith((".bam", ".sam")) or
 			(unread and not _is_reads(path)))
 
 	for key in keys:
-		_check(parameters.get(key), key, streams=_can_stream(key))
+		_check(parameters.get(key), key, _can_stream(key))
 
 	made = tuple(os.path.abspath(path) for path in (parameters["name"],
 		parameters["fit_parameters"].get("name"),
@@ -122,7 +124,7 @@ def _validate_inputs(parameters):
 		for key in keys:
 			if key in read:
 				_check(section.get(key) or None, "{}.{}".format(name, key),
-					made, lambda path: key in _REMOTE_BEDS)
+					lambda path: key in _REMOTE_BEDS, made)
 
 	if missing:
 		raise FileNotFoundError(

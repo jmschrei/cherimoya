@@ -334,6 +334,7 @@ def test_a_url_in_a_section_that_its_step_cannot_read_is_refused(run_pipeline,
 	{"fit_parameters": {"loci": URL + "x.bed"}},
 	{"model": "p.json", "signals": [URL + "s.bw"]},
 	{"signals": [URL + "s.bw"], "fit_parameters": {"signals": ["s.bw"]}},
+	{"controls": [URL + "c.bw"], "fit_parameters": {"controls": []}},
 	{"annotation_parameters": {"motifs": URL + "m.meme", "skip": True}}])
 def test_a_url_that_a_step_can_read_or_that_none_reads_is_accepted(
 	run_pipeline, override):
