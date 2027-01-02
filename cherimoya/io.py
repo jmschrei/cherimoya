@@ -744,7 +744,8 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 
 	X_peaks = extract_loci(loci=peaks, sequences=sequences,
 		signals=signals, in_signals=controls, chroms=chroms, in_window=in_window,
-		out_window=out_window, max_jitter=max_jitter, **track_limits, summits=summits, exclusion_lists=exclusion_lists,
+		out_window=out_window, max_jitter=max_jitter, **track_limits,
+		summits=summits, exclusion_lists=exclusion_lists,
 		ignore=_IGNORED_CHARACTERS, return_mask=True, verbose=verbose,
 		signal_dtype=signal_dtype, in_signal_dtype=control_dtype)
 	if has_group_limits:
