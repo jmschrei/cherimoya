@@ -929,9 +929,12 @@ class CheriBlock(torch.nn.Module):
 		self.register_buffer('_w2_eval_bf16', None, persistent=False)
 		self.register_buffer('_w2_eval_native', None, persistent=False)
 
-		# A plain attribute, not a buffer: a tuple of ints that must
-		# stay out of the state dict.
+		# A plain attribute, not a buffer: it must stay out of the state dict.
 		self._eval_cache_version = None
+
+		# The two weights that the buffers came from. Holding them keeps their
+		# ids, which `_weight_versions` compares, from being given to others.
+		self._eval_cache_weights = None
 
 		# The tensors behind the three buffers, kept while training so that
 		# the next evaluation writes to the same memory. A CUDA graph reads
@@ -997,6 +1000,7 @@ class CheriBlock(torch.nn.Module):
 			self._w2_eval_bf16 = None
 			self._w2_eval_native = None
 			self._eval_cache_version = None
+			self._eval_cache_weights = None
 		else:
 			with torch.no_grad():
 				w2_folded = self.linear2.weight * self.residual_scale
@@ -1005,6 +1009,8 @@ class CheriBlock(torch.nn.Module):
 					self.linear1.weight.to(torch.bfloat16, copy=True),
 					w2_folded.to(torch.bfloat16), w2_folded))
 			self._eval_cache_version = self._weight_versions()
+			self._eval_cache_weights = (self.linear1.weight,
+				self.linear2.weight)
 		return self
 
 	def _in_eval_memory(self, tensors):

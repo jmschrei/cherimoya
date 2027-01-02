@@ -846,31 +846,26 @@ def test_cheri_block_forward_uses_the_fused_submodule():
 
 @pytest.mark.cuda
 @pytest.mark.triton
-def test_fused_submodule_hook_skipped_by_inference_path_cuda():
-	"""Document the one place the submodule is bypassed.
-
-	The megakernel calls the fused op directly instead of going through
-	``self.conv``, so a hook on the submodule does not fire under
-	``no_grad`` on CUDA. Attribution is unaffected — DeepLIFT needs
-	gradients and so takes the training path, which is asserted here
-	alongside — but anyone hooking the block to capture activations at
-	inference would otherwise get silence and no explanation."""
+def test_fused_submodule_hook_fires_without_gradients_cuda():
+	"""The megakernel calls the fused op directly instead of going through
+	``self.conv``, so a block with a hook there must not use it."""
 
 	block = CheriBlock(n_filters=16, dilation=2).cuda().eval()
 	x = torch.randn(2, 64, 16, device='cuda')
+	with torch.no_grad():
+		assert block._can_use_inference_path(x), \
+			"megakernel does not dispatch without a hook; this test proves nothing"
 
 	calls = []
 	block.conv.register_forward_hook(lambda mod, inp, out: calls.append(1))
 
 	with torch.no_grad():
-		assert block._can_use_inference_path(x), \
-			"megakernel did not dispatch; this test proves nothing"
+		assert not block._can_use_inference_path(x)
 		block(x)
-
-	assert calls == [], "megakernel unexpectedly routed through self.conv"
+	assert len(calls) == 1, f"hook fired {len(calls)} times without gradients"
 
 	block(x)
-	assert len(calls) == 1, f"training path hook fired {len(calls)} times"
+	assert len(calls) == 2, f"hook fired {len(calls) - 1} times with gradients"
 
 
 # --------- Checkpoint compatibility (conv_weight <-> conv.conv_weight) ----

@@ -93,6 +93,20 @@ def test_a_changed_block_computes_what_its_layers_do(name, after_eval, device):
 		1e-4 if name == "exact_gelu" else 5e-2)
 
 
+def test_weights_that_reuse_the_memory_of_earlier_ones_are_noticed():
+	"""A freed weight's id can go to a later one with the same version."""
+
+	X = torch.zeros(1, 8, 32)
+	for _ in range(20):
+		block = _block("cpu")
+		block.linear1 = torch.nn.Linear(32, 64, bias=False)
+		block.eval()
+		for _ in range(5):
+			block.linear1 = torch.nn.Linear(32, 64, bias=False)
+			w1, _ = block._cast_weights(X)
+			assert torch.equal(w1, block.linear1.weight.to(w1.dtype))
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_a_hook_that_is_removed_leaves_no_trace(device):
 	block = _block(device).eval()
