@@ -1062,17 +1062,22 @@ class CheriBlock(torch.nn.Module):
 		and the hidden width of their weights, and residual_scale is a number, so
 		that the weights tell what the block computes."""
 
-		conv, activation = self.conv, self.activation
-		linear1, linear2 = self.linear1, self.linear2
+		# This runs several times per call of a block, and `self.conv` is slower.
+		get = self._modules.get
+		conv, activation = get('conv'), get('activation')
+		linear1, linear2 = get('linear1'), get('linear2')
 		return (type(conv) is FusedDilatedConvNorm
 			and conv.dilation == self.dilation
 			and type(linear1) is type(linear2) is torch.nn.Linear
-			and linear1.bias is None and linear2.bias is None
+			and linear1._parameters.get('bias', 0) is None
+			and linear2._parameters.get('bias', 0) is None
 			and type(activation) is torch.nn.GELU
 			and activation.approximate == 'tanh'
 			and isinstance(self.residual_scale, (int, float))
-			and not any('forward' in vars(m)
-				for m in (conv, linear1, linear2, activation)))
+			and 'forward' not in conv.__dict__
+			and 'forward' not in linear1.__dict__
+			and 'forward' not in linear2.__dict__
+			and 'forward' not in activation.__dict__)
 
 	def _can_skip_submodules(self):
 		"""Whether the kernels, which read the weights and call no submodule, give

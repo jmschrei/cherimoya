@@ -5,6 +5,7 @@ import copy
 
 import pytest
 import torch
+import torch.nn.utils.prune
 
 from cherimoya import CheriBlock
 from cherimoya import Cherimoya
@@ -50,11 +51,19 @@ def _instance_forward(block):
 	block.linear1.forward = lambda X: 2 * forward(X)
 
 
+def _pruned_bias(block):
+	"""Pruning makes the bias a plain attribute, not a parameter."""
+
+	block.linear1 = torch.nn.Linear(32, 64)
+	torch.nn.utils.prune.random_unstructured(block.linear1, "bias", 0.5)
+
+
 CHANGES = {
 	"activation": lambda block: setattr(block, "activation", torch.nn.ReLU()),
 	"exact_gelu": lambda block: setattr(block, "activation", torch.nn.GELU()),
 	"linear": _linear(torch.nn.Linear, 32, 64, bias=False),
 	"bias": _linear(torch.nn.Linear, 32, 64),
+	"pruned_bias": _pruned_bias,
 	"subclass": _linear(_Doubled, 32, 64, bias=False),
 	"low_rank": _linear(_LowRank, 32, 64),
 	"parameter": _new_parameter,

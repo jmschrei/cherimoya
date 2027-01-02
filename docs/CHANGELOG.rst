@@ -159,7 +159,8 @@ Prediction
   change and was validated and run without it. Such blocks now run their layers one by one,
   which is slower. In evaluation mode, a block also uses a linear layer or a
   ``residual_scale`` that was set after ``.eval()``, and a replaced linear layer no longer
-  needs a ``weight``. A ``residual_scale`` that is a parameter is now trained on a GPU.
+  needs a ``weight``. Training with a ``residual_scale`` that is a
+  parameter no longer raises an error on a GPU.
 
 Command line
 ~~~~~~~~~~~~
