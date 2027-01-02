@@ -1179,3 +1179,12 @@ def _run_capturing_loader_dtypes(fit_json):
 			fit_cmd.run(argparse.Namespace(parameters=fit_json))
 
 	return seen
+
+
+def test_fit_takes_an_empty_list_of_controls_for_none(fit_json):
+	with open(fit_json) as infile:
+		cfg = json.load(infile)
+	cfg["controls"] = []
+	with open(fit_json, "w") as outfile:
+		json.dump(cfg, outfile)
+	assert _run_capturing_peak_generator(fit_json)["controls"] is None

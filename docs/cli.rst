@@ -153,7 +153,8 @@ files they write are listed in :doc:`tutorials/cli_pipeline`.
        See :doc:`multi_task`.
    * - ``controls``
      - ``null``
-     - The control files, in the same form as ``signals``.
+     - The control files, in the same form as ``signals``. An empty list means
+       none.
    * - ``exclusion_lists``
      - ``null``
      - List of BED files. Loci that overlap their regions are left out.

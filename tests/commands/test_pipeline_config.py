@@ -288,3 +288,10 @@ def test_negatives_avoid_and_match_the_peaks_of_every_file(tmp_path, genome):
 	starts = {int(line.split("\t")[1]) for line in both}
 	for i in range(2):
 		assert starts.isdisjoint(range(2000 + 1000 * i, 90_000, 8000))
+
+
+@pytest.mark.parametrize("override", [{"controls": []},
+	{"controls": ["s.bw"], "fit_parameters": {"controls": []}}])
+def test_an_empty_list_of_controls_means_none(tmp_path, run_pipeline, override):
+	run_pipeline(**override)
+	assert _step(tmp_path, "fit", default_fit_parameters)["controls"] is None

@@ -422,3 +422,10 @@ def test_evaluate_does_not_depend_on_the_signal_dtype(tmp_path, dtype,
 	assert seen == [("float32", "float32")] * 2 + [(dtype, dtype)] * 2
 	assert "nan" not in written[0]
 	assert written[1] == written[0]
+
+
+def test_evaluate_takes_an_empty_list_of_controls_for_none(tmp_path):
+	ckpt, _ = _build_and_save(tmp_path, [1])
+	without, empty = [_run_evaluate(tmp_path, ckpt, ["a.bw"], 1,
+		controls=controls) for controls in (None, [])]
+	assert without == empty

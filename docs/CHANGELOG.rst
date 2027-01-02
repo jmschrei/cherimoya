@@ -205,6 +205,8 @@ Command line
   replaced it with each process's share of the machine's cores.
 * ``cherimoya pipeline``, ``fit`` and ``evaluate`` say that ``signals`` must be
   given when it is an empty list, and ``fit`` and ``evaluate`` when it is null.
+* An empty list for ``controls`` in a JSON means no controls, as ``null`` does. It raised an
+  ``IndexError`` or another error that did not name the setting.
 * ``cherimoya seqlets`` prints the number of seqlets with ``verbose``, which it
   accepted and did not use.
 * ``fit`` accepts a whole number, such as 1, for ``negative_ratio`` when
