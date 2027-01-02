@@ -554,7 +554,11 @@ def _filter_counts(data, n_channels, min_counts, max_counts):
 	*tensors, mask = data
 	mask[mask.clone()] = kept
 	keep = torch.nonzero(kept).flatten()
-	return [*(_take_rows_inplace(x, keep) for x in tensors), mask]
+	rows = [_take_rows_inplace(x, keep) for x in tensors]
+	# A view holds the memory of every locus, so a small one is copied.
+	if len(keep) <= len(kept) // 4:
+		rows = [x.clone() for x in rows]
+	return [*rows, mask]
 
 
 def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
@@ -631,8 +635,8 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 		The fewest counts that a locus is kept with, summed over the positions
 		and the tracks of the first signal group, such as both strands of a
 		pair. The positions are ``out_window``, and for peaks also
-		``max_jitter`` on each side. If None, there is no minimum. Default is
-		None.
+		``max_jitter`` on each side. The counts of a group of several tracks are
+		taken in ``signal_dtype``. If None, there is no minimum. Default is None.
 
 	max_counts: float or None, optional
 		The most counts, summed in the same way, that a locus is kept with. If

@@ -10,6 +10,7 @@ import torch
 from cherimoya.io import (PeakGenerator, PeakNegativeSampler,
 	ShardedEpochSampler, normalize_signal_groups, channel_permutation_from_groups,
 	_validate_signal_groups)
+from cherimoya.io import _filter_counts
 from cherimoya.io import _figwig_track
 from cherimoya.io import _open_signals
 from cherimoya.io import _resolve_dtype
@@ -1485,6 +1486,19 @@ def test_count_limits_on_one_track_are_those_of_extract_loci(tracks):
 	limited = PeakGenerator(**tracks, min_counts=low).dataset
 	numpy.testing.assert_array_equal(limited.peak_signals,
 		everything.peak_signals[counts >= low])
+
+
+def test_loci_outside_the_count_limits_do_not_hold_memory():
+	"""When a limit keeps few of the loci, the tensors are not views of all."""
+
+	sequences, signals = torch.ones(8, 4, 50), torch.zeros(8, 3, 50)
+	signals[5] = 1
+	*kept, mask = _filter_counts([sequences, signals,
+		torch.ones(8, dtype=torch.bool)], 2, 1, None)
+	assert mask.nonzero().tolist() == [[5]]
+	for x in kept:
+		assert (x == 1).all() and len(x) == 1
+		assert x.untyped_storage().nbytes() == x.numel() * x.element_size()
 
 
 def test_count_limits_that_no_locus_meets_raise_an_error(tracks):
