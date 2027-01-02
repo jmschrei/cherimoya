@@ -538,6 +538,25 @@ def _take_rows_inplace(x, keep, chunk_bytes=2**26):
 	return x[:len(keep)]
 
 
+def _filter_counts(data, n_channels, min_counts, max_counts):
+	"""The output of `extract_loci`, with its mask, without the loci whose counts
+	over the first `n_channels` signals are outside of the limits."""
+
+	counts = _sum_counts(data[1][:, :n_channels], (1, 2))
+	kept = torch.ones(len(counts), dtype=torch.bool)
+	if min_counts is not None:
+		kept &= counts >= min_counts
+	if max_counts is not None:
+		kept &= counts <= max_counts
+	if not kept.any():
+		raise ValueError("No loci have counts within min_counts and max_counts.")
+
+	*tensors, mask = data
+	mask[mask.clone()] = kept
+	keep = torch.nonzero(kept).flatten()
+	return [*(_take_rows_inplace(x, keep) for x in tensors), mask]
+
+
 def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 	chroms=None, in_window=2114, out_window=1000, max_jitter=500,
 	negative_ratio=0.25, reverse_complement=True, shuffle=True, min_counts=None,
@@ -610,7 +629,9 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 
 	min_counts: float or None, optional
 		The fewest counts that a locus is kept with, summed over the positions
-		of the first signal track. If None, there is no minimum. Default is
+		and the tracks of the first signal group, such as both strands of a
+		pair. The positions are ``out_window``, and for peaks also
+		``max_jitter`` on each side. If None, there is no minimum. Default is
 		None.
 
 	max_counts: float or None, optional
@@ -713,12 +734,21 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 	signal_dtype = _resolve_dtype(signal_dtype, signals)
 	control_dtype = _resolve_dtype(control_dtype, controls)
 
+	# `extract_loci` measures the counts of one track, so the limits on a group
+	# of several are applied to what it returns.
+	n_counted = signal_groups[0] if signal_groups else 1
+	has_group_limits = n_counted > 1 and (min_counts is not None
+		or max_counts is not None)
+	track_limits = {"min_counts": None if has_group_limits else min_counts,
+		"max_counts": None if has_group_limits else max_counts}
+
 	X_peaks = extract_loci(loci=peaks, sequences=sequences,
 		signals=signals, in_signals=controls, chroms=chroms, in_window=in_window,
-		out_window=out_window, max_jitter=max_jitter, min_counts=min_counts,
-		max_counts=max_counts, summits=summits, exclusion_lists=exclusion_lists,
+		out_window=out_window, max_jitter=max_jitter, **track_limits, summits=summits, exclusion_lists=exclusion_lists,
 		ignore=_IGNORED_CHARACTERS, return_mask=True, verbose=verbose,
 		signal_dtype=signal_dtype, in_signal_dtype=control_dtype)
+	if has_group_limits:
+		X_peaks = _filter_counts(X_peaks, n_counted, min_counts, max_counts)
 
 	peak_signals = X_peaks[1]
 	outlier_idxs = torch.zeros(peak_signals.shape[0], dtype=torch.bool)
@@ -743,11 +773,13 @@ def PeakGenerator(peaks, negatives, sequences, signals, controls=None,
 		X_bg = extract_loci(loci=negatives, sequences=sequences,
 			signals=signals, in_signals=controls, chroms=chroms,
 			in_window=in_window, out_window=out_window, max_jitter=0,
-			min_counts=min_counts, max_counts=max_counts, summits=False,
+			**track_limits, summits=False,
 			exclusion_lists=exclusion_lists,
 			ignore=_IGNORED_CHARACTERS, return_mask=True,
 			verbose=verbose, signal_dtype=signal_dtype,
 			in_signal_dtype=control_dtype)
+		if has_group_limits:
+			X_bg = _filter_counts(X_bg, n_counted, min_counts, max_counts)
 
 	if verbose:
 		n_filtered_peaks = len(X_peaks[-1]) - X_peaks[-1].sum() + outlier_idxs.sum()

@@ -131,6 +131,9 @@ Training
   ``AttributeError``.
 * ``fit`` creates the folder of the model's name when it does not exist, rather than failing
   after the first epoch.
+* ``min_counts`` and ``max_counts`` of :func:`cherimoya.io.PeakGenerator` are on the counts
+  of every track in the first signal group. They were on its first track alone, which for a
+  stranded pair is one strand.
 
 Prediction
 ~~~~~~~~~~
