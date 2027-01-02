@@ -105,12 +105,9 @@ sum(2 ** i for i in range(n_layers))``, one less than the reach of the stem, the
 blocks and the profile head to each side. Give it to the constructor when your blocks reach further or
 less far, and change ``out_window`` of the data to match.
 
-.. warning::
-
-   Write a block class of your own, as above, instead of replacing a layer inside a
-   :class:`~cherimoya.CheriBlock`. On a GPU without gradients, a ``CheriBlock`` runs a
-   kernel that reads its weights and does not call its layers. A replaced activation, or
-   a hook on a layer, then has no effect, and nothing warns.
+For a small change, replace a layer inside each :class:`~cherimoya.CheriBlock` instead, such
+as ``block.activation = torch.nn.ReLU()``. The block then calls its layers one by one,
+because its kernels for a GPU are only for the original ones.
 
 
 The heads
@@ -325,8 +322,8 @@ GPU and Triton.
        block, no hooks on them, 16 to 256 filters and an ``expansion`` of 1 to 4.
      - The layers run one by one, which takes more memory.
    * - Predicting with a ``CheriBlock``
-     - No gradients, at least 16 filters, and ``expansion * n_filters`` a multiple of 16.
-       Replaced layers and hooks inside the block are **not** noticed.
+     - No gradients, the original layers in the block, no hooks on them, at least 16
+       filters, and ``expansion * n_filters`` a multiple of 16.
      - The layers run one by one.
    * - The stem and the profile head
      - Plain ``Conv1d`` layers with a bias, an odd width and ``padding=width // 2`` (not
@@ -350,11 +347,10 @@ GPU and Triton.
        ``expansion * n_filters`` a multiple of 32.
      - Predictions of both alleles by the model, without a warning.
 
-A changed model thus gives its own results, with two exceptions. One is the case that the
-second row names. The other is a subclass whose attributions are within 1% of those of its
-layers without your change, in relative L2 distance on the first sequences: the comparison
-of DeepLIFT/SHAP and PISA lets that difference through. Use ``fast=False`` with a subclass
-that overrides ``forward``.
+A changed model thus gives its own results, with one exception: a subclass whose
+attributions are within 1% of those of its layers without your change, in relative L2
+distance on the first sequences. The comparison of DeepLIFT/SHAP and PISA lets that
+difference through. Use ``fast=False`` with a subclass that overrides ``forward``.
 
 **DeepLIFT** also needs a rule for each new kind of nonlinear layer. ``tangermeme`` has
 rules for the common activations of ``torch.nn``, which it finds by the type of the
@@ -433,7 +429,7 @@ them.
 Then:
 
 * Repeat these checks on a GPU, where other code computes the predictions. The second one
-  finds a block whose changes the prediction kernel ignores. The kernels round differently,
+  checks that the prediction kernels compute what your model does. The kernels round differently,
   so allow a larger difference there, relative to the size of the outputs.
 * Compare ``fast=False`` with the default for the analysis functions that you use.
 * Train on a real dataset with and without the change, with several values of

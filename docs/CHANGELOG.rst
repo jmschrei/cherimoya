@@ -153,6 +153,13 @@ Prediction
 * A model whose ``blocks`` are not :class:`cherimoya.CheriBlock` runs in evaluation mode, where
   it raised ``AttributeError``, also in the first validation of ``fit``. A ``CheriBlock``
   inside another module uses its current weights after an in-place edit.
+* On a GPU without gradients, a ``CheriBlock`` uses layers that were replaced and calls the
+  hooks on its layers. It computed what the original layers would, without a warning, so a
+  model with a changed activation, a LoRA layer or a hook in its blocks trained with the
+  change and was validated and run without it. Such blocks now run their layers one by one,
+  which is slower. In evaluation mode, a block also uses a linear layer or a
+  ``residual_scale`` that was set after ``.eval()``, and a replaced linear layer no longer
+  needs a ``weight``.
 
 Command line
 ~~~~~~~~~~~~

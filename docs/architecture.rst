@@ -116,8 +116,9 @@ A block has four implementations, and chooses one at every call:
      - A Triton kernel for the convolution and normalization, forward and
        backward. The MLP is PyTorch operations.
    * - **Inference megakernel**
-     - On a GPU without gradients, with at least 16 filters and
-       ``expansion * n_filters`` a multiple of 16.
+     - On a GPU without gradients, with at least 16 filters,
+       ``expansion * n_filters`` a multiple of 16, and no replaced layer or hook
+       in the block.
      - Triton kernels for the whole block. For float32 input, the MLP's
        products are in bfloat16.
 
