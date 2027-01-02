@@ -66,9 +66,9 @@ from cherimoya.deep_lift_shap import deep_lift_shap
 
 model = Cherimoya.load("my_atac.torch", device="cuda", compile=False).eval()
 
-# X: one-hot encoded DNA, shape (n, 4, 2114)
+# X: one-hot encoded DNA, shape (n, 4, 2114), in any dtype
 with torch.no_grad():
-    y_profile, y_counts = model(X.cuda())   # (n, 1, 1000) logits, (n, 1) log counts
+    y_profile, y_counts = model(X.float().cuda())   # (n, 1, 1000) logits, (n, 1) log counts
 
 X_attr = deep_lift_shap(model, X, random_state=0)   # (n, 4, 2114)
 ```
@@ -93,7 +93,7 @@ The default model has about 610K parameters. Its nine **Cheri Blocks** each comb
 
 <img src="https://raw.githubusercontent.com/jmschrei/cherimoya/main/imgs/cheri-block.png">
 
-Custom Triton kernels run the blocks on a GPU: the default model predicts a batch of 64 sequences in [1.37 ms in float32 on an H200](https://cherimoya.readthedocs.io/en/latest/benchmarks.html#whole-model-prediction). The [architecture page](https://cherimoya.readthedocs.io/en/latest/architecture.html) explains the design, the loss and the three-optimizer training recipe. To change the training, start from the arguments of [`cherimoya.training.fit` and its `CherimoyaModule`](https://cherimoya.readthedocs.io/en/latest/api/training.html).
+Custom Triton kernels run the blocks on a GPU: the default model predicts a batch of 64 sequences in [1.37 ms in float32 on an H200](https://cherimoya.readthedocs.io/en/latest/benchmarks.html#whole-model-prediction). The [architecture page](https://cherimoya.readthedocs.io/en/latest/architecture.html) explains the design, which came out of agent-driven automated search, the loss and the three-optimizer training recipe. To change the training, start from the arguments of [`cherimoya.training.fit` and its `CherimoyaModule`](https://cherimoya.readthedocs.io/en/latest/api/training.html).
 
 ### Claude Code skill
 

@@ -14,11 +14,16 @@ with the user, since a wrong one raises no error.
 | DNase-seq, paired-end BAM, not shifted | `-u -ps 0 -ns 1 -pe` |
 | TF ChIP-seq, single-end BAM | `-c input.bam` |
 | TF ChIP-seq, paired-end BAM | `-c input.bam -pe` |
-| Stranded coverage, such as PRO-seq | none; do not pass `-u` |
+| Stranded bigWigs, such as of PRO-seq | none; do not pass `-u`, and nest the pair in the JSON: `references/input-files.md`, *Grouping signals* |
 
 - The ATAC-seq and DNase-seq offsets are ChromBPNet's.
 - TF ChIP-seq is modeled as two strands, so do not pass `-u`. Histone ChIP-seq is
   sometimes modeled unstranded: ask.
+- For PRO-seq reads, make the bigWigs first. The pipeline counts the 5' end of each
+  read on the strand the read maps to, and has no setting for the other end or strand;
+  `figwig bam2bw` does (`-3p`, `--opposite_strand`).
+- There is no recipe for CUT&RUN. Ask whether to model the strands apart (no `-u`) or
+  together (`-u`), and whether the reads need a shift.
 - For an unknown coverage track, ask. If nobody knows, use `-u` and no shift.
 
 ## Reads or fragments

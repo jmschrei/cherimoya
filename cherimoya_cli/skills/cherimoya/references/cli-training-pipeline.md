@@ -65,7 +65,9 @@ Set `fit_parameters.devices` to their number, or `-1` for all visible ones.
 - Each GPU's process loads the whole training set, so host memory grows.
 - Start it from a terminal or a batch script, not from a notebook.
 - Under SLURM, run `srun cherimoya fit -p my_run.fit.json`, not `pipeline`, on one
-  node with `--ntasks-per-node` equal to `devices`.
+  node with `--ntasks-per-node` equal to `devices`. A dry run of the pipeline writes
+  that JSON. The bigWigs and BED files it names have to exist, so start from bigWigs,
+  peaks and negatives.
 
 ### Less memory
 
@@ -110,8 +112,8 @@ cherimoya pipeline -p my_run.pipeline.json
 ```
 
 Missing files, a missing GPU or program, and peaks that are not on the chromosomes
-of the training or attribution step stop it before any long step. Relay every
-warning to the user.
+of the training or attribution step stop it before any long step. Peaks that MACS3
+calls are checked once it has run. Relay every warning to the user.
 
 | Step | Runs if | Writes |
 |---|---|---|

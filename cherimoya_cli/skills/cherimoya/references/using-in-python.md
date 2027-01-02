@@ -21,7 +21,7 @@ from cherimoya import Cherimoya
 model = Cherimoya.load("my_run.torch", device="cuda", compile=False).eval()
 
 with torch.no_grad():
-    y_profile, y_counts = model(X)    # X: one-hot, (n, 4, 2114), on the same device
+    y_profile, y_counts = model(X.float().cuda())    # X: one-hot, (n, 4, 2114)
 ```
 
 - `y_profile` is `(n, sum(signal_groups), 1000)`, logits rather than probabilities.
@@ -33,7 +33,8 @@ with torch.no_grad():
   prediction kernel then does not run.
 - For many sequences, use `tangermeme.predict.predict(model, X, batch_size=512)`,
   which batches them and returns the results on the CPU.
-- `tangermeme.io.extract_loci` makes `X` from a FASTA and a BED file.
+- `tangermeme.io.extract_loci` makes `X` from a FASTA and a BED file, in int8, which
+  the model itself does not take. `predict` and the analysis functions do.
 
 `Cherimoya.load` puts the model on the CPU unless `device` is given. `{name}.torch` is
 the checkpoint to load: `references/interpreting-outputs.md`, *Checkpoints*. A

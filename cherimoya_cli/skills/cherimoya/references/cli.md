@@ -26,7 +26,8 @@ required. `-c` control, `-p` peaks, `-neg` negatives and `-m` motifs are optiona
 `-sf` are in `references/assay-defaults.md`.
 
 `negatives`: `-i` peaks, `-f` genome and `-o` output BED are required. With `-b`
-bigWig, regions with more signal than `-a` (0.5) times the lowest peak are dropped.
+bigWig, regions with more signal than `-a` (0.5) times the 1st percentile of the peaks are
+dropped.
 `-l` GC bin width (0.02), `-n` largest fraction of N (0.1), `-w` input window
 (2114), `-x` signal window (1000), `--random_state` (0), `-v` verbose.
 

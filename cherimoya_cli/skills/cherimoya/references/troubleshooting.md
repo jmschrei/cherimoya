@@ -56,9 +56,12 @@ Lower `batch_size` or add peaks.
 `Training diverged: the model predicts NaN or infinite counts after epoch N`.
 `{name}.torch` holds the best epoch before it, if there was one.
 
-1. If `dtype` is `"bfloat16"` or `"float16"`, train in `"float32"`. If that works, a
-   smaller `preprocessing_parameters.scale_factor` lowers large counts.
-2. Lower `muon_lr` and `adam_lr`. Delete `{name}.resume.ckpt` first if `resume` is on.
+If `resume` is on, delete `{name}.resume.ckpt` before changing any setting.
+
+1. Check the signal and the controls for NaN, infinite or extreme values.
+2. If `dtype` is `"float16"`, whose largest value is 65,504, use `"bfloat16"` or
+   `"float32"`.
+3. Lower `muon_lr` and `adam_lr`.
 
 ## A resumed run is refused
 
@@ -96,7 +99,7 @@ wrongly, set `preprocessing_parameters.callpeaks_format`, such as `"BAMPE"`.
 ## A remote BAM cannot be opened
 
 `Could not open alignment file`. The server has to support range requests, and
-private buckets need credentials (`AWS_*`, `GOOGLE_APPLICATION_CREDENTIALS`).
+private buckets need credentials (`AWS_*`, or `GCS_OAUTH_TOKEN` for `gs://`).
 Otherwise download the file. What can be remote: `references/input-files.md`,
 *Remote files*.
 
@@ -126,8 +129,13 @@ agree to rounding.
 
 ## Cherimoya.load rejects a checkpoint
 
-`KeyError: 'config'` or `Weights only load failed`: the file was saved with
-`torch.save(model, ...)`, which cannot be loaded. Retrain the model.
+`KeyError: 'config'` or `Weights only load failed`. Look at the file's name first:
+
+- `{name}.resume.ckpt` is not a model. It is there because a run has not finished: run
+  the same `cherimoya fit` again to continue it, or load `{name}.torch`, the best epoch
+  so far.
+- Otherwise it was saved with `torch.save(model, ...)`, which cannot be loaded. Retrain
+  the model.
 
 ## Stranded predictions are almost all on one strand
 

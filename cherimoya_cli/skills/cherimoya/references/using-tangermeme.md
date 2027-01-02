@@ -8,7 +8,7 @@ or `ledidi` skill is installed, read it before calling those libraries.
 |---|---|
 | score each base (DeepLIFT/SHAP) | `cherimoya.deep_lift_shap.deep_lift_shap` |
 | score each base for every profile position | `cherimoya.pisa.pisa` |
-| predict every single-base change | `cherimoya.saturation_mutagenesis.saturation_mutagenesis` |
+| score every single-base change | `cherimoya.saturation_mutagenesis.saturation_mutagenesis` |
 | score variants from a VCF by their log-counts | `cherimoya.variant_effect.variant_effect` |
 | insert, remove or space motifs; score effects on the profile | tangermeme, with a wrapper |
 | design sequences | ledidi, with a wrapper |
@@ -41,6 +41,8 @@ effects, variants = variant_effect(model, "variants.vcf", "genome.fa")
   channel, such as 0 for the `+` strand and 1 for the `-` strand.
 - By default, attributions are zero except at the bases in the sequence. Pass
   `hypothetical=True` for all four bases, which TF-MoDISco needs.
+- `saturation_mutagenesis` returns scores too: the change in the prediction, less the
+  mean over the four bases. Pass `raw_outputs=True` for the predictions.
 - Set `random_state` to repeat the shuffled references of `deep_lift_shap` and `pisa`.
 - `pisa` returns `(n, out_length, 4, length)`, about 34 MB per sequence of 2,114 bp.
   Run it on a few sequences.
