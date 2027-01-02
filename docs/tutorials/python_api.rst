@@ -1,49 +1,29 @@
 Python API Tutorial
 ===================
 
-This tutorial shows how to use the Cherimoya Python API to build a
-model, train it, and generate predictions. For attribution, motif
-analysis, and variant effect prediction see the dedicated tutorials.
+How to build a model, train it, make predictions and measure how good they are.
+:doc:`attribution` and :doc:`variant_effect` cover what to do with a trained model.
 
 
 Creating a model
 ----------------
-
-``Cherimoya`` is a ``torch.nn.Module``:
 
 .. code-block:: python
 
    from cherimoya import Cherimoya
 
    model = Cherimoya(
-       n_filters=128,             # backbone width
-       n_layers=9,                # number of Cheri Blocks (dilations 1, 2, ..., 256)
-       signal_groups=[2],         # one stranded (+, -) group; see below
-       n_control_tracks=0,        # number of control input tracks
-       expansion=2,               # MLP expansion factor inside each Cheri Block
-       residual_scale=0.15,       # fixed residual scale
-       name="my_model",           # used for save filenames
-       random_state=0,            # seeds the weight initialization
+       n_filters=128,             # channels
+       n_layers=9,                # number of Cheri Blocks
+       signal_groups=[2],         # one stranded (+, -) pair
+       n_control_tracks=0,        # number of control tracks
+       name="my_model",           # prefix of the files that training writes
+       random_state=0,            # seed of the initial weights
    ).cuda()
 
-``signal_groups`` is the list of channel counts per signal group, one
-group per biological modality. Examples:
-
-* ``[1]`` — single unstranded track (e.g. ATAC). Default.
-* ``[2]`` — one stranded ``(+, -)`` pair (e.g. BPNet-style ChIP).
-  Two profile channels but one shared count prediction; the two
-  strands swap places under reverse-complement augmentation.
-* ``[1, 2]`` — co-train an unstranded ATAC head with a stranded TF
-  head. Three profile channels, two count predictions. Groups are
-  independent under RC: only the inner ``(+, -)`` channels swap, the
-  ATAC channel stays put.
-
-The full constructor signature, including ``trimming`` and
-``verbose``, is in :doc:`../api/model`.
-
-
-Input/output shapes
--------------------
+These are the defaults except for ``signal_groups``, which is ``[1]``, a single
+unstranded track, and the last two. :doc:`../multi_task` explains
+``signal_groups``, and :class:`~cherimoya.Cherimoya` lists every argument.
 
 .. list-table::
    :header-rows: 1
@@ -54,34 +34,25 @@ Input/output shapes
      - Description
    * - ``X`` (input)
      - ``(N, 4, in_window)``
-     - One-hot encoded DNA over the input window. ``in_window`` is
-       2114 by default.
-   * - ``X_ctl`` (optional)
+     - One-hot encoded DNA, 2114 bp by default.
+   * - ``X_ctl`` (input)
      - ``(N, n_control_tracks, in_window)``
-     - Per-position control signal. Pass ``None`` when ``n_control_tracks
-       == 0``.
+     - The control tracks, for a model that has them.
    * - ``y_profile`` (output)
      - ``(N, sum(signal_groups), out_window)``
-     - Predicted profile logits — one channel per signal channel.
-       ``out_window`` is 1000 by default.
+     - The profile, as logits. ``out_window`` is ``in_window - 2 *
+       model.trimming``, 1000 bp by default.
    * - ``y_counts`` (output)
      - ``(N, len(signal_groups))``
-     - Predicted log counts — one per signal *group*. A stranded
-       ``(+, -)`` group shares a single per-group count.
-
-By default ``trimming = 46 + sum(2**i for i in range(n_layers))``,
-which is 557 for the default 9-layer model and gives the 2114 → 1000
-window pair.
+     - The log-counts, one for each signal group.
 
 
 Loading training data
 ---------------------
 
-:func:`cherimoya.io.PeakGenerator` reads peaks, negatives, sequences,
-and signal/control bigWigs, applies filtering and jitter, and returns
-a ``torch.utils.data.DataLoader``. Training takes the dataset inside
-it, a :class:`cherimoya.io.PeakNegativeSampler`, and builds its own
-loader around it:
+:func:`cherimoya.io.PeakGenerator` reads the files and returns a ``DataLoader``.
+Training takes the dataset inside it, a
+:class:`cherimoya.io.PeakNegativeSampler`, and makes a loader of its own:
 
 .. code-block:: python
 
@@ -91,68 +62,39 @@ loader around it:
        peaks="peaks.narrowPeak",
        negatives="negatives.bed",
        sequences="hg38.fa",
-       signals=[["signal.+.bw", "signal.-.bw"]],   # one stranded group
-       controls=None,                              # or list of bigWigs
+       signals=[["signal.+.bw", "signal.-.bw"]],   # one stranded pair
+       controls=None,                       # or a list like signals
        chroms=["chr2", "chr4", "chr5"],     # training chromosomes
        in_window=2114,
        out_window=1000,
-       max_jitter=500,                      # peak-center jitter at training time
-       negative_ratio=0.25,                 # n_negatives per n_peaks per epoch
+       max_jitter=500,                      # shift of the peaks, in bp
+       negative_ratio=0.25,                 # negatives per peak
        reverse_complement=True,             # augment with reverse complements
-       random_state=0,                      # base seed; reproducible
-       verbose=True,                        # print progress and filter counts
+       random_state=0,                      # seed of the sampler
+       verbose=True,                        # print how many loci were filtered
    ).dataset
 
-Setting ``verbose=True`` prints per-step counts of filtered peaks and
-filtered negatives, which is the easiest way to verify the loader is
-seeing the data you expect.
+An epoch has every peak once, unless a partial last batch is dropped, and
+``int(n_peaks * negative_ratio)`` negatives. Which
+examples a step sees depends only on ``random_state``, the epoch and the position
+in it, so ``num_workers`` does not change them. See
+:ref:`what a seed fixes <reproducibility>`.
 
-With many tracks, the signals are most of the host memory a run uses.
-``signal_dtype="uint16"`` reads the bigWigs straight into uint16, which
-takes half the memory of float32, the dtype bigWigs are held in by
-default, and holds read counts up to
-65,535 exactly, and ``control_dtype`` does the same for the controls.
-Training converts each batch to float32 on the device, so the model is
-the one float32 signals give. Pass the same dtype as ``signal_dtype`` to
-``extract_loci`` for the validation data below. Do not set an integer
-dtype for normalized signal, whose fractions it would round. Signals from
-figwig files are held in the narrowest dtype that holds their tracks
-without setting it.
-
-
-Reproducible sampling
-~~~~~~~~~~~~~~~~~~~~~
-
-The underlying :class:`cherimoya.io.PeakNegativeSampler` is fully
-deterministic given ``random_state``. ``__getitem__(idx)`` is a pure
-function of ``idx`` and the current epoch, with no dependence on call
-history.
-
-* Each epoch yields exactly ``n_peaks + int(n_peaks * negative_ratio)``
-  examples; every peak appears exactly once and the peak/negative
-  interleaving is reproducible.
-* Setting ``num_workers > 1`` produces the *same* sequence of batches
-  as ``num_workers = 1``, just faster.
-* Per-position jitter and reverse-complement flips are drawn from the
-  per-epoch RNG, so two runs with the same seed produce bit-identical
-  training data.
-
-The sampler is only half of a reproducible run. Pass ``random_state``
-to ``Cherimoya`` as well to fix the weight initialization, which is
-what ``cherimoya fit`` does with the single seed in its JSON.
+With many tracks, set ``signal_dtype="uint16"`` for bigWigs of read counts, here
+and in ``extract_loci`` below, to halve the memory they take. :doc:`../cli`
+describes the setting.
 
 
 Preparing validation data
 -------------------------
 
-Validation data is loaded as a single block of tensors using
-``tangermeme.io.extract_loci``:
+The validation data are tensors:
 
 .. code-block:: python
 
    from tangermeme.io import extract_loci
 
-   valid_data = extract_loci(
+   X_valid, y_valid = extract_loci(
        sequences="hg38.fa",
        signals=["signal.+.bw", "signal.-.bw"],
        loci="peaks.narrowPeak",
@@ -163,12 +105,10 @@ Validation data is loaded as a single block of tensors using
        ignore=list('QWERYUIOPSDFHJKLZXVBNM'),
    )
 
-   X_valid, y_valid = valid_data
-   # X_valid, y_valid, X_ctl_valid = valid_data   # with controls
-
-The validation measures are computed on these peaks. To also measure
-how well the predicted counts separate peaks from negatives, append
-the negatives on the same chromosomes and label each row:
+With ``in_signals``, a list of control tracks, it returns ``X_ctl_valid`` as a third
+tensor. To also measure how well the predicted counts separate peaks from negatives,
+append the negatives of the same chromosomes, and their controls if there are any, and
+label each row:
 
 .. code-block:: python
 
@@ -189,28 +129,14 @@ the negatives on the same chromosomes and label each row:
    X_valid = torch.cat([X_valid, X_neg])
    y_valid = torch.cat([y_valid, y_neg])
 
-Passing ``labels_valid`` to ``fit`` (below) keeps every existing
-measure and the checkpoint choice on the peaks, and fills the four log
-columns before ``Saved?``: the count Pearson and MSE over peaks and negatives
-together, and the AUROC and AUPRC. With controls, append the
-negatives' controls to ``X_ctl_valid`` the same way.
+The other measures and the choice of the checkpoint still use the peaks alone.
 
 
 Training
 --------
 
-:func:`cherimoya.training.fit` builds a PyTorch Lightning ``Trainer``
-around a :class:`cherimoya.training.CherimoyaModule` and returns the
-trainer after fitting. The module builds the optimizers and learning
-rate schedules itself, so only their hyperparameters are passed. The
-module's schedule defaults are no warmup (``n_warmup_steps=0``) and a
-decay over the rest of the run (``n_decay_steps=None``), which is not
-the CLI's schedule; to match ``cherimoya fit``, count the steps per
-epoch the way it does and pass both. ``cherimoya fit`` also
-raises ``max_epochs`` until the run reaches ``min_total_steps`` steps
-(20000 by default) before laying out the schedule; the snippet below
-does not.
-
+:func:`cherimoya.training.fit` trains the model and writes the same models and logs as
+:ref:`cherimoya fit <fit-logs>`. It does not run the evaluations.
 
 .. code-block:: python
 
@@ -226,127 +152,53 @@ does not.
        training_data,
        X_valid,
        y_valid,
-       X_ctl_valid=None,            # pass control tensors here if using controls
-       labels_valid=None,           # 1 per peak row, 0 per negative (see above)
+       X_ctl_valid=None,            # the controls, for a model that takes them
+       labels_valid=labels_valid,   # leave it out without negatives
        max_epochs=max_epochs,
-       early_stopping=None,         # default: train all max_epochs; an int stops
-                                    # after that many epochs without count-Pearson gain
-       dtype='float32',             # or 'bfloat16' / 'float16' for mixed precision
+       early_stopping=None,         # or a number of epochs
+       dtype='float32',             # or 'bfloat16' or 'float16'
        accelerator='gpu',
-       devices=1,                   # more than one trains with DDP
-       batch_size=batch_size,       # global batch, split evenly across devices
-       num_workers=1,               # data-loading workers per device
-       verbose=True,                # print the per-epoch table
+       batch_size=batch_size,
+       verbose=True,                # print the log
        n_warmup_steps=steps_per_epoch * n_warmup_epochs,
        n_decay_steps=steps_per_epoch * max(1, max_epochs - n_warmup_epochs),
    )
 
-The remaining keyword arguments, ``labels_valid`` among them, are
-passed to :class:`~cherimoya.training.CherimoyaModule`: the learning
-rates and
-weight decays (``muon_lr``, ``muon_wd``, ``adam_lr``, ``adam_wd``,
-``lw_lr``, ``lw_wd``, ``lw_momentum``), ``loss_weights`` and
-``ema_decay``. The learning rate, weight decay, momentum and
-``loss_weights`` defaults match the CLI defaults.
+The schedule above is that of ``cherimoya fit``. Without the last two arguments there
+is no warmup, and the learning rates decay over the whole run. ``cherimoya fit`` also
+raises ``max_epochs`` until the run has ``min_total_steps`` steps, 20,000 by default,
+which ``fit`` does not.
 
-Cherimoya uses a three-optimizer strategy: Muon for the 2D projection
-weights in the Cheri Blocks, AdamW for the head/tail layers, biases,
-and the per-block ``conv_weight``, and SGD for the Kendall uncertainty
-weights ``lw0`` / ``lw1``. The Muon and AdamW rates warm up linearly
-from 1% over ``n_warmup_steps`` and then follow a cosine decay to
-``1e-5`` over ``n_decay_steps``; the ``lw`` rate warms up and is then
-held constant.
+Arguments that ``fit`` does not name go to
+:class:`~cherimoya.training.CherimoyaModule`, such as the learning rates and
+``loss_weights``. ``resume=True`` makes a run that died continue when ``fit`` is called
+again; see :ref:`resuming-a-fit`. :doc:`../architecture` describes the loss and the
+optimizers, and :doc:`../adapting` how to change them.
 
-What ``fit`` does internally:
-
-* Maintains an :class:`~cherimoya.cherimoya.EMA` shadow of every
-  floating-point parameter (decay 0.999 by default). The shadow is
-  updated after every optimizer step.
-* Runs the training step under Lightning's precision setting for
-  ``dtype``: ``'32-true'`` for ``'float32'``, ``'bf16-mixed'`` for
-  ``'bfloat16'`` and ``'16-mixed'`` for ``'float16'``, which also
-  scales the loss.
-* Validates at the end of each epoch using the EMA-applied weights;
-  the validation Pearson correlation on counts is the metric used for
-  best-checkpoint selection.
-* Saves ``{model.name}.torch`` whenever validation count Pearson
-  improves, and ``{model.name}.final.torch`` at the very end (also
-  with EMA weights applied).
-* Saves ``{model.name}.log`` with the training and validation metrics
-  per epoch, and ``{model.name}.detailed.log`` with a profile Pearson,
-  count Pearson, AUROC and AUPRC column per signal group added.
-* Computes the validation measures on peaks. Pass ``labels_valid``,
-  1 for each peak row of ``X_valid`` and 0 for each negative, to add
-  the count Pearson and MSE over peaks and negatives together and the
-  AUROC and AUPRC of the predicted log counts at telling them apart.
-  Without it, those columns are empty.
-* With ``resume=True``, rewrites ``{model.name}.resume.ckpt`` after
-  every epoch and removes it when the run finishes. Calling ``fit``
-  again with the same arguments after a crash continues from the
-  epoch that file was written at; see :ref:`resuming-a-fit`. The default
-  writes no such file.
-* With ``verbose=True``, prints the same table as it is written, one
-  row per epoch. ``progress_bar`` controls Lightning's progress bar:
-  ``None`` (the default) draws it only when stdout is a terminal or a
-  Jupyter kernel, and ``True`` or ``False`` force it on or off. Rows
-  are printed above the bar, and the latest validation profile and
-  count Pearson are shown to its right.
-
-After ``fit`` returns, ``model`` holds the EMA weights. Lightning
-moves the model to the CPU when fitting ends, so move it back with
-``model.cuda()`` before running inference on a GPU, or load the saved
-checkpoint with :meth:`~cherimoya.Cherimoya.load`. The returned
-trainer holds the run's results:
+Afterwards ``model`` holds the EMA weights of the last epoch, on the CPU, where
+Lightning moves it. Load the best model from its file, or move this one back with
+``model.cuda()``. The trainer has the results:
 
 .. code-block:: python
 
    trainer.checkpoint_callback.best_model_score   # best validation count Pearson
    trainer.current_epoch                          # epochs trained
-   trainer.callback_metrics                       # the last epoch's values of
-                                                  # train_profile_mnll,
-                                                  # train_count_mse,
-                                                  # valid_profile_pearson,
-                                                  # valid_count_pearson,
-                                                  # valid_count_pearson_all,
-                                                  # valid_count_mse_all,
-                                                  # valid_auroc and
-                                                  # valid_auprc
-
-``fit`` raises a ``ValueError`` when the training set has fewer
-examples than one ``batch_size``, since no training step could be
-taken.
-
-Once the gradients on ``lw0`` (the profile loss-weight scalar) become
-small at the end of an epoch, both loss-weight scalars are frozen and
-the loss reduces to a fixed weighted sum for the rest of training.
+   trainer.callback_metrics                       # the measures of the last epoch
 
 
 Training on several GPUs
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-With ``devices`` greater than one (or ``-1`` for every visible
-device), ``fit`` trains with DDP. ``batch_size`` is the global batch
-and must be divisible by the number of devices; each device takes an
-equal contiguous slice of every global batch through
-:class:`cherimoya.io.ShardedEpochSampler`, so each step sees exactly
-the examples a single device would. Validation is split across the
-devices without padding, and the metrics are computed over the whole
-validation set.
+``devices=4`` trains on the first four visible GPUs, and ``-1`` on every one.
+:ref:`Training on several devices <cli-several-devices>` explains how the batch, the
+memory and the schedule are divided, and SLURM. Lightning starts the other processes by
+running the current command again, so the whole script runs once per GPU:
 
-Lightning starts every rank after the first by re-running the current
-command, so a script that calls ``fit`` runs once per rank from the
-top. Three things follow:
-
-* **Run it as a script.** Lightning refuses the ``ddp`` strategy in a
-  Jupyter notebook, so ``fit`` with more than one device raises there.
-* **Seed the data.** Pass an integer ``random_state`` to
-  :func:`~cherimoya.io.PeakGenerator`, so that every rank draws the
-  same examples for each epoch and the slices fit together. DDP copies
-  rank 0's initial weights to the other ranks, but it does not align
-  the data.
-* **Write from one rank.** Every rank gets a trainer back from
-  ``fit``. The checkpoints and logs are already written by rank 0 only;
-  guard anything the script does afterwards the same way:
+* **Run it as a script**, not in a Jupyter notebook, where ``fit`` raises an error.
+* **Seed the data.** Give :func:`~cherimoya.io.PeakGenerator` an integer
+  ``random_state``, so that every process draws the same examples.
+* **Write from one process.** ``fit`` writes its files from the first one. Guard what
+  the script writes afterwards in the same way:
 
 .. code-block:: python
 
@@ -357,88 +209,67 @@ top. Three things follow:
        best = Cherimoya.load(model.name + ".torch", device="cuda")
        # evaluate, plot and write files here
 
-Choose the GPUs with ``CUDA_VISIBLE_DEVICES``: ``devices=4`` trains on
-the first four visible GPUs. Each rank holds its own copy of the
-training and validation data in host memory and runs its own
-``num_workers`` loader workers. :ref:`Training on several devices
-<cli-several-devices>` in the CLI reference covers SLURM.
-
-
-Saving and loading
-------------------
-
-See :doc:`save_load` for the full discussion. Briefly:
-
-.. code-block:: python
-
-   model.save("my_model.torch")
-   model = Cherimoya.load("my_model.torch", device="cuda")
-
 
 Making predictions
 ------------------
 
-For evaluation use the standard ``tangermeme.predict`` helper, which
-batches the input and concatenates the outputs:
+``tangermeme.predict.predict`` runs a model in batches:
 
 .. code-block:: python
 
    from tangermeme.predict import predict
 
-   model.eval()
-   y_profile, y_counts = predict(
-       model, X_test,
-       batch_size=64,
-       device='cuda',
-       dtype='float32',
-   )
+   model = Cherimoya.load("my_model.torch", device="cuda").eval()
 
-Reverse-complement averaging often improves performance and is what
-the ``evaluate`` CLI uses when ``reverse_complement_average`` is set:
+   y_profile, y_counts = predict(model, X_test, batch_size=64, device='cuda')
+
+For a model with control tracks, add ``args=(X_ctl_test,)``, or wrap the model in
+:class:`~cherimoya.ControlWrapper` to use zeros.
+
+Averaging over both strands often improves the predictions. The profile of the reverse
+complement has to be reversed along its length and its strands swapped within each
+signal group:
 
 .. code-block:: python
 
-   import torch
+   from cherimoya.io import channel_permutation_from_groups
 
-   y_profile_rc, y_counts_rc = predict(
-       model, torch.flip(X_test, dims=(-1, -2)),
-       batch_size=64, device='cuda',
-   )
-   y_profile_avg = (y_profile + torch.flip(y_profile_rc, dims=(-1, -2))) / 2
-   y_counts_avg = (y_counts + y_counts_rc) / 2
+   y_profile_rc, y_counts_rc = predict(model, X_test.flip(1, 2), batch_size=64,
+       device='cuda')
+
+   perm = channel_permutation_from_groups(model.signal_groups)
+   y_profile = (y_profile + y_profile_rc[:, perm].flip(-1)) / 2
+   y_counts = (y_counts + y_counts_rc) / 2
 
 
 Evaluating performance
 ----------------------
-
-:func:`cherimoya.performance.calculate_performance_measures` computes
-profile and counts metrics. It takes predicted logits, observed
-counts, and predicted log counts, and returns a dict of tensors:
 
 .. code-block:: python
 
    from cherimoya.performance import calculate_performance_measures
 
    measures = calculate_performance_measures(
-       y_profile, y_valid, y_counts,
+       y_profile, y_test, y_counts,
        measures=['profile_pearson', 'count_pearson', 'profile_jsd'],
+       signal_groups=model.signal_groups,
    )
 
    for name, values in measures.items():
        print(f"{name}: {values.mean().item():.4f}")
 
-If ``measures`` is ``None`` (the default), all built-in measures are
-computed. The full list and signature is in :doc:`../api/performance`.
-For multi-group models (see :doc:`../multi_task`), pass
-``signal_groups=model.signal_groups`` so the count metrics are
-computed per group rather than against a single total target.
+The predictions are the logits and log-counts, and ``y_test`` the measured signal. Without
+``measures``, all of them are computed. With ``labels``, 1 for each peak and 0 for each
+negative, every measure is over both together and again, as ``within_peak_...``, over the
+peaks alone, and the AUROC and AUPRC of the first count output are added. See :doc:`../api/performance`.
 
+
+.. _metrics:
 
 Interpreting the metrics
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Rough ballparks from typical ChIP-seq and ATAC-seq experiments,
-useful for sanity-checking a trained model:
+A rough guide for ChIP-seq and ATAC-seq:
 
 .. list-table::
    :header-rows: 1
@@ -456,29 +287,20 @@ useful for sanity-checking a trained model:
    * - ``profile_jsd``
      - ≤ 0.5
      - ≤ 0.3
-   * - ``profile_mnll``
-     - context-dependent — compare to baseline
-     - context-dependent
 
-Notes:
+* ``count_pearson`` is one correlation over all of the loci. It is higher for a dataset
+  whose peaks vary more in height, so do not compare it between datasets. Near zero, it
+  usually means a problem with the setup; see :doc:`../troubleshooting`.
+* ``profile_pearson`` and ``profile_jsd`` are computed for each locus and averaged. They
+  depend on the depth of the experiment, since a profile of few reads is noisy.
+* ``profile_mnll`` depends on the number of reads. Compare it only between models of the
+  same data.
+* ``auprc`` depends on the ratio of peaks to negatives. Compare it only between models
+  scored on the same ones.
 
-* Count Pearson is computed across the held-out set as a single
-  scalar (one correlation across all examples), so it is sensitive
-  to dynamic range. Datasets with a wider distribution of peak
-  heights produce higher count Pearson at fixed model quality;
-  comparing count Pearson across datasets is not apples-to-apples.
-* Profile Pearson and JSD are per-example and then averaged, so
-  they're more comparable across datasets but noisier per example.
-* ``count_pearson`` near zero is almost always a sign of a setup
-  problem (see :doc:`../troubleshooting`); a well-trained model on
-  real data essentially never lands there.
-* When training with controls, omitting ``controls`` at evaluation
-  collapses ``count_pearson`` — the count head sees the wrong
-  feature distribution.
-* ``auroc`` and ``auprc`` in the training log and the evaluate TSV
-  score the predicted log counts at separating peaks from negatives.
-  AUPRC depends on the ratio of peaks to negatives, so compare it only
-  between runs scored on the same negatives.
-  ``calculate_performance_measures(..., labels=...)`` also returns
-  ``auroc`` and ``auprc``, but for the first count output only, and
-  with every other measure recomputed over peaks and negatives.
+
+Saving and loading
+------------------
+
+``model.save("my_model.torch")`` and ``Cherimoya.load("my_model.torch")``; see
+:doc:`save_load`.

@@ -1,181 +1,121 @@
 Glossary
 ========
 
-A quick reference for terms that appear throughout the documentation.
-Definitions are scoped to how the word is used inside Cherimoya, not
-to the broader literature.
+Terms as this documentation uses them.
 
 
 Sequence-to-function (S2F) model
-   A neural network that takes a DNA sequence as input and predicts a
-   biological readout (e.g. read coverage from a sequencing assay) at
-   each base or over the whole sequence. Cherimoya is an S2F model.
+   A neural network that takes a DNA sequence and predicts the result of an
+   experiment, such as the read coverage of a sequencing assay, at each base
+   or over the whole sequence. Cherimoya is an S2F model.
 
 One-hot encoded DNA
-   A DNA sequence of length ``L`` represented as a ``(4, L)`` tensor
-   where row 0 is the indicator for A, row 1 for C, row 2 for G, row 3
-   for T, and any ``N`` base is all zeros. ``tangermeme.utils.one_hot_encode``
-   produces this from a Python string; ``tangermeme.io.extract_loci``
-   produces this from a FASTA file plus a BED of loci.
+   A DNA sequence of length ``L`` as a ``(4, L)`` tensor, with a row for each
+   of A, C, G and T. An ``N`` is all zeros. ``tangermeme.utils.one_hot_encode``
+   makes it from a string and ``tangermeme.io.extract_loci`` from a FASTA and
+   a BED file.
 
 Profile and counts
-   Cherimoya predicts two things per input: a **profile** (per-base
-   logits over the output window — what the read coverage looks like
-   *shape*-wise) and a **counts** scalar or per-track count (the log
-   of the total number of reads expected in the window). The profile
-   is normalized into a probability distribution via softmax for the
-   MNLL loss; the counts are predicted in log space.
+   The two predictions of the model. The **profile** is a logit for each
+   output position, and its softmax is where the reads fall. The **counts**
+   are the log of the number of reads in the window, one value per signal
+   group.
 
 Signal group
-   A set of output channels that share an orientation and are treated
-   as one biological modality. An unstranded track (e.g. ATAC, DNase)
-   is a single-channel group; a stranded BPNet-style ``(+, -)`` pair
-   is a two-channel group. Each group emits one count prediction (so
-   the two strands of a pair share a single per-locus count) and its
-   channels swap among themselves under reverse-complement
-   augmentation while groups stay independent of one another. The
-   model's ``signal_groups=[1]`` default is a single unstranded
-   track; ``[2]`` is a stranded pair; ``[1, 2]`` is an unstranded
-   track co-trained with a stranded pair.
+   The output channels of one experiment: one for an unstranded track such as
+   ATAC-seq, or two for a ``(+, -)`` pair, whose strands share a count
+   prediction. ``signal_groups=[1, 2]`` is one of each. See
+   :doc:`multi_task`.
 
-Input window vs output window vs trimming
-   The model receives a longer sequence (``in_window``, default 2114
-   bp) than it predicts over (``out_window``, default 1000 bp). The
-   difference, half on each side, is the **trimming** — the
-   context the model uses to predict the central window. The default
-   trimming of 557 bp is one base short of the receptive field's
-   half-width, so the two outermost output positions read a single
-   base of zero padding.
+Input window, output window and trimming
+   The model reads a longer sequence (``in_window``, 2114 bp by default) than
+   it predicts (``out_window``, 1000 bp). The **trimming** is the difference on
+   each side, 557 bp, which gives the output positions their context.
 
 Receptive field
-   The number of input bases that can influence a single output
-   prediction. For Cherimoya's default 9-layer backbone it is 1117 bp:
-   the 21-bp input stem (10 bp each side), the dilated stack
-   (``1 + 2 + … + 256 = 511``) and the 75-bp profile head (37 bp each
-   side) give a half-width of 558.
+   The input positions that can influence one output position through the
+   convolutions, 1117 bp for the default model; see :doc:`architecture`.
 
 Saturation mutagenesis (in silico)
-   The exhaustive *in-silico* variant scan: for each position in a
-   region, evaluate the model on all four single-nucleotide
-   substitutions and record the predicted delta. Each base position
-   gets a 4-dim vector of "hypothetical importance scores", and
-   multiplying by the actual one-hot sequence yields the importance
-   of the base that *is* there. Cherimoya's ``attribute`` subcommand
-   wraps ``tangermeme.saturation_mutagenesis.saturation_mutagenesis``
-   when ``algorithm`` is ``"saturation_mutagenesis"``; its default is
-   DeepLIFT/SHAP. In Python,
-   :func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis` has a
-   faster path.
+   Predicting the effect of every single-base substitution in a region. The
+   result is a score for each of the four bases at each position. See
+   :doc:`tutorials/attribution`.
 
 DeepLIFT/SHAP
-   A gradient-based attribution method: each base's score is the
-   gradient of the prediction, propagated with DeepLIFT's rules,
-   relative to a reference sequence, averaged over several references
-   (for Cherimoya, dinucleotide shuffles of the input). The scores for
-   an example and a reference should sum to the difference between
-   their predictions; any gap is the *convergence delta*. Unlike saturation
-   mutagenesis it attributes the whole input in one forward and
-   backward pass per reference. Cherimoya's ``attribute`` subcommand
-   wraps ``tangermeme.deep_lift_shap.deep_lift_shap`` by default, with
-   the rules from :func:`cherimoya.deep_lift_shap.attribution_ops`
-   registered.
+   An attribution method that compares a sequence with reference sequences,
+   here dinucleotide shuffles of it, and spreads the difference in the
+   prediction over the bases. The scores should sum to that difference, and
+   what they miss is the *convergence delta*. It needs one forward and
+   backward pass per reference whatever the length of the sequence.
+   :func:`cherimoya.deep_lift_shap.deep_lift_shap` computes it, and
+   ``cherimoya attribute`` calls that by default.
+
+PISA
+   Attributing each position of the predicted profile on its own, which gives
+   a score for every pair of an output and an input position. See
+   :func:`cherimoya.pisa.pisa`.
 
 Hypothetical vs actual importance
-   *Hypothetical* importance is the score every possible base would
-   have at each position (shape ``(4, L)`` per example). *Actual*
-   importance is the score the base that is actually there has,
-   computed by elementwise multiplying the hypothetical scores with
-   the one-hot encoding and summing across the base axis (shape
-   ``(L,)`` per example). Both are useful for different downstream
-   analyses.
+   *Hypothetical* attributions give a score to every base that could be at a
+   position, ``(4, L)`` per example. *Actual* ones are the score of the base
+   that is there: the hypothetical ones times the one-hot encoding, summed over
+   the bases.
 
 Seqlet
-   A contiguous subsequence with high attribution scores. Cherimoya
-   uses ``tangermeme.seqlet.recursive_seqlets`` to extract seqlets
-   from the actual-importance signal and writes them to a BED file,
-   which tomtom-lite annotates. TF-MoDISco finds its own seqlets from
-   the attribution arrays.
+   A short stretch with high attributions. The pipeline calls them with
+   ``tangermeme.seqlet.recursive_seqlets`` and annotates them with tomtom-lite.
+   TF-MoDISco finds its own from the attributions.
 
 TF-MoDISco
    *Transcription Factor MOtif Discovery from Importance SCOres.* An
-   algorithm that clusters seqlets across a dataset to discover
-   recurring motif patterns. Cherimoya's pipeline calls TF-MoDISco
-   as a downstream step and produces both an HDF5 of patterns and an
-   HTML report.
+   algorithm that clusters seqlets into recurring patterns, which are the
+   motifs the model has learned.
 
 tomtom-lite (``ttl``)
-   A fast motif-similarity tool used to label discovered seqlets
-   against a known motif database in MEME format (typically JASPAR).
-   Distinct from full TomTom; the ``-lite`` variant uses precomputed
-   score binning to score thousands of seqlets quickly.
+   A tool that matches sequences to the motifs of a database. It is a fast
+   reimplementation of Tomtom, and comes with tangermeme.
 
 Marginalization
-   A causal evaluation of motif effects: insert a known motif from a
-   MEME database into the center of negative (non-peak) sequences and
-   measure the predicted change in profile and counts. Produces one
-   measurement per (motif, locus) pair.
+   Inserting a motif into the center of background sequences and measuring how
+   the predictions change.
 
 MEME format
-   The plain-text motif database format used by the MEME suite. A
-   motif is encoded as a position probability matrix. JASPAR releases
-   their database in this format.
+   The text format of the MEME suite for motif databases, in which JASPAR also
+   publishes its motifs.
 
 GC-matched negatives
-   Non-peak control regions selected to have the same GC-content
-   distribution as the peaks. Cherimoya uses these as negative
-   training examples; ``tangermeme.match.extract_matching_loci``
-   does the matching. Without GC-matching, the model can learn to
-   predict "peak vs background" via GC alone, which is uninformative.
-   The negatives on the validation chromosomes are scored against the
-   validation peaks for the AUROC and AUPRC in the training log and
-   the evaluate TSV.
+   Regions outside of the peaks with the same distribution of GC content.
+   Training on some of them keeps the model from telling peaks from
+   background by GC content alone.
 
 Muon optimizer
-   A second-order-flavored optimizer that orthogonalizes its update
-   matrix before applying it. Cherimoya uses Muon for the 2D
-   projection weights inside Cheri Blocks (the ``linear1`` and
-   ``linear2`` weights), SGD for the Kendall weights ``lw0`` and
-   ``lw1``, and AdamW for everything else.
+   An optimizer for matrices that orthogonalizes each update. Cherimoya trains
+   the projections of its blocks with it; see :doc:`architecture`.
 
 Kendall-Gal uncertainty weighting
-   A technique for combining multi-task losses without a fixed
-   hyperparameter: each task gets a learnable scalar that scales its
-   loss, with a log-squared regularizer that prevents the scalar from
-   going to zero. Cherimoya learns two such weights per signal group
-   (``lw0`` for the profile loss, ``lw1`` for the counts loss, each of
-   shape ``(n_groups,)``) and freezes them once their gradients become
-   negligible.
+   A way to balance several losses with a learned weight for each. Cherimoya
+   learns one for the profile loss and one for the count loss of each signal
+   group, ``lw0`` and ``lw1``; see :doc:`architecture`.
 
 EMA (exponential moving average)
-   A shadow copy of every model parameter that is updated as
-   ``shadow = decay * shadow + (1 - decay) * parameter`` after each
-   optimizer step. Cherimoya uses decay 0.999 by default. The shadow
-   weights produce smoother validation curves and are what gets
-   saved to the ``.torch`` checkpoint.
+   A second copy of the parameters that each step moves a little (0.1% by
+   default) towards the ones being trained. It is what validation uses and what
+   is saved.
 
 DDP (distributed data parallel)
-   PyTorch's way of training one model on several GPUs: each GPU runs
-   its own process with a copy of the model, takes part of every
-   batch, and the gradients are averaged across GPUs before each
-   optimizer step. Cherimoya trains with DDP when ``devices`` is
-   greater than 1.
+   PyTorch's way of training on several GPUs. Each has a process with a copy of
+   the model and takes a part of every batch, and the gradients are averaged.
+   See :ref:`training on several devices <cli-several-devices>`.
 
 Global batch size
-   The number of examples per optimizer step summed over all GPUs.
-   ``batch_size`` in Cherimoya is always the global batch size; with
-   ``devices`` GPUs each holds ``batch_size / devices`` examples.
+   The examples per optimizer step over all GPUs, which is what ``batch_size``
+   means in Cherimoya.
 
 Tn5 transposase / +4 / −4 shift
-   The ATAC-seq read shift: +4 bp on + strand reads and −4 bp on −
-   strand reads (``-ps 4 -ns -4``).
+   Tn5, the enzyme of ATAC-seq, leaves reads that start to the side of the
+   center of the cut. Shifting + strand reads by +4 bp and - strand reads by
+   -4 bp (``-ps 4 -ns -4``) lines the strands up. See :doc:`recipes/atacseq`.
 
 figwig (``figwig bam2bw``)
-   The streaming BAM/SAM/fragment-file → bigWig converter used by the
-   Cherimoya pipeline, a command of the `figwig
-   <https://github.com/jmschrei/figwig>`_ package that takes the
-   arguments of the earlier ``bam2bw`` tool. It reads the input file
-   (local or remote), counts reads (or fragments, with optional
-   shifts) into per-base coverage bins, and emits one or two bigWig
-   files (stranded or unstranded). Cherimoya invokes it automatically
-   when a pipeline step receives BAM/SAM/fragment input; it can also
-   be used standalone.
+   The package that reads bigWig and figwig files and converts reads to
+   bigWigs; see :doc:`tutorials/cli_pipeline`.

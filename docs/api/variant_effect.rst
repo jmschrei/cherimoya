@@ -4,9 +4,8 @@ cherimoya.variant_effect
 .. module:: cherimoya.variant_effect
 
 The effects of substitutions, insertions and deletions on the log-counts
-that a Cherimoya model predicts. The function takes a fast path where it
-applies. See :doc:`../tutorials/variant_effect` for how that path works and
-how close it is.
+that a Cherimoya model predicts. :doc:`../tutorials/variant_effect` explains how
+the fast path works and how close it is.
 
 
 variant_effect
@@ -21,3 +20,6 @@ It takes the model itself rather than a wrapped one::
 
     model = Cherimoya.load("model.torch")
     effects, variants = variant_effect(model, "variants.vcf", "hg38.fa")
+
+The result is a named tuple, ``VariantEffectResult``, whose fields are
+``effects`` and ``variants``.

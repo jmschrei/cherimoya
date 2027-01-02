@@ -5,9 +5,8 @@ cherimoya.saturation_mutagenesis
 
 *In silico* saturation mutagenesis of a Cherimoya model: how much every
 single-base substitution of a sequence changes the log-counts, the profile
-or the profile's negative entropy. The function takes a fast path where it
-applies. See :doc:`../tutorials/attribution` for how that path works and how
-close it is.
+or the profile's negative entropy. :doc:`../tutorials/attribution` explains how
+the fast path works and how close it is.
 
 
 saturation_mutagenesis

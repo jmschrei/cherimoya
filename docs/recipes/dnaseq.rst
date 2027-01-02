@@ -1,22 +1,7 @@
 Recipe: DNase-seq
 =================
 
-This recipe trains a Cherimoya model on DNase-seq, which measures
-chromatin accessibility via DNase I hypersensitivity. DNase-seq is
-typically single-end and is most commonly modeled as a single
-unstranded output track, although stranded variants exist.
-
-If your data is paired-end ATAC-seq instead, see :doc:`atacseq`.
-
-
-Inputs
-------
-
-* Reference genome FASTA (e.g. ``hg38.fa``).
-* A BAM file of aligned single-end DNase-seq reads.
-* A motif database in MEME format.
-* Optional: a BED of peak coordinates. If not provided, MACS3 will
-  call peaks.
+Trains an unstranded model of single-end DNase-seq. For ATAC-seq, see :doc:`atacseq`.
 
 
 Generate the pipeline JSON
@@ -32,21 +17,13 @@ Generate the pipeline JSON
        -o dnase.pipeline.json \
        -ps 0 -ns 1 -u
 
-Flag-by-flag:
-
-* ``-u`` — unstranded output (single signal track). The most common
-  setup for DNase-seq.
-* No ``-pe`` (single-end reads).
-* No ``-f`` (the input is a BAM of aligned reads, not a fragment
-  file).
-* ``-ps 0 -ns 1`` — 0 bp on + strand reads and +1 bp on − strand
-  reads. Use zero if the input is already shifted;
-  ``cherimoya detect-shift -i dnase.bam -s hg38.fa -a dnase`` reports which
-  shift a file carries (see :doc:`../cli`).
-
-For a stranded variant, omit ``-u``. Cherimoya will then produce two
-output tracks (+ and - strand) and the trained model will have
-``signal_groups=[2]`` (one stranded group).
+* ``-ps 0 -ns 1``: no shift for + strand reads and +1 bp for - strand reads. Use zero for
+  both if the reads have been shifted already, which
+  ``cherimoya detect-shift -i dnase.bam -s hg38.fa -a dnase`` reports (see
+  :doc:`../cli`).
+* ``-u``: one unstranded track. Leave it out for a model with a track per strand
+  (``signal_groups=[2]``).
+* Add ``-pe`` for paired-end reads, and ``-p peaks.narrowPeak`` if you have peaks.
 
 
 Run the pipeline
@@ -56,33 +33,8 @@ Run the pipeline
 
    cherimoya pipeline -p dnase.pipeline.json
 
-Steps invoked, in order:
-
-1. MACS3 peak calling on the BAM with no controls (output:
-   ``dnase_experiment_peaks.narrowPeak``).
-2. ``figwig bam2bw`` converts the BAM to an unstranded bigWig
-   (``dnase_experiment.bw``).
-3. GC-matched negative sampling (``dnase_experiment.negatives.bed``).
-4. Train a 9-layer 128-filter Cherimoya model with
-   ``signal_groups=[1]`` and ``n_control_tracks=0``.
-5. Compute count attributions via DeepLIFT/SHAP on the training and
-   validation chromosomes.
-6. Call seqlets, annotate with tomtom-lite.
-7. Run TF-MoDISco motif discovery.
-8. Marginalize each motif at the center of negative loci.
-
-
-Notes
------
-
-* Like ATAC-seq, DNase-seq peaks can vary significantly in summit
-  height. The same ``max_jitter`` advice from the
-  :doc:`atacseq` recipe applies.
-
-
-Outputs
--------
-
-See the "Outputs" table in :doc:`../tutorials/cli_pipeline`. The
-trained model is at ``dnase_experiment.torch`` and the TF-MoDISco
-report is at ``dnase_experiment_modisco/``.
+:doc:`../tutorials/cli_pipeline` lists the steps and their outputs. The signal is one
+bigWig, ``dnase_experiment.bw``, and the model has one unstranded signal group and no
+control tracks. Look at ``count_pearson`` in
+``dnase_experiment.test.performance.tsv`` first (see :ref:`how to read it <metrics>`). The
+notes of the :doc:`ATAC-seq recipe <atacseq>` apply here too.

@@ -7,356 +7,170 @@ Unreleased
 Documentation
 ~~~~~~~~~~~~~
 
-* The DNase-seq recipe and the bundled skill now recommend
-  ``-ps 0 -ns 1``, replacing ``+1 / 0``, which had the strands swapped.
-  The CLI tutorial's ATAC command no longer passes ``-f`` with ``-pe``.
-* :ref:`What a seed fixes <reproducibility>` now describes how to repeat a
-  training run on a GPU, with ``"compile_mode": "default"``.
+* A new page, :doc:`adapting`, describes how to change the model or its training, what the
+  fast paths need of a changed model, and how to test a change.
+* The DNase-seq recipe and the bundled skill now recommend ``-ps 0 -ns 1``, replacing
+  ``+1 / 0``, which had the strands swapped. The CLI tutorial's ATAC command no longer
+  passes ``-f`` with ``-pe``.
+* :ref:`What a seed fixes <reproducibility>` now describes how to repeat a training run on
+  a GPU, with ``"compile_mode": "default"``.
 
 Attribution
 ~~~~~~~~~~~
 
-* :func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis` predicts
-  every single-base substitution of each sequence, for the log-counts, the
-  profile or its negative entropy. It has a fast path that runs the model
-  once per sequence and computes only what each edit changes, about 3 times
-  faster on an H200 than running a trained 128-filter model on every edited
-  sequence in float32. By default both paths are timed and compared on the
-  first sequence, and the faster one is used. The fast path is an
-  approximation. On 18 trained models, the relative L2 distance of its
-  effects from float64's was lower than that of the model's own in float32,
-  float16 or bfloat16.
-  ``fast=False`` gives the result of tangermeme's
-  ``saturation_mutagenesis``, which ``cherimoya attribute`` still calls.
-* :func:`cherimoya.pisa.pisa` computes PISA attributions of a Cherimoya
-  model's profile logits for one channel: for every output position, the
-  DeepLIFT/SHAP attributions of the logit there to every input
-  nucleotide. It registers Cherimoya's DeepLIFT rule and feeds zero
-  control tracks, which a call to tangermeme's ``pisa`` needed a
-  hand-written wrapper for. For float32 models it takes a fast path by
-  default, 60 to 93 times faster than tangermeme's ``pisa`` on an H200
-  with 64 to 256 filters, built like the log-counts' fast path of
-  :func:`cherimoya.deep_lift_shap.deep_lift_shap`. It runs each output
-  position's backward only over the positions that output depends on,
-  and on a GPU runs the blocks in Triton kernels whose tile sizes come
-  from the GPU's shared memory, falling back to PyTorch where they do not
-  fit. Its attributions differ from tangermeme's by floating-point
-  rounding; ``fast=False`` gives tangermeme's.
+* :func:`cherimoya.saturation_mutagenesis.saturation_mutagenesis` predicts every
+  single-base substitution of each sequence, for the log-counts, the profile or its
+  negative entropy. Its fast path is an approximation, about 3 times faster on an H200 for
+  a trained 128-filter model; ``fast=False`` gives the result of tangermeme's function,
+  which ``cherimoya attribute`` still calls.
+* :func:`cherimoya.pisa.pisa` computes PISA attributions: for every position of the
+  predicted profile, the DeepLIFT/SHAP attributions of its logit to every input nucleotide.
+  Its fast path is 60 to 93 times faster than tangermeme's ``pisa`` on an H200 with 64 to
+  256 filters and differs from it by floating-point rounding; ``fast=False`` gives
+  tangermeme's result.
 * :func:`cherimoya.deep_lift_shap.deep_lift_shap` takes its fast path for
-  the profile too, ``output="profile"``, which attributes
-  :class:`cherimoya.ProfileWrapper`'s objective as before, 6.6 times
-  faster than tangermeme's ``deep_lift_shap`` on an RTX 3080 with 64
-  filters. Its attributions differ from tangermeme's by floating-point
-  rounding; ``fast=False`` gives tangermeme's. Thanks @adamyhe!
-* ``output="negative_entropy"``, in
-  :func:`cherimoya.deep_lift_shap.deep_lift_shap` and ``cherimoya
-  attribute``, attributes the negative entropy of the predicted profile,
-  ``sum(p * log(p))`` of its softmax, through the new
-  :class:`cherimoya.NegativeEntropyWrapper`, on either path. Its
-  log-softmax takes the DeepLIFT rule tangermeme 1.7.0 added for
-  ``torch.nn.LogSoftmax``, so the ``tangermeme`` requirement is now 1.7.0. Thanks @adamyhe!
-* With PyTorch older than 2.13, the fast paths of
-  :func:`cherimoya.deep_lift_shap.deep_lift_shap` and
-  :func:`cherimoya.pisa.pisa` keep working on a GPU after 8 combinations
-  of model size and sequence length in one process. Every later one
-  reached PyTorch's recompile limit, so the call warned and used
-  tangermeme's slower path.
-* :func:`cherimoya.deep_lift_shap.deep_lift_shap` works on a GPU that is not
-  the current one, where it raised ``ValueError``, and inside
-  ``torch.inference_mode()`` or with a model made there, where it raised
-  ``RuntimeError``. Under ``torch.autocast``, and for a model with hooks, it
-  uses tangermeme's function. Under autocast the fast path could run and then
-  fail its check, and a model's hooks were not called.
-* The fast paths of :func:`cherimoya.deep_lift_shap.deep_lift_shap` and
-  :func:`cherimoya.pisa.pisa` are compared with tangermeme's as soon as the
-  first sequences are done, and stop there if the two disagree. They
-  attributed every sequence before the comparison.
-* Without ``hypothetical``, both multiply the attributions by the input in
-  place, unless the product has a wider dtype than they do. A second copy of the result was
-  held, 34 GB for the PISA attributions of 1,000 sequences of 2,114 bp.
-* The attribution functions, ``saturation_mutagenesis`` and
-  ``variant_effect`` raise a ``TypeError`` that says to pass the model itself
-  when they are given a wrapped one, and take numpy integers for ``group``
-  and ``channel``.
+  ``output="profile"`` too, 6.6 times faster than tangermeme's function on an RTX 3080 with
+  64 filters. The attributions differ from tangermeme's by floating-point rounding. Thanks
+  @adamyhe!
+* ``output="negative_entropy"``, in :func:`cherimoya.deep_lift_shap.deep_lift_shap` and
+  ``cherimoya attribute``, attributes the negative entropy of the predicted profile, through
+  the new :class:`cherimoya.NegativeEntropyWrapper`. Thanks @adamyhe!
+* With PyTorch older than 2.13, the fast paths of ``deep_lift_shap`` and ``pisa`` keep
+  working on a GPU after 8 combinations of model size and sequence length in one process.
+  Later ones warned and used tangermeme's slower path.
+* ``deep_lift_shap`` works on a GPU that is not the current one, inside
+  ``torch.inference_mode()`` and with a model made there, where it raised an error. Under
+  ``torch.autocast``, and for a model with hooks, it uses tangermeme's function; a model's
+  hooks were not called before.
+* The fast paths of ``deep_lift_shap`` and ``pisa`` are compared with tangermeme's as soon as
+  the first sequences are done, rather than after all of them, and stop there if the two
+  disagree.
+* Without ``hypothetical``, both hold one copy of the attributions rather than two, unless
+  the product with the input has a wider dtype.
+* The attribution functions, ``saturation_mutagenesis`` and ``variant_effect`` raise a
+  ``TypeError`` that says to pass the model itself when they are given a wrapped one, and
+  take numpy integers for ``group`` and ``channel``.
 
 Variant effects
 ~~~~~~~~~~~~~~~
 
-* :func:`cherimoya.variant_effect.variant_effect` scores the substitutions,
-  insertions and deletions of a VCF or a DataFrame by how much they change
-  the predicted log-counts. An insertion or deletion keeps both flanks, so
-  the two sequences differ in length. For at least 12,288 variants on a GPU
-  it can take a fast path, in which nearby variants share the activations of
-  the reference: 453,748 variants of chromosome 22 took about 3.5 seconds on an
-  H200 with a trained 128-filter model, about 6 times faster than its exact
-  path. The fast path is an approximation. Its relative L2 distance from the
-  exact path's effects had a median of 0.10 and a maximum of 0.19 over 164
-  trained models. Each call
-  measures it on 1,024 variants and falls back to the exact path, with a
-  warning, when it is above 0.25. ``fast=False`` always takes the exact path,
-  whose Triton kernels predict sequences of different lengths in one batch.
-  When the GPU runs out of memory, the fast path halves its batches, up to
-  four times, before it falls back.
-  ``in_window`` must be longer than twice the model's trimming.
+* :func:`cherimoya.variant_effect.variant_effect` scores the substitutions, insertions and
+  deletions of a VCF or a DataFrame by how much they change the predicted log-counts. An
+  insertion or deletion keeps both flanks, so the two sequences differ in length.
+* For at least 12,288 variants on a GPU, it can take a fast path that is an approximation:
+  453,748 variants of chromosome 22 took about 3.5 seconds on an H200, about 6 times faster
+  than the exact path. Each call measures the error and falls back to the exact path, with
+  a warning, when it is above 0.25; ``fast=False`` always takes the exact path.
 
 Training
 ~~~~~~~~
 
 * :func:`cherimoya.training.fit` and ``cherimoya fit`` take ``resume``
-  (``fit_parameters.resume`` in a ``pipeline`` JSON; default false),
-  which rewrites ``{name}.resume.ckpt`` after every epoch and removes it
-  when the run finishes. The file holds the live and EMA weights, the
-  optimizer and learning-rate schedule state, the counters, the best
-  validation score and the logs, and when it exists ``fit`` continues
-  from it, so a run on a node that died is continued by running the same
-  command again. Before, a crash restarted the run from epoch 0, because
-  the checkpoints hold only the EMA weights (#53). The default writes the
-  same files as before, and ``Cherimoya.load`` does not read the resume
-  file.
-* ``cherimoya fit`` holds less host memory, which grows with the number
-  of signal tracks: with 1,024 bigWigs, 1,000 training peaks, 2,000
-  negatives and 600 validation and 600 test loci its peak fell from
-  40.1 GB to 31.1 GB. ``PeakGenerator`` dropped the count outliers by
-  boolean indexing, which held a second copy of the peak signals while
-  the first was alive; it now moves the kept rows forward in place. The
-  evaluation after training ran while the training dataset and the
-  validation tensors were still alive, so its own arrays stacked on
-  them; ``fit`` now releases them first, along with the validation
-  negatives it kept after joining them to the peaks. The training
-  examples and their order are unchanged.
-* :func:`cherimoya.training.fit` with ``num_workers`` of 1, the default,
-  makes the training batches in a thread rather than in another process,
-  which had to pass each batch back. It uses up to four CPU threads. With
-  256 signal tracks, the steps of a bfloat16 fit on an H200 took 11 to 15 ms
-  rather than 21 to 25, and 9.5 rather than 15.5 with the signals in
-  ``uint16``. With 1 or 64 tracks they take the same time as before. The examples and their order are the same. A
-  dataset other than :class:`cherimoya.io.PeakNegativeSampler` itself still
-  gets a process.
-* With ``devices`` above 1, the ranks other than 0 release their copy
-  of the training and validation tensors when training ends. They
-  returned before the release above, and their processes stay alive
-  while rank 0 evaluates, so each held its full copy through rank 0's
-  evaluation: 21.1 GB for rank 1 with 1,024 bigWigs and 2 devices, now
-  2.6 GB.
-* Validation takes its measures one batch at a time and keeps only what
-  each row contributes, rather than the logits of the whole validation
-  set, and ``cherimoya evaluate`` predicts and scores the loci a whole
-  number of batches at a time, taking the profile measures over slices
-  of at most 256 MB of logits. Neither holds a copy of the predicted
-  profiles as large as the observed signal any longer. The values they
-  report are unchanged, bit for bit. With 1,024 bigWigs the peak host
-  memory of a ``cherimoya fit`` run went from 31.2 to 23.7 GB, and with
-  256 bigWigs and 3,600 test peaks from 17.0 to 7.4 GB.
-* Validation takes each batch's measures over slices of at most 64 MB
-  of logits, rather than over the whole batch. When training on a CPU, with
-  1,024 bigWigs and batches of 64, the rise in host memory while a batch
-  is scored went from about 2.1 to 0.7 GB, and the values it reports are
-  unchanged, bit for bit.
-* Validation computes its measures on the device the model is on, rather
-  than on the CPU. On an H200, a batch of 64 with 256 tracks takes 6.7 ms
-  rather than 236, and one with 1,024 tracks 20 ms rather than 531. On a
-  GPU, the validation count Pearson, which chooses the saved checkpoint,
-  is unchanged for signals of whole numbers that sum to less than
-  2\ :sup:`24` in each track of a locus. It can differ by floating-point
-  rounding for other signals, such as normalized ones, as the count MSE
-  can for every signal and the profile measures can with
-  ``dtype="float32"``. With ``"bfloat16"`` or ``"float16"`` the profile
-  measures are taken in float32, as the training loss is, so
-  ``Validation MNLL`` and ``Validation Profile Pearson`` are not
+  (``fit_parameters.resume`` in a ``pipeline`` JSON; default false), which rewrites
+  ``{name}.resume.ckpt`` after every epoch, so that running the same command again continues
+  a run that died. Before, a crash restarted the run from epoch 0 (#53).
+* ``signals`` and ``controls`` take figwig files, in :func:`~cherimoya.io.PeakGenerator`,
+  ``cherimoya fit``, ``cherimoya evaluate`` and ``cherimoya pipeline``, alone or mixed with
+  bigWigs. A file's path gives every track in it, and ``"<file>#<track>"`` gives one track.
+  The ``figwig`` requirement is now 0.4.0.
+* ``signal_dtype`` and ``control_dtype``, in :func:`~cherimoya.io.PeakGenerator`,
+  ``fit_parameters`` and the ``cherimoya evaluate`` JSON, set the dtype that the signals and
+  controls are held in. The default, ``"auto"``, takes the narrowest that holds every value
+  for figwig files and float32 for the others, and values that a dtype cannot hold are
+  capped or rounded, with a warning. :func:`~cherimoya.training.fit` and
+  :func:`~cherimoya.performance.calculate_performance_measures` take signals of any dtype.
+  The ``tangermeme`` requirement is now 1.8.0.
+* ``cherimoya fit`` and ``cherimoya evaluate`` hold less host memory, with the same results.
+  With 1,024 bigWigs the peak of a fit went from 40.1 to 23.7 GB. Holding them in
+  ``"uint16"`` rather than float32 lowers it further, from 22.1 to 11.9 GB on a CPU. With ``devices`` above 1, the other processes
+  release their data when training ends.
+* Training on a GPU takes about a quarter to a third less time per step and about a quarter
+  of the memory. For the default model on an H200, at a batch size of 64 with
+  ``compile_mode="default"``, a forward and backward went from 12.8 to 8.7 ms in float32 and
+  from 7.5 to 4.9 ms in bfloat16. Gradients differ from the previous ones by floating-point
+  rounding. Blocks with hooks, replaced layers, more than 256 filters or fewer than 16 run
+  as before.
+* On a GPU, new kernels for the fused convolution and normalization and a Muon step that
+  takes the matrices of one shape together make the steps faster still. The Muon step took
+  1.6 ms less for the default model on an H200.
+* With several signal tracks, training steps are faster. The loss scores all groups of one
+  size together, a profile head of more than 13 output channels covers only the positions
+  that the output reads, and with ``num_workers`` of 1, the default, a thread makes the
+  batches rather than another process. Training results differ by floating-point rounding;
+  the examples and their order do not change.
+* Validation computes its measures on the device of the model, which takes 6.7 ms rather than
+  236 for a batch of 64 with 256 tracks on an H200. The count Pearson that chooses the
+  checkpoint can differ by floating-point rounding for signals that are not whole numbers.
+* With ``dtype`` of ``"bfloat16"`` or ``"float16"``, the profile measures of the validation
+  are taken in float32, so ``Validation MNLL`` and ``Validation Profile Pearson`` are not
   comparable with earlier logs.
-* When any signal group has more than one channel, the loss scores all
-  groups of one size together, rather than one group at a time, and no
-  longer makes the CPU wait for the GPU at each step. On an H200, the loss
-  and its backward for a batch of 64 take 0.32 ms rather than 1.29 with 8
-  stranded pairs and 0.48 ms rather than 20.1 with 128. The values differ
-  by floating-point rounding.
-* When training on a GPU, a profile head that runs as a convolution, as
-  it does above 13 output channels, covers only the positions the output
-  reads, 1,074 of 2,114 by default. On an H200, the forward and backward
-  of the default model at batch 64 in float32, compiled, take 9.9 ms
-  rather than 11.0 with 16 tracks and 12.8 rather than 16.4 with 256.
-  Training results differ by floating-point rounding. Evaluation mode,
-  passes without gradients and the CPU still convolve every position, so
-  the predictions and attributions of a model in evaluation mode do not
-  change.
-* ``signal_dtype`` and ``control_dtype``, in
-  :func:`~cherimoya.io.PeakGenerator`, ``fit_parameters`` and the
-  ``cherimoya evaluate`` JSON, set the dtype the signals and controls are
-  read into and held in, float32 for every signal before. The default for
-  both, ``"auto"``, holds signals that all come from figwig files in the
-  narrowest dtype that holds every value of their tracks, up to float32,
-  and any others, bigWigs among them, in float32. The bigWigs are read straight into the
-  dtype, batches reach the device in it, and each batch, or slice of the
-  validation set, becomes float32 where it is used. With 1,024 bigWigs,
-  1,000 training peaks, 2,000 negatives and 600 validation and 600 test
-  loci, the peak host memory of ``cherimoya fit`` on a CPU went from 22.1
-  GB to 11.9 GB with ``"uint16"`` and 6.9 GB with ``"uint8"``, and the
-  model, logs and performance files were identical to float32's. Values
-  the dtype cannot hold are capped or rounded, with a warning.
-  :func:`~cherimoya.training.fit` and
-  :func:`~cherimoya.performance.calculate_performance_measures` take
-  signals of any dtype. The ``tangermeme`` requirement is now 1.8.0,
-  whose ``extract_loci`` reads into a given dtype.
-* ``signals`` and ``controls`` take figwig files, in
-  :func:`~cherimoya.io.PeakGenerator`, ``cherimoya fit``, ``cherimoya
-  evaluate`` and ``cherimoya pipeline``, alone or mixed with bigWigs. A
-  file's path gives every track in it, pairing the strands it records,
-  and ``"<file>#<track>"`` gives one track. A file with more than one
-  track raised a ``ValueError`` before, since each path was counted as one
-  channel. The ``figwig`` requirement is now 0.4.0. ``cherimoya
-  pipeline`` checks that each named track is in its file before it starts.
-
-* A model that was made inside ``torch.inference_mode()`` and then moved to
-  another device, or converted to another dtype, outside of it works like
-  any other. Switching it to evaluation mode raised ``RuntimeError:
-  Inference tensors do not track version counter``.
-* Predictions and training steps on a GPU work for batches with more than
-  2\ :sup:`31` values per tensor, the number of sequences times the
-  length times the number of filters: more than 7,936 sequences of 2,114
-  bp with 128 filters. The hidden layer of a training step is wider, so
-  training reached the limit at smaller batches. The kernels computed
-  positions in 32 bits, which wrapped to addresses before the tensor.
-  That crashed with an illegal memory access or, where PyTorch already
-  held that memory, overwrote other tensors without an error. Results and
-  speed at smaller batches are unchanged.
-* Repeated GPU passes over the same input in one process now give the same
-  bits. The training kernels added each chunk's normalization statistics
-  with atomic adds, in whatever order the chunks finished, so the mean
-  could change in its last bit, and TF32 could turn that into a change of
-  about 1e-5 in a linear layer's gradient. Each chunk now stores its sum
-  and the sums are added in a fixed order. This costs the forward pass
-  about 3.5% of its throughput, the median over 12 trained models at three
-  precisions on an H200. Runs in
-  separate processes can still differ; see :ref:`what a seed fixes
-  <reproducibility>`.
-* Training steps are 3% to 9% faster with 128 and 256 filters on an H200
-  with ``compile`` on, from new Triton kernels for the fused convolution
-  and normalization. The forward and backward of that operation alone take
-  8% to 25% less time and allocate 32% to 47% less memory; the peak memory
-  of a step is unchanged. They run for float32, bfloat16 and float16
-  inputs when the number of filters is a multiple of 8 from 40 to 256 and
-  that number times the length is a multiple of 16, except under Triton
-  3.8, and return the same bits as the previous kernels do at the same
-  ``num_warps``, checked with Triton 3.5, 3.6, 3.7 and 3.9. The previous
-  kernels chose ``num_warps`` by timing, so two processes could round
-  differently; the new ones fix it. An H200 runs an extra kernel at large
-  dilations, with the same bits.
-* Training on a GPU takes about a quarter to a third less time per step
-  and about a quarter of the memory. For the default model on an H200, at
-  a batch size of 64 with ``compile_mode="default"``, a forward and
-  backward went from 12.8 ms to 8.7 ms in float32 and from 7.5 ms to 4.9
-  ms in bfloat16, and its peak memory from 3.9 GB to 1.1 GB and from 2.0
-  GB to 0.6 GB. In training mode each block now runs as one function that
-  keeps only its input for the backward, and the stem and the profile head
-  run as matrix products when there are at most 13 output channels.
-  Gradients differ from the previous ones by floating-point rounding.
-  Blocks with hooks, replaced submodules, more than 256 filters or fewer
-  than 16 run as before, as does evaluation mode, so existing models'
-  predictions and attributions do not change.
-* A second derivative through a Cheri Block on a GPU now raises an error,
-  in training and in evaluation mode. It was inaccurate before, without a
-  warning, because the backward of the fused convolution and
-  normalization is not itself differentiable. The CPU path gives correct
+* Repeated GPU passes over the same input in one process give the same bits. Runs in separate
+  processes can still differ; see :ref:`what a seed fixes <reproducibility>`.
+* A second derivative through a Cheri Block on a GPU raises an error, in training and in
+  evaluation mode. It was inaccurate before, without a warning. The CPU path gives correct
   second derivatives.
-* On a GPU, ``cherimoya fit`` orthogonalizes the projection matrices of
-  one shape together in its Muon step, rather than one at a time. A step
-  of the default model at a batch size of 64 on an H200 went from 10.5 to
-  8.9 ms in float32 and from 6.9 to 5.3 ms in bfloat16, with
-  ``compile_mode="default"``. The weights after 40 steps had the same bits
-  as before on an H200; other GPUs could round differently. Checkpoints of
-  either version resume in the other, and training on a CPU gives the same
-  bits as before.
-* Fits on a GPU no longer stop with ``operation failed due to a previous
-  error during capture``. Every validation recorded new CUDA graphs, because
-  the weights that the inference kernels read moved in memory, and a
-  recording failed if Python's garbage collector freed a compiled kernel
-  during it. These weights now keep their place between epochs, and the
-  collector does not run during a compiled forward or its backward.
-* ``fit`` raises an error when the model predicts NaN or infinite counts
-  after an epoch. A NaN correlation counted as 0, so without negatives in
-  the validation set a run that diverged in its first epoch saved NaN
-  weights as the best model and trained to the end. It also raises when the validation signal has NaN or infinite values, and
-  warns when the validation set has fewer than three peaks, for which the
-  correlation that chooses the checkpoint is not meaningful.
-* A ``fit``, or a ``pipeline`` on one device, stopped by SIGTERM while
-  training exits with code 143 and says so. When the main process alone
-  received the signal it exited with 0 and no message, so workflow managers
-  took the run as finished.
-* ``fit`` with ``resume=True`` and one epoch finishes. It raised
-  ``FileNotFoundError`` after training, before the CLI's evaluation.
-* A model fit with ``loss_weights`` can be fit again without them, and a
-  model whose ``lw0`` does not require a gradient can be fit, with both
-  ``lw0`` and ``lw1`` fixed. Both raised ``AttributeError`` in the first
-  training step.
-* ``fit`` creates the folder of the model's name when it does not exist,
-  rather than failing after the first epoch.
+* Predictions and training steps on a GPU work for batches with more than 2\ :sup:`31` values
+  per tensor, which is more than 7,936 sequences of 2,114 bp with 128 filters. They crashed
+  or, without an error, overwrote other tensors.
+* Fits on a GPU no longer stop with ``operation failed due to a previous error during
+  capture``.
+* A model that was made inside ``torch.inference_mode()`` and then moved to another device, or
+  converted to another dtype, outside of it works like any other. Switching it to evaluation
+  mode raised a ``RuntimeError``.
+* ``fit`` raises an error when the model predicts NaN or infinite counts after an epoch, where
+  a run that diverged could save NaN weights as the best model. It also raises when the
+  validation signal has NaN or infinite values, and warns when the validation set has fewer
+  than three peaks.
+* A ``fit``, or a ``pipeline`` on one device, stopped by SIGTERM while training exits with
+  code 143 and says so. It could exit with 0 and no message, so workflow managers took the run
+  as finished.
+* ``fit`` with ``resume=True`` and one epoch finishes. It raised ``FileNotFoundError`` after
+  training, before the CLI's evaluation.
+* A model fit with ``loss_weights`` can be fit again without them, and a model whose ``lw0``
+  does not require a gradient can be fit, with both ``lw0`` and ``lw1`` fixed. Both raised
+  ``AttributeError``.
+* ``fit`` creates the folder of the model's name when it does not exist, rather than failing
+  after the first epoch.
 
 Prediction
 ~~~~~~~~~~
 
-* Predictions on a GPU under ``torch.no_grad()`` are faster. For the
-  default model on an H200 with ``compile_mode="default"``, a batch of 64
-  went from 2.65 to 1.37 ms in float32 and from 1.90 to 1.16 ms in
-  bfloat16, and a batch of 512 from 17.8 to 9.4 ms and from 12.9 to 7.7
-  ms. Peak memory in float32 fell from 232 to 166 MiB at a batch of 64;
-  in bfloat16 it is about the same. The stem and its GELU are one kernel,
-  the profile head is a matrix product over the positions the model
-  returns when there are at most 13 output channels, the last block
-  computes only the rows the heads read, and each block makes two passes
-  over the GPU rather than three. Above 128 filters, the blocks add the
-  MLP's output to the residual rather than holding both. An H200 skips
-  the autotuning of the blocks' kernels, which took most of the first
-  call.
-* Predictions on a CPU without gradients are faster in float32. At a batch
-  size of 64 and 2,114 bp, the default model took 5.0 ms per sequence with 16
-  threads, where it took 10.0 compiled and 20.9 with ``compile=False``, and
-  15.9 ms with 4 threads, where it took 27.2 and 39.9. They no longer wait
-  for ``torch.compile``, which took about 5 seconds. The blocks run on a few
-  sequences at a time and reuse their buffers; new ones came from the
-  operating system for every operation. Predictions change by floating-point
-  rounding, and models with hooks on their layers or replaced layers run as
-  before.
-* The predictions of existing models change by floating-point rounding.
-  Over 50 trained models in float32, the error against float64 is 1.00
-  times the previous one in the median for the profile logits and 1.01
-  times for the log-counts, and at most 1.14 and 1.59 times. Under
-  bfloat16 autocast the medians are 0.79 and 1.00 times, and the largest
-  ratios 1.21 and 1.20.
-* The ``state_dict`` of a model with bfloat16 weights has the same keys in
-  evaluation mode as in training mode. Each block added ``_w1_eval_bf16``.
-* A copy of a compiled model, from ``copy.deepcopy``, runs its own weights.
-  It ran the original's, so editing the weights of the copy did not change
-  its predictions, with the default of ``compile=True``. In evaluation mode
-  on a GPU, a copied block could also use the original's cached weights after
-  as many in-place edits as the original had seen, compiled or not.
-* A model whose ``blocks`` are not :class:`cherimoya.CheriBlock`, as
-  :doc:`architecture` describes, runs in evaluation mode. It raised
-  ``AttributeError``, also in the first validation of ``fit``. A
-  ``CheriBlock`` inside another module uses its current weights after an
-  in-place edit, as those directly in ``blocks`` do.
+* Predictions on a GPU under ``torch.no_grad()`` are faster. For the default model on an H200
+  with ``compile_mode="default"``, a batch of 64 went from 2.65 to 1.37 ms in float32 and from
+  1.90 to 1.16 ms in bfloat16.
+* Predictions on a CPU without gradients are faster in float32 and do not wait for
+  ``torch.compile``. The default model took 5.0 ms per sequence with 16 threads, where it took
+  10.0 compiled and 20.9 with ``compile=False``. Models with hooks on their layers or
+  replaced layers run as before.
+* The predictions of existing models change by floating-point rounding. Over 50 trained models
+  in float32, the error against float64 is about the same as before in the median, and at
+  most 1.14 times as large for the profile logits and 1.59 times for the log-counts.
+* The ``state_dict`` of a model with bfloat16 weights has the same keys in evaluation mode as in
+  training mode. Each block added ``_w1_eval_bf16``.
+* A copy of a compiled model, from ``copy.deepcopy``, runs its own weights. It ran the
+  original's, so editing the weights of the copy did not change its predictions. In evaluation
+  mode on a GPU, a copied block could also use the original's weights, compiled or not.
+* A model whose ``blocks`` are not :class:`cherimoya.CheriBlock` runs in evaluation mode, where
+  it raised ``AttributeError``, also in the first validation of ``fit``. A ``CheriBlock``
+  inside another module uses its current weights after an in-place edit.
 
 Command line
 ~~~~~~~~~~~~
 
-* ``cherimoya detect-shift`` measures the read shift a BAM or fragment
-  file already carries and prints it as JSON: the symmetry axes of the
-  base profile around plus-strand starts and minus-strand ends, and the
-  strand offset, whose negative is ``pos_shift + neg_shift``. ``--assay
-  atac`` names the shift ``none``, ``+4/-4`` or ``+4/-5``; ``--assay
-  dnase`` names it ``none`` or ``0/+1``. ``pysam`` is now a direct
-  dependency.
+* ``cherimoya detect-shift`` measures the read shift that a BAM or fragment file
+  already carries and prints it as JSON. ``--assay atac`` and ``--assay dnase`` name the
+  shift. ``pysam`` is now a direct dependency.
 * ``cherimoya pipeline`` samples its negatives with ``random_state``, and
   ``cherimoya negatives`` takes ``--random_state``, 0 by default. The sample
   was not seeded, so two runs of one JSON trained on different negatives, and
   ``fit_parameters.resume`` refused to continue when their number changed.
 * The negatives of a pipeline with several peak files are matched to the
   peaks of all of them, and avoid them. Only the first file was used.
-* A ``*_parameters`` section of a pipeline JSON may hold only the keys to
-  change. The others take the values that ``cherimoya pipeline-json`` writes.
-  They could take the pipeline's instead, such as a fit batch size of 512
-  rather than 64. A key that has a value there, such as ``n_filters``, is
-  therefore not read from the top level of the JSON. Leaving out ``chroms``
-  or ``loci`` raised ``KeyError`` after training.
+* A ``*_parameters`` section of a pipeline JSON may hold only the keys to change. The
+  others take the values that ``cherimoya pipeline-json`` writes, where they could take the
+  pipeline's instead, such as a fit batch size of 512 rather than 64. A key that has a
+  value there, such as ``n_filters``, is therefore not read from the top level of the JSON.
+  Leaving out ``chroms`` or ``loci`` raised ``KeyError`` after training.
 * ``null`` in a section of a pipeline JSON is passed on for ``test_chroms``,
   ``chroms``, ``min_total_steps``, ``num_threads``, ``group``, ``n_loci`` and
   ``warning_threshold``, where it is a setting. It was dropped, so
@@ -367,25 +181,18 @@ Command line
 * A pipeline whose ``name`` or folder has a space runs TF-MoDISco, which
   failed after training, and ``modisco_motifs_parameters.verbose`` can be
   false when the pipeline's is true.
-* The files that a section of a pipeline JSON names reach the steps that read
-  them. The seqlet step reads the ``ohe_filename``, ``attr_filename``,
-  ``idx_filename`` and ``loci`` of ``attribute_parameters``, and the
-  annotation step the ``output_filename`` of ``seqlet_parameters``, unless
-  their own sections name others. The steps after the fit use the model that
-  the ``name`` of ``fit_parameters`` gives. They read the files that the
-  pipeline names by default, so such a run failed after training or
-  attribution, used files left there by an earlier run, or gave the seqlets
-  the coordinates of other loci when both lists had the same length.
+* The files that a section of a pipeline JSON names, and the model that the ``name`` of
+  ``fit_parameters`` gives, reach the later steps that read them, unless their own sections
+  name others. Such a run failed after training or attribution, used files left there by an
+  earlier run, or could give the seqlets the coordinates of other loci.
 * The commands that read a JSON warn about a key that no command reads, and
   name the closest one that is read. They raise an error for a number or a
   boolean in quotes, and take ``1e5`` for a whole number.
-* ``cherimoya pipeline`` checks more before it runs anything: a GPU if
-  ``device`` is one, the programs that its steps call, the windows, the
-  chromosome splits, and that the peaks have loci on the chromosomes of the
-  fit and attribution steps. It makes the folder in ``name`` if there is none.
-  The input files named in the sections of the steps that will run must exist
-  too, unless an earlier step makes them, rather than only those at the top
-  level of the JSON.
+* ``cherimoya pipeline`` checks more before it runs anything: a GPU if ``device`` is one,
+  the programs that its steps call, the windows, the chromosome splits, that the peaks have
+  loci on the chromosomes of the fit and attribution steps, and the input files named in
+  the sections of the steps that will run. It makes the folder in ``name`` if there is
+  none.
 * ``num_threads`` holds for ``cherimoya fit`` with ``devices`` above 1. Lightning
   replaced it with each process's share of the machine's cores.
 * ``cherimoya pipeline``, ``fit`` and ``evaluate`` say that ``signals`` must be

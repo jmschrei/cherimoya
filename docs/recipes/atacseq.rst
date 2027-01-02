@@ -1,39 +1,32 @@
 Recipe: ATAC-seq
 ================
 
-This recipe trains an unstranded Cherimoya model on paired-end
-ATAC-seq, applying the standard +4 / −4 fragment shift to match the
-Tn5 insertion offsets. ATAC-seq is typically modeled as a single
-unstranded output track.
-
-
-Inputs
-------
-
-* Reference genome FASTA (e.g. ``hg38.fa``).
-* A BAM file of aligned ATAC-seq paired-end reads, **or** a BED/TSV
-  fragment file.
-* A motif database in MEME format.
-* Optional: a BED of peak coordinates. If not provided, MACS3 will
-  call peaks.
-* Optional: a BED of negative coordinates. If not provided, we will
-  automatically identify GC-matched negatives.
+Trains an unstranded model of paired-end ATAC-seq, whose reads are shifted by +4 / −4 bp.
 
 
 About the +4 / −4 shift
 -----------------------
 
-``pos_shift`` and ``neg_shift`` default to 0, so pass them here, and
-don't double-shift: if the input is already shifted, use zero.
-``cherimoya detect-shift -i atac.bam -s hg38.fa`` reports which shift a
-file carries (see :doc:`../cli`). This idea was introduced with the
+Tn5 cuts the two strands a few bases apart, so the ends of the reads on the two strands
+lie to either side of the center of an insertion. Shifting + strand reads by +4 bp and -
+strand reads by -4 bp puts them on the same base. This idea was introduced with the
 ChromBPNet model.
+
+The shifts default to 0, so give them here, unless the reads in the file have been
+shifted already. This reports which shift a file carries (see :doc:`../cli`):
+
+.. code-block:: bash
+
+   cherimoya detect-shift -i atac.bam -s hg38.fa
+
+For a verdict of ``+4/-4``, leave out ``-ps`` and ``-ns``. For ``+4/-5``, the strands are
+still a base apart: use ``-ps 0 -ns 1``.
 
 
 Generate the pipeline JSON
 --------------------------
 
-For a paired-end BAM:
+For a paired-end BAM that has not been shifted:
 
 .. code-block:: bash
 
@@ -45,18 +38,13 @@ For a paired-end BAM:
        -o atac.pipeline.json \
        -ps 4 -ns -4 -u -pe
 
-Flag-by-flag:
+* ``-ps 4 -ns -4``: the shift of the + and - strand reads.
+* ``-u``: one unstranded track.
+* ``-pe``: MACS3 reads the file as paired-end. Leave it out for single-end reads.
+* Add ``-p peaks.narrowPeak`` if you have peaks.
 
-* ``-ps 4`` / ``-ns -4`` — Tn5 shift on plus and minus ends.
-* ``-u`` — unstranded output (single signal track).
-* ``-pe`` — paired-end. Causes MACS3 to use ``BAMPE`` file format
-  rather than ``BAM``.
-
-If your input is already a fragments TSV/BED (e.g. from
-``snap-atac``, ``CellRanger``, or a custom ``samtools`` pipeline),
-pass the fragment file with ``-i``, add ``-f`` to indicate that the
-file is a fragment file, and drop ``-pe``; ``figwig bam2bw`` detects
-the file extension and handles the fragment file format.
+For a fragment file (BED or TSV), such as Cell Ranger writes, use ``-f`` in place of
+``-pe``, and check with ``detect-shift`` whether it has been shifted.
 
 
 Run the pipeline
@@ -66,40 +54,18 @@ Run the pipeline
 
    cherimoya pipeline -p atac.pipeline.json
 
-The steps mirror the ChIP-seq recipe, with these differences:
-
-* MACS3 runs without a control file and with format ``BAMPE`` (or
-  ``FRAG`` for fragment-file input).
-* ``figwig bam2bw`` is invoked with the ``-u`` (unstranded) and ``-ps 4
-  -ns -4`` flags, plus ``-f`` for fragment-file input, producing a
-  single ``atac_experiment.bw`` rather than ``+.bw`` / ``-.bw`` pair.
-* The trained Cherimoya model has ``signal_groups=[1]`` (one
-  unstranded group) and ``n_control_tracks=0``.
-* Attribution, seqlet calling, TF-MoDISco, and marginalization run
-  the same way they do for ChIP-seq.
+:doc:`../tutorials/cli_pipeline` lists the steps and their outputs. The signal is one
+bigWig, ``atac_experiment.bw``, and the model has one unstranded signal group
+(``signal_groups=[1]``) and no control tracks. Look at ``count_pearson`` in
+``atac_experiment.test.performance.tsv`` first (see :ref:`how to read it <metrics>`).
 
 
-ATAC-seq peak counts can be noisier
------------------------------------
+Notes
+-----
 
-ATAC-seq peaks span a wider range of summit heights than TF ChIP-seq.
-The ``PeakGenerator`` filter drops peaks above ``1.2 ×`` the 99th
-percentile of summed counts, which removes the extreme outliers. One
-parameter is worth checking after a first training run:
-
-* ``fit_parameters.max_jitter`` — the default of 500 bp randomly
-  shifts peak centers each epoch, which improves training-set
-  diversity; ATAC-seq peaks are typically wide enough to tolerate
-  this. The loader extracts ``in_window + 2 * max_jitter`` bp around
-  each peak, so a shift never cuts into the flank between
-  ``in_window`` and ``out_window``.
-
-
-Outputs
--------
-
-See the "Outputs" table in :doc:`../tutorials/cli_pipeline`. ATAC-seq
-runs produce one unstranded bigWig (``atac_experiment.bw``) rather
-than a stranded pair, and the model has a single profile track. The
-HTML reports under ``atac_experiment_modisco/`` and
-``atac_experiment_marginalize/`` are the same format as ChIP-seq.
+* The heights of ATAC-seq peaks vary more than those of a TF ChIP-seq. The most extreme
+  peaks are left out of the training; see
+  :doc:`the filter for outliers <../multi_task>`.
+* ``fit_parameters.max_jitter`` shifts the peaks by up to 500 bp in training, which suits
+  the wide peaks of ATAC-seq. The loader reads the wider window that this needs, so a
+  shift never leaves part of the input or output empty.

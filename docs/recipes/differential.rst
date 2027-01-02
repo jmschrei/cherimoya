@@ -1,32 +1,17 @@
 Recipe: Differential / Conditional Analysis
 ===========================================
 
-This recipe covers comparing two (or more) conditions — treated vs.
-control, knockout vs. wildtype, time point A vs. B. The standard
-pattern in Cherimoya is to train one model per condition, then
-compare their predictions on a shared set of loci. This is simpler
-to set up than a single multi-output model and gives cleaner
-attribution and marginalization results.
-
-If you have only a single condition, use the assay-specific recipe
-(:doc:`chipseq_tf`, :doc:`atacseq`, or :doc:`dnaseq`) instead.
-
-
-Inputs
-------
-
-* Reference genome FASTA.
-* Per-condition signal BAMs (with replicates pooled or treated as
-  separate ``-i`` files).
-* Per-condition control BAMs (for ChIP-seq) or none (for ATAC/DNase).
-* A motif database in MEME format.
+Compares two or more conditions, such as treated and control, or knockout and wildtype, by
+training one model for each and comparing their predictions on the same loci. For a single
+condition, use the recipe of its assay (:doc:`chipseq_tf`, :doc:`atacseq` or
+:doc:`dnaseq`).
 
 
 Step 1: train one model per condition
---------------------------------------
+-------------------------------------
 
-Generate one pipeline JSON per condition and run them (see
-:doc:`../cli`):
+Make a pipeline JSON for each condition as in the recipe of the assay, and run both. For
+example, for ChIP-seq:
 
 .. code-block:: bash
 
@@ -45,29 +30,20 @@ Generate one pipeline JSON per condition and run them (see
    cherimoya pipeline -p condA.pipeline.json
    cherimoya pipeline -p condB.pipeline.json
 
-Each run produces a model checkpoint (``condA.torch`` /
-``condB.torch``), per-track bigWigs, attributions, seqlets, and a
-TF-MoDISco report scoped to that condition's peaks.
-
-Use the same ``training_chroms`` / ``validation_chroms`` in both
-JSONs so the held-out evaluation is comparable.
+Keep the training, validation and test chromosomes the same in both, as the defaults are.
+Otherwise there are loci that one model was trained on and the other was not.
 
 
-Step 2: build a shared locus set
---------------------------------
+Step 2: choose the loci
+-----------------------
 
-Decide what regions to compare across. The natural choices, in
-increasing order of conservatism:
+* The **union** of the peaks of both conditions has the gains and the losses, and also the
+  weakest peaks.
+* The **intersection** has only the loci that are peaks in both, and so misses the largest
+  differences.
+* An **annotation**, such as promoters, does not depend on the peak calls.
 
-* **Union** of condition-A and condition-B peaks — catches gains and
-  losses but includes weakly-supported regions.
-* **Intersection** — only regions called as peaks in both
-  conditions; conservative but misses pure gains/losses.
-* **Union over a reference annotation** (e.g. promoters,
-  GENCODE-defined TSSes) — gives a biologically interpretable set
-  that doesn't depend on the peak calls.
-
-A typical union with ``bedtools``:
+The union, with ``bedtools``:
 
 .. code-block:: bash
 
@@ -76,73 +52,64 @@ A typical union with ``bedtools``:
        bedtools merge -i - > shared_loci.bed
 
 
-Step 3: predict from both models on the shared set
---------------------------------------------------
+Step 3: compare the predictions
+-------------------------------
 
 .. code-block:: python
 
-   from cherimoya import Cherimoya
+   from cherimoya import Cherimoya, ControlWrapper
    from tangermeme.io import extract_loci
    from tangermeme.predict import predict
 
-   model_A = Cherimoya.load("condA.torch", device="cuda")
-   model_B = Cherimoya.load("condB.torch", device="cuda")
-   model_A.eval(); model_B.eval()
+   # ControlWrapper gives a model that was trained with controls control tracks of zeros.
+   model_A = ControlWrapper(Cherimoya.load("condA.torch", device="cuda")).eval()
+   model_B = ControlWrapper(Cherimoya.load("condB.torch", device="cuda")).eval()
 
-   X, _ = extract_loci(
+   X = extract_loci(
        sequences="hg38.fa",
        loci="shared_loci.bed",
-       chroms=["chr8", "chr20"],     # the held-out chromosomes used during training
-       in_window=2114, out_window=1000, max_jitter=0,
+       chroms=["chr8", "chr20"],     # chromosomes that neither model was trained on
+       in_window=2114,
        ignore=list('QWERYUIOPSDFHJKLZXVBNM'),
-       return_mask=True,
    )
 
-   y_prof_A, y_counts_A = predict(model_A, X, batch_size=64, device="cuda")
-   y_prof_B, y_counts_B = predict(model_B, X, batch_size=64, device="cuda")
+   _, y_counts_A = predict(model_A, X, batch_size=64, device="cuda")
+   _, y_counts_B = predict(model_B, X, batch_size=64, device="cuda")
 
-   # Differences in log counts (predicted log fold change).
    delta_log_counts = y_counts_B - y_counts_A
+   delta_log_counts = delta_log_counts - delta_log_counts.median(dim=0).values
 
-Loci with large positive ``delta_log_counts`` are predicted to gain
-signal in condition B; large negative values are predicted losses.
+.. important::
+
+   A model predicts the number of reads in its own experiment, so the difference also has
+   the difference in sequencing depth and in the fraction of reads in peaks. The last line
+   subtracts the median over the loci, which assumes that most of them do not change. If
+   they do, estimate the offset from loci that you expect to be constant.
+
+Loci with a large positive value are predicted to have more signal in condition B. To judge
+how large is large, train two models on separate replicates of one condition and compute the
+same difference between them.
 
 
-Step 4: identify differential motifs
-------------------------------------
+Step 4: compare the motifs
+--------------------------
 
-For motif-level differences, run marginalization on both models and
-compare. Each model's pipeline already runs marginalization on its
-own negative loci; to compare directly, run marginalization on a
-**shared** background:
+Run ``cherimoya marginalize`` with each model on the same background sequences and motifs,
+with two JSONs that differ only in ``model`` and ``output_filename``:
 
 .. code-block:: bash
 
    cherimoya marginalize -p marginalize_A.json
    cherimoya marginalize -p marginalize_B.json
 
-with the two JSONs differing only in ``model`` and ``output_filename``,
-but identical in ``loci`` (the shared background) and ``motifs``. The
-delta in per-motif marginalization scores between A and B is a
-direct estimate of which motifs cause the condition-specific signal.
+A motif whose insertion changes the predicted counts in one model and not in the other is a
+candidate for causing the difference. See :ref:`marginalization`. The attributions and the
+TF-MoDISco report of each pipeline show the motifs in the peaks of its own condition.
 
 
-Caveats
--------
+One model for both conditions
+-----------------------------
 
-* **Held-out chromosomes must match.** A model trained with
-  ``chr8``/``chr20`` as validation cannot be compared with one
-  trained with ``chr1``/``chr12`` as validation on common loci —
-  some of those loci were in the second model's training set. Use
-  the same split in both JSONs.
-* **Replicate-to-replicate noise is the floor.** Before treating
-  ``delta_log_counts`` as biological signal, compare to the
-  technical-replicate baseline by training two models on independent
-  replicates of the same condition and computing the same delta.
-  Biological deltas should be larger than the replicate baseline.
-* **The two models share no parameters.** Each model is fit
-  independently and the comparison happens only at prediction time.
-  Multi-output single-model training is possible by passing
-  ``-i condA.bw -i condB.bw`` to one pipeline (Cherimoya treats each
-  signal as a separate output track), but in practice per-condition
-  models give cleaner attribution and motif results.
+A single model can predict both conditions as separate signal groups, which
+:doc:`../multi_task` describes. It trains once, and the two outputs then share every layer
+except the heads.

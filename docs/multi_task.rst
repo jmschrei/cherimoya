@@ -1,43 +1,24 @@
 Multi-task training
 ===================
 
-Cherimoya can predict more than one biological readout from the same
-DNA sequence. A model that emits an unstranded ATAC profile, a
-stranded CTCF binding profile, and a stranded YY1 binding profile —
-all from one shared backbone — is a **multi-task** model. The
-parameter that controls this is called ``signal_groups``.
-
-This page explains what signal groups are, how they shape every part
-of training (sampling, loss, validation metrics, the saved logs), and
-walks through the three configurations users hit in practice:
-
-1. **Unstranded single-task** — one assay, one output channel.
-2. **Stranded single-experiment** — one assay, two output channels
-   that are a strand pair.
-3. **Variably-multitask** — multiple assays, mixing unstranded and
-   stranded.
-
-For the math of the Kendall-Gal loss combiner that ties the two
-loss components together, see :doc:`architecture`. For the
-end-to-end CLI command list, see :doc:`cli`. For assay-specific
-recipes, see :doc:`recipes/chipseq_tf`, :doc:`recipes/atacseq`, and
-:doc:`recipes/dnaseq`.
+A model can predict several experiments from one sequence, such as an
+unstranded ATAC-seq track, a stranded CTCF ChIP-seq pair and a stranded YY1
+pair, with one backbone. The setting for this is ``signal_groups``, which also
+says whether a single experiment is stranded. This page explains what it does
+and gives the settings for three cases: one unstranded experiment, one stranded
+experiment, and several experiments of either kind.
 
 
 What a signal group is
 ----------------------
 
-A **signal group** is one biological modality whose output channels
-share an orientation. An unstranded coverage track (ATAC, DNase, a
-single-strand ChIP) is a single-channel group; a stranded
-``(+, -)`` BPNet-style pair is a two-channel group.
-
-``signal_groups`` is a list of integers, one entry per group, giving
-the number of channels in that group. Some examples:
+A **signal group** is the output channels of one experiment. An unstranded
+track is a group of one channel and a ``(+, -)`` pair a group of two.
+``signal_groups`` lists the number of channels in each group:
 
 .. list-table::
    :header-rows: 1
-   :widths: 25 25 25 25
+   :widths: 20 15 20 45
 
    * - ``signal_groups``
      - Profile channels
@@ -46,87 +27,49 @@ the number of channels in that group. Some examples:
    * - ``[1]``
      - 1
      - 1
-     - Default. One unstranded track (e.g. ATAC).
+     - One unstranded track, such as ATAC-seq. The default.
    * - ``[2]``
      - 2
      - 1
-     - One stranded experiment (e.g. CTCF ChIP). Two profile
-       channels share a single per-locus count.
+     - One stranded experiment, such as a CTCF ChIP-seq.
    * - ``[1, 2]``
      - 3
      - 2
-     - Co-train one unstranded track and one stranded pair (e.g.
-       ATAC + CTCF). Two separate count predictions.
+     - One of each.
    * - ``[1, 2, 2, 1, 2]``
      - 8
      - 5
-     - Co-train five experiments (two unstranded, three stranded
-       pairs).
+     - Two unstranded experiments and three stranded pairs.
 
-The model's profile head emits ``sum(signal_groups)`` output channels
-— one per signal channel. The count head emits ``len(signal_groups)``
-predictions — one per group, so the two strands of a stranded pair
-share a single per-locus count target. That tying matches the
-biology: the total read count for a ChIP experiment is a single
-number per locus, not a per-strand number.
+The strands of a pair share a count prediction because the number of reads of an
+experiment at a locus is one number.
 
-Cherimoya enforces this contract everywhere:
+From Python, give ``signal_groups`` to :class:`~cherimoya.Cherimoya`. The
+commands take the groups from the ``signals`` list, where a string is a group of
+one track and a nested list is a group of several:
 
-* **Data loading**. The grouped form of ``signals`` is what tells the
-  data loader which output channels belong to which biological
-  modality.
-* **Reverse-complement augmentation**. Channels swap *within* each
-  group (unstranded groups stay put, stranded pairs swap ``+`` ↔
-  ``-``); groups never bleed into one another. This is what makes
-  multi-task training actually train rather than scramble itself.
-* **Loss balancing**. Every group contributes exactly one
-  profile-loss term and one count-loss term, regardless of how many
-  channels it has. A stranded TF group with two channels does not
-  outweigh an unstranded ATAC group with one channel.
-* **Validation metrics and best-model selection**. Both the headline
-  profile Pearson and the headline count Pearson are means across
-  groups, not across channels. A detail log (``{name}.detailed.log``)
-  also records the per-group breakdown.
-* **Outlier filtering**. The PeakGenerator computes a 99th-percentile
-  threshold per group and drops a locus if it's an outlier in *any*
-  group, so a high-count TF can't mask outliers in a co-trained
-  low-count ATAC.
+.. code-block:: json
 
-The rest of this page shows how to wire each configuration up.
+   {
+     "signals": [
+       "k562_atac.bw",
+       ["ctcf_k562.+.bw", "ctcf_k562.-.bw"]
+     ]
+   }
+
+A stranded pair has to be nested. ``["ctcf.+.bw", "ctcf.-.bw"]`` is two
+unstranded groups, whose channels would stay in place when an example is reverse
+complemented.
 
 
-Mode 1 — Unstranded single-task
--------------------------------
+One unstranded experiment
+-------------------------
 
-**When to use.** You have a single assay whose coverage is not
-strand-resolved: ATAC-seq, DNase-seq, ChIP-seq with reads pooled
-across strands, MNase-seq, etc. This is the canonical and most
-common case, and it's the default — calling ``Cherimoya()`` with no
-arguments gives you exactly this model.
+For ATAC-seq, DNase-seq, MNase-seq, or ChIP-seq with the strands pooled. The
+model is the default one, with a profile of shape ``(N, 1, out_window)`` and
+counts of shape ``(N, 1)``.
 
-**Shapes.** ``signal_groups=[1]``. One profile channel,
-``(N, 1, out_window)``. One count prediction, ``(N, 1)``.
-
-**Loss.** The profile MNLL and the count MSE each contribute one term;
-Kendall-Gal weights are scalars. Nothing about training differs from
-a classical BPNet-style single-task fit.
-
-Python:
-
-.. code-block:: python
-
-   from cherimoya import Cherimoya
-
-   model = Cherimoya(n_filters=128, n_layers=9).cuda()
-
-   X = ...                                       # (N, 4, 2114) one-hot DNA
-   y_profile, y_counts = model(X)
-   # y_profile.shape == (N, 1, 1000)
-   # y_counts.shape  == (N, 1)
-
-Fit JSON (processed bigWigs already on disk). ``signals`` is a flat
-list of one string — that's exactly what the default
-``signal_groups=[1]`` expects:
+A ``fit`` JSON, from bigWigs:
 
 .. code-block:: json
 
@@ -139,16 +82,7 @@ list of one string — that's exactly what the default
      "controls": null
    }
 
-Run as:
-
-.. code-block:: bash
-
-   cherimoya fit -p atac_k562.fit.json
-
-Pipeline JSON (you have BAMs and want Cherimoya to call peaks,
-convert to bigWig, sample negatives, and train in one command).
-``preprocessing_parameters.unstranded`` is ``true`` so
-``figwig bam2bw`` emits a single ``.bw`` file:
+A ``pipeline`` JSON, from a BAM:
 
 .. code-block:: json
 
@@ -167,57 +101,24 @@ convert to bigWig, sample negatives, and train in one command).
      }
    }
 
-After preprocessing, the pipeline rewrites ``signals`` to
-``["atac_k562.bw"]`` and hands the JSON off to the fit step.
 
+One stranded experiment
+-----------------------
 
-Mode 2 — Stranded single-experiment
------------------------------------
-
-**When to use.** You have a single assay that's strand-resolved and
-you want to predict the ``+`` and ``-`` strand coverage as two
-separate profile channels: TF ChIP-seq (the BPNet convention),
-GRO-seq, PRO-seq, CAGE, CoPRO, NET-seq. The two strands are tied:
-they share a single per-locus count target (because the total read
-count for that experiment is one number per locus, not two), and
-they swap under reverse-complement augmentation as a unit.
-
-**Shapes.** ``signal_groups=[2]``. Two profile channels (channel 0 =
-``+``, channel 1 = ``-``), ``(N, 2, out_window)``. One count
-prediction (the shared per-locus total), ``(N, 1)``.
-
-**Loss.** The group's two strands are scored as a **single joint
-multinomial** — the ``+`` and ``-`` channels are concatenated and one
-``log_softmax`` is taken over the flattened ``channels * length`` — giving
-one per-group profile loss before Kendall-Gal weighting. Normalizing the
-strands together (rather than independently) makes their relative
-magnitude part of the trained objective. This configuration therefore
-contributes one profile-loss term and one count-loss term — the same
-number of loss terms as the unstranded case. The Kendall-Gal weight
-tensors ``lw0`` and ``lw1`` are each shape ``(1,)``.
-
-Python:
+For TF ChIP-seq, PRO-seq, GRO-seq, CAGE and other assays whose strands differ.
+The profile has shape ``(N, 2, out_window)``, the ``+`` strand first, and the
+counts ``(N, 1)``.
 
 .. code-block:: python
 
    from cherimoya import Cherimoya
 
    model = Cherimoya(
-       n_filters=128, n_layers=9,
        signal_groups=[2],            # one stranded (+, -) pair
-       n_control_tracks=2,           # stranded input control
-   ).cuda()
+       n_control_tracks=2,           # a stranded input control
+   )
 
-   X = ...                                       # (N, 4, 2114)
-   X_ctl = ...                                   # (N, 2, 2114)
-   y_profile, y_counts = model(X, X_ctl)
-   # y_profile.shape == (N, 2, 1000)
-   # y_counts.shape  == (N, 1)
-
-Fit JSON (processed bigWigs). The stranded pair is **one group of
-two files** — wrap it in an inner list so the data loader knows
-those two files are strand-paired (and need to swap channels
-together under RC):
+A ``fit`` JSON, from bigWigs:
 
 .. code-block:: json
 
@@ -230,16 +131,8 @@ together under RC):
      "controls": [["input_k562.+.bw", "input_k562.-.bw"]]
    }
 
-Note the **double brackets** around each list of bigWigs. A bare flat
-list ``["ctcf.+.bw", "ctcf.-.bw"]`` would be interpreted as two
-*independent* unstranded tracks (``signal_groups=[1, 1]``), which is
-not what you want for a stranded experiment — the ``+`` / ``-``
-swap on RC depends on knowing the two files are paired.
-
-Pipeline JSON (BAMs). ``preprocessing_parameters.unstranded`` is
-``false``, so ``figwig bam2bw`` emits the ``+`` / ``-`` pair and the
-pipeline rewrites ``signals`` to the nested form above before
-calling fit:
+A ``pipeline`` JSON, from BAMs. As ``unstranded`` is ``false``, the reads become
+a ``+`` / ``-`` pair of bigWigs, which the pipeline groups itself:
 
 .. code-block:: json
 
@@ -256,70 +149,18 @@ calling fit:
    }
 
 
-Mode 3 — Variably-multitask
----------------------------
+Several experiments
+-------------------
 
-**When to use.** You want one model that predicts several
-experiments at once, possibly mixing unstranded and stranded
-modalities. Examples:
-
-* ATAC + one TF (one unstranded group + one stranded pair).
-* DNase + several TFs (one unstranded group + several stranded
-  pairs).
-* A panel of TF ChIP-seq experiments, plus a chromatin
-  accessibility track to share the backbone's representation.
-
-The motivation is parameter sharing: a single backbone can learn
-features useful for every modality simultaneously, and the
-attribution scores it produces can be inspected per modality.
-
-**Shapes.** ``signal_groups`` has one entry per experiment. For
-example, ``[1, 2, 2]`` means one unstranded ATAC track plus two
-stranded TF pairs — 5 profile channels and 3 count predictions:
-``(N, 5, out_window)`` and ``(N, 3)``.
-
-**Loss.** Each group contributes exactly one profile-loss term and
-one count-loss term, regardless of how many channels it has. The
-ATAC group's profile MNLL is the per-length MNLL of its one channel;
-each TF group's profile MNLL is a single multinomial over its ``+``
-and ``-`` strands concatenated (normalized jointly, so the strand
-balance is learned). All three group-level profile losses then get
-weighted by Kendall-Gal uncertainty weights (``lw0`` is shape
-``(3,)``), summed with the per-group count MSEs (also weighted by
-``lw1`` shape ``(3,)``), and that's the total loss. The result is
-that **each modality contributes equally** to the optimization —
-no modality is double-weighted because it happens to be stranded.
-
-This is the configuration where the per-group RC handling is most
-load-bearing: with a mix of unstranded and stranded outputs, the
-naive "reverse channels and length" RC corrupts the cross-modality
-mapping. Cherimoya's per-group permutation keeps each group's
-internal channels swapping independently, and never moves channels
-across group boundaries.
-
-Python:
+For a model that shares one backbone between experiments, such as a panel of TFs
+with an accessibility track. For ATAC-seq and two stranded TFs, the profile has
+shape ``(N, 5, out_window)`` and the counts ``(N, 3)``:
 
 .. code-block:: python
 
    from cherimoya import Cherimoya
 
-   # ATAC (1 channel) + CTCF stranded (2 channels) + YY1 stranded
-   # (2 channels): three groups, five profile channels, three count
-   # predictions.
-   model = Cherimoya(
-       n_filters=128, n_layers=9,
-       signal_groups=[1, 2, 2],
-       n_control_tracks=0,
-   ).cuda()
-
-   X = ...                                       # (N, 4, 2114)
-   y_profile, y_counts = model(X)
-   # y_profile.shape == (N, 5, 1000)
-   # y_counts.shape  == (N, 3)
-
-Fit JSON (processed bigWigs). Each top-level entry of ``signals`` is
-one group; a string is shorthand for a one-channel unstranded group,
-and a nested list is a multi-channel group. Mix freely:
+   model = Cherimoya(signal_groups=[1, 2, 2])
 
 .. code-block:: json
 
@@ -336,45 +177,30 @@ and a nested list is a multi-channel group. Mix freely:
      "controls": null
    }
 
-The order of entries in ``signals`` defines the order of the model's
-output channels: in this example channel 0 is ATAC, channels 1–2 are
-CTCF (+/-), channels 3–4 are YY1 (+/-). Count predictions are in the
-same group order: count 0 is ATAC, count 1 is CTCF, count 2 is YY1.
+The outputs are in the order of ``signals``: channel 0 and count 0 are ATAC,
+channels 1-2 and count 1 are CTCF, and channels 3-4 and count 2 are YY1.
 
-**Attributing one modality.** :class:`~cherimoya.ProfileWrapper` and
-:class:`~cherimoya.LogCountWrapper` take a ``group`` index in the same
-order, so ``group=1`` in this example attributes CTCF alone. Without it,
-``LogCountWrapper`` returns all three counts and ``ProfileWrapper``
-softmaxes all five channels together into one number. In
-``cherimoya attribute`` the same index is the ``group`` key, whose
-default is ``0``.
+.. admonition:: Several experiments from BAMs
+   :class: note
+
+   The pipeline merges all of the files of reads it is given into one
+   experiment, with one set of ``preprocessing_parameters``. For a model of
+   several, make the bigWigs of each first, by running ``figwig bam2bw`` or the
+   pipeline on each, and then give the bigWigs and a file of joint peaks to
+   ``cherimoya fit`` or ``cherimoya pipeline``.
+
+**Attributing one experiment.** The wrappers and the analysis functions take the
+index of a group, and so does the ``group`` key of ``cherimoya attribute``, whose
+default is 0. Without a group, :class:`~cherimoya.LogCountWrapper` returns every
+count and :class:`~cherimoya.ProfileWrapper` combines all of the channels into
+one number.
 
 .. code-block:: python
 
-   from cherimoya import ControlWrapper
-   from cherimoya import LogCountWrapper
-   from cherimoya import ProfileWrapper
+   from cherimoya import ControlWrapper, LogCountWrapper, ProfileWrapper
 
    ctcf_counts = LogCountWrapper(ControlWrapper(model), group=1)
    ctcf_profile = ProfileWrapper(ControlWrapper(model), group=1)
-
-.. admonition:: BAM input for variably-multitask
-   :class: note
-
-   The ``cherimoya pipeline`` BAM-to-bigWig preprocessing step applies
-   a single set of ``preprocessing_parameters`` (``unstranded``,
-   ``fragments``, ``paired_end``, ``pos_shift``, ``neg_shift``) to
-   every input file in one batch. Mixing modalities — for example,
-   paired-end unstranded ATAC alongside single-end stranded ChIP —
-   requires different flag combinations for different inputs, which
-   the pipeline does not support in a single run.
-
-   For a variably-multitask model with BAM inputs, run
-   ``cherimoya pipeline`` separately for each modality (each one
-   uses Mode 1 or Mode 2 above) to produce per-modality bigWigs and
-   peak BEDs, then write the multi-group fit JSON shown above and
-   call ``cherimoya fit`` directly. The pipeline command does
-   not need to be involved in the joint step.
 
 
 .. _figwig-signals:
@@ -403,166 +229,38 @@ files wherever they take bigWigs, and the two can be mixed:
    * - ``["atlas.fw#atac", ["atlas.fw#ctcf.+", "atlas.fw#ctcf.-"]]``
      - The named tracks, grouped as bigWigs would be.
 
-The groups are in the order of the file's tracks, which
-``cherimoya.io.normalize_signal_groups(signals)`` lists. A file with a
-stranded track that is not beside its pair raises a ``ValueError``; name
-its tracks to group them.
+``cherimoya.io.normalize_signal_groups(signals)`` lists the tracks and the
+groups. A file with a stranded track that is not beside its pair raises a
+``ValueError``; name its tracks to group them.
 
-A figwig file records each track's dtype, and ``figwig bam2fw`` and
-``figwig bw2fw`` choose the narrowest that holds the track's values. When
-every signal is from a figwig file, training holds them in the narrowest
-dtype that holds all of the tracks used, so read counts take a half or a
-quarter of the memory they take from bigWigs. See ``signal_dtype`` in
+A figwig file records the dtype of each track, so training can hold read counts
+in less memory than those of bigWigs without being told; see ``signal_dtype`` in
 :doc:`cli`.
 
 
 How signal groups affect training
 ---------------------------------
 
-The grouping decision propagates through the entire training stack.
-The behaviors below are all automatic once ``signal_groups`` is set
-(via the model constructor for Python use, or via the structured
-``signals`` form for CLI use).
+**Reverse-complement augmentation.** When an example is reverse complemented, its
+signal is reversed along the length, and the channels are reversed within each
+group. The one channel of an unstranded group stays in place, the strands of a
+pair swap, and groups never exchange channels.
+:func:`cherimoya.io.channel_permutation_from_groups` gives this permutation. The
+order of the count predictions does not change.
 
-Reverse-complement augmentation
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**Loss.** Each group contributes one profile loss and one count loss with learned
+weights of its own, so a stranded pair does not count twice; see
+:ref:`the loss <loss-design>`.
 
-When ``reverse_complement=True`` (the default), about half the
-training examples are augmented to their reverse complement. The
-input DNA is complemented (ACGT → TGCA) and reversed along the
-length axis. The signal tensor needs a matching transformation:
+**Measures and model selection.** The measures of the log are means over the
+groups, and the checkpoint is chosen by the mean count Pearson. Look at
+``{name}.detailed.log``, which has columns for each group, to see whether one
+experiment fails while the others train well. The columns are described under
+:ref:`the logs <fit-logs>`, and the file of ``cherimoya evaluate``, with a row
+per group, under :ref:`evaluate <cli-evaluate>`.
 
-* The length axis always flips.
-* Each group's channels are reversed *within the group*. For a
-  size-1 unstranded group this is the identity (the channel stays
-  in place); for a stranded ``(+, -)`` pair the two channels swap;
-  for a hypothetical size-3 group the three channels reverse order.
-* Groups never exchange channels with each other.
-
-This is what makes a mixed ``[1, 2]`` model trainable: the ATAC
-channel stays at index 0, and the TF ``+``/``-`` channels swap with
-each other at indices 1 and 2. Without per-group handling, a naive
-"flip the whole channel dimension" RC would scramble ATAC's
-predictions into the TF slots and vice versa on every RC-augmented
-example.
-
-Per-group loss balancing
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-Cherimoya combines profile and count losses with Kendall-Gal
-uncertainty weighting (see :doc:`architecture` for the math), with
-two learnable weight tensors ``lw0`` and ``lw1`` both shape
-``(len(signal_groups),)`` — one uncertainty weight per group on each
-side of the profile / counts split. Concretely:
-
-* Each group's profile MNLL is a single multinomial over that group's
-  channels and length jointly, then weighted by ``lw0``. A stranded
-  pair contributes one profile-loss term (both strands normalized
-  together, so their relative magnitude is trained), exactly the same
-  number of terms an unstranded track contributes.
-* The per-group count MSE is weighted by ``lw1`` directly.
-
-A useful mental model: ``lw0`` and ``lw1`` are *task-level*
-balance knobs. Cherimoya doesn't have separate balance knobs for
-the ``+`` and ``-`` strand of a stranded experiment — they're
-tied, just as they share a count head.
-
-Per-group outlier filtering
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The data loader filters loci whose total counts are above 1.2× the
-99th-percentile total. This threshold is computed **per group**: each
-modality's per-locus sum is compared against that modality's own
-threshold, and a locus is dropped if it's an outlier in any group.
-This matters in multi-task training where one modality (often a TF
-ChIP) can have peaks orders of magnitude larger than a co-trained
-modality (often ATAC). A single global threshold would be dominated
-by the larger modality and would silently let the smaller modality's
-outliers through.
-
-Validation metrics and the two training logs
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Two log files are written every epoch.
-
-``{name}.log`` — the summary log, printed to stdout when
-``verbose=True`` and saved to disk as a tab-separated table. Same
-columns regardless of how many groups the model has, so it stays
-readable for any configuration. The two Pearson columns are means
-across groups:
-
-* **Validation Profile Pearson** is the mean over groups of (mean
-  over channels in that group of profile Pearson).
-* **Validation Count Pearson** is the mean over groups of the
-  per-group count Pearson.
-* **Validation Count Pearson (Peaks+Negatives)**, **Validation Count
-  MSE (Peaks+Negatives)**, **Validation AUROC** and **Validation
-  AUPRC** are means over groups in the same way. They are the only
-  columns computed with the validation negatives, and are empty
-  without them.
-
-Each group contributes one number to each mean, so no modality is
-double-counted because it happens to be stranded.
-
-The two training columns are epoch averages:
-
-* **Training MNLL** is the mean, over every full batch in the epoch,
-  of that batch's profile loss averaged across groups.
-* **Training Count MSE** is the same average of the batch's count
-  loss.
-
-With several devices, the average covers every device's share of each
-batch, so the columns mean the same thing as on one device.
-
-Both are the unweighted mean across groups of the raw per-group loss,
-not the Kendall-weighted sum the optimizer descends, which is what
-makes them comparable to the validation columns beside them. They are
-still measured with the live training weights as those weights change
-through the epoch, while the validation columns are computed once at
-the end of the epoch with the EMA weights, so a small gap between the
-training and validation MNLL is expected even on data the model fits
-well.
-
-``{name}.detailed.log`` — saved to disk only (never printed). Same
-columns as the summary log, plus one ``ProfilePearson_g{i}``, one
-``CountPearson_g{i}``, one ``AUROC_g{i}`` and one ``AUPRC_g{i}``
-column per signal group, for offline per-modality analysis. For a
-model with three groups you get twelve extra columns; for a model
-with three hundred groups you get twelve hundred. Use this file when
-you need to see whether one particular modality is failing while the
-others train fine.
-
-The ``cherimoya evaluate`` performance TSV
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``cherimoya evaluate`` writes a performance TSV
-(``{name}.validation.performance.tsv`` and
-``{name}.test.performance.tsv`` when ``fit`` runs it) with the same
-seven columns as before (``profile_mnll``, ``profile_jsd``,
-``profile_pearson``, ``profile_spearman``, ``count_pearson``,
-``count_spearman``, ``count_mse``), computed on the peaks, followed
-by five computed with the negatives (``all_count_pearson``,
-``all_count_spearman``, ``all_count_mse``, ``auroc``, ``auprc``;
-see :ref:`cli-evaluate`). When the loaded model has more
-than one signal group the file has **one row per group**, in
-``signal_groups`` order — row 0 holds the metrics for the first
-group, row 1 for the second, and so on. Profile metrics are pooled
-the same way the training-time per-group profile Pearson is (mean
-over the group's channels and the evaluated loci); count metrics
-are read out of the per-group ``(n_groups,)`` tensors that
-``calculate_performance_measures`` already produces.
-
-Single-group models still write exactly one data row, whose first
-seven columns are byte-identical to the prior ``.mean()``-of-everything
-format — a single-group model
-trained today and evaluated tomorrow produces the same seven columns
-as the single-group model trained before this grouping change.
-
-There is no group-identifier column. The row order is the contract;
-in a Python consumer, pairing the rows with ``signal_groups`` from
-the model checkpoint identifies each row's modality.
-
-Best-model selection (which epoch's weights get saved as the
-``{name}.torch`` checkpoint) uses the mean-across-groups count
-Pearson — the same scalar shown in the summary log's "Validation
-Count Pearson" column.
+**Outliers.** A peak is left out of the training set when its count in *any*
+group is more than 1.2 times the 99th percentile of that group. A threshold per
+group keeps an experiment with large counts from hiding the outliers of the
+others. Each group can remove its own peaks, so a model of many groups can lose
+many; ``verbose`` prints how many were filtered.
