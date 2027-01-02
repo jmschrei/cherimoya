@@ -201,6 +201,9 @@ Command line
   loci on the chromosomes of the fit and attribution steps, and the input files named in
   the sections of the steps that will run. It makes the folder in ``name`` if there is
   none.
+* ``cherimoya pipeline-json`` writes ``marginalize_parameters.chroms``, which it left out,
+  and ``cherimoya pipeline`` checks before it runs anything that the background sequences
+  have loci on those chromosomes. A genome without hg38's names failed at the last step.
 * ``num_threads`` holds for ``cherimoya fit`` with ``devices`` above 1. Lightning
   replaced it with each process's share of the machine's cores.
 * ``cherimoya pipeline``, ``fit`` and ``evaluate`` say that ``signals`` must be
