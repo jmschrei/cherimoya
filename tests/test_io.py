@@ -10,6 +10,7 @@ import torch
 from cherimoya.io import (PeakGenerator, PeakNegativeSampler,
 	ShardedEpochSampler, normalize_signal_groups, channel_permutation_from_groups,
 	_validate_signal_groups)
+from cherimoya.io import _filter_counts
 from cherimoya.io import _figwig_track
 from cherimoya.io import _open_signals
 from cherimoya.io import _resolve_dtype
@@ -1451,3 +1452,64 @@ def test_peak_generator_picks_each_dtype_from_its_own_tracks(tracks, figwigs):
 		controls=[f + "#ctl"]), signal_dtype="float32").dataset
 	assert dataset.peak_signals.dtype == numpy.float32
 	assert dataset.negative_controls.dtype == numpy.uint16
+
+
+@pytest.mark.parametrize("dtype", ["float32", "uint16"])
+def test_count_limits_are_on_every_track_of_the_first_group(tracks, dtype):
+	"""The limits on a stranded pair are on the sum of its strands, for peaks and
+	negatives, and the later groups have no part in them."""
+
+	tracks = {**tracks, "signals": tracks["signals"][::-1],
+		"signal_dtype": dtype, "max_jitter": 0}
+	everything = PeakGenerator(**tracks).dataset
+	peaks = everything.peak_signals[:, :2].astype("f8").sum(axis=(1, 2))
+	negatives = everything.negative_signals[:, :2].astype("f8").sum(axis=(1, 2))
+	low, high = numpy.quantile(peaks, [0.3, 0.8])
+
+	limited = PeakGenerator(**tracks, min_counts=low, max_counts=high).dataset
+	for name, counts in ("peak", peaks), ("negative", negatives):
+		keep = (counts >= low) & (counts <= high)
+		assert 0 < keep.sum() < len(keep)
+		for array in "sequences", "signals", "controls":
+			array = "{}_{}".format(name, array)
+			numpy.testing.assert_array_equal(getattr(limited, array),
+				getattr(everything, array)[keep])
+
+
+def test_count_limits_on_one_track_are_those_of_extract_loci(tracks):
+	"""The first group here is a single track, next to a stranded pair."""
+
+	tracks = {**tracks, "max_jitter": 0}
+	everything = PeakGenerator(**tracks).dataset
+	counts = everything.peak_signals[:, 0].sum(axis=1)
+	low = numpy.quantile(counts, 0.5)
+	limited = PeakGenerator(**tracks, min_counts=low).dataset
+	numpy.testing.assert_array_equal(limited.peak_signals,
+		everything.peak_signals[counts >= low])
+
+
+def test_loci_outside_the_count_limits_do_not_hold_memory():
+	"""When a limit keeps few of the loci, the tensors are not views of all."""
+
+	sequences, signals = torch.ones(8, 4, 50), torch.zeros(8, 3, 50)
+	signals[5] = 1
+	*kept, mask = _filter_counts([sequences, signals,
+		torch.ones(8, dtype=torch.bool)], 2, 1, None)
+	assert mask.nonzero().tolist() == [[5]]
+	for x in kept:
+		assert (x == 1).all() and len(x) == 1
+		assert x.untyped_storage().nbytes() == x.numel() * x.element_size()
+
+
+def test_count_limits_that_no_locus_meets_raise_an_error(tracks):
+	tracks = {**tracks, "signals": tracks["signals"][::-1]}
+	with pytest.raises(ValueError, match="min_counts"):
+		PeakGenerator(**tracks, min_counts=1e9)
+
+
+def test_loci_outside_the_count_limits_are_reported(tracks, capsys):
+	tracks = {**tracks, "signals": tracks["signals"][::-1], "max_jitter": 0}
+	dataset = PeakGenerator(**tracks, min_counts=28, verbose=True).dataset
+	n = len(tracks["peaks"]) - len(dataset.peak_signals)
+	assert n > 1
+	assert "Filtered Peaks: {}\n".format(n) in capsys.readouterr().out
