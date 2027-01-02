@@ -57,10 +57,14 @@ missing: ...``
 The message lists every local path that does not exist, at the top level of the
 JSON and in the sections of the steps that will run. For a file that the
 pipeline is supposed to make, such as peaks that have not been called yet, set
-the key to ``null`` rather than to the name the file will have. URLs are not
-checked. Neither is a path in a section that starts with ``name``,
-``fit_parameters.name`` or the ``output_filename`` of the seqlet or annotation
-step, which is taken for a file that the pipeline makes.
+the key to ``null`` rather than to the name the file will have. A path in a
+section that starts with ``name``, ``fit_parameters.name`` or the
+``output_filename`` of the seqlet or annotation step is not checked, since it is
+taken for a file that the pipeline makes.
+
+The message also lists URLs for files that have to be local, which are the FASTA
+file, the motifs, the model, bigWigs, figwig files and fragment files. Download
+them first. Whether the other URLs exist is not checked.
 
 
 MACS3 hangs or returns no peaks
