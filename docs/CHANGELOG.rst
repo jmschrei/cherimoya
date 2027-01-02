@@ -189,6 +189,9 @@ Command line
 * ``cherimoya pipeline`` raises an error for BAM or fragment files in several
   groups, which it merged into one track. A flat list of files is still
   merged.
+* ``cherimoya pipeline-json`` writes ``marginalize_parameters.chroms``, which it left out,
+  and ``cherimoya pipeline`` checks before it runs anything that the background sequences
+  have loci on those chromosomes. A genome without hg38's names failed at the last step.
 * A pipeline whose ``name`` or folder has a space runs TF-MoDISco, which
   failed after training, and ``modisco_motifs_parameters.verbose`` can be
   false when the pipeline's is true.

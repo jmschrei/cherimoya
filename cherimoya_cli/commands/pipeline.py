@@ -227,10 +227,10 @@ def _check_steps(parameters, signal_files, control_files):
 
 
 def _check_peaks(parameters):
-	"""Raise an error for peaks that a later step cannot use.
+	"""Raise an error for peaks or background loci that a later step cannot use.
 
-	Attribution would only raise after training. `fit` reports files that are
-	empty."""
+	The steps after the fit would only raise after training. Files that are empty
+	pass, and `fit` reports those that it reads."""
 
 	for name, keys in _model_steps(parameters).items():
 		section = parameters[name]
@@ -240,6 +240,15 @@ def _check_peaks(parameters):
 				{"{}.{}".format(name, key): section[key] for key in keys},
 				summits=name == "fit_parameters" and section["summits"],
 				allow_empty=True)
+	if "marginalize_parameters" in _model_steps(parameters):
+		# Negatives that are yet to be sampled will be on the peaks' chromosomes.
+		settings = {**default_marginalize_parameters, **_extract_set(parameters,
+			default_marginalize_parameters, "marginalize_parameters")}
+		_checks.check_loci(parameters["marginalize_parameters"]["loci"]
+			or parameters["negatives"] or parameters["loci"],
+			settings["sequences"],
+			{"marginalize_parameters.chroms": settings["chroms"]},
+			allow_empty=True)
 	if parameters["negatives"] is None:
 		_checks.check_loci(parameters["loci"], parameters["sequences"],
 			all_chroms=True, allow_empty=True)

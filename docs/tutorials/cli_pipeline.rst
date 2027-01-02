@@ -147,8 +147,7 @@ pipeline JSON:
 * ``attribute_parameters.chroms``: the chromosomes to attribute, which the
   seqlet step then uses too, or ``null`` for all of them.
 * ``marginalize_parameters.chroms``: the chromosomes the background sequences
-  come from, or ``null`` for all of them. A generated JSON does not list this
-  key.
+  come from, or ``null`` for all of them.
 * ``preprocessing_parameters.callpeaks_gsize``: the effective genome size for
   MACS3, ``"mm"`` for mouse, ``"ce"`` for *C. elegans*, ``"dm"`` for fly, or a
   number.

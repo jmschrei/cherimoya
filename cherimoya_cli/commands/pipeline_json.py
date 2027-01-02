@@ -6,6 +6,7 @@ def run(args):
 	import json
 	import copy
 
+	from ..defaults import default_marginalize_parameters
 	from ..defaults import default_pipeline_parameters
 
 	parameters = copy.deepcopy(default_pipeline_parameters)
@@ -23,6 +24,11 @@ def run(args):
 	parameters["preprocessing_parameters"]["neg_shift"] = args.neg_shift
 	parameters["preprocessing_parameters"]["paired_end"] = args.paired_end
 	parameters["preprocessing_parameters"]["scale_factor"] = args.scale_factor
+
+	# Not in the pipeline's defaults, where it would take the place of a `chroms`
+	# at the top level of a JSON that leaves it out of this section.
+	parameters["marginalize_parameters"]["chroms"] = list(
+		default_marginalize_parameters["chroms"])
 
 	with open(args.output, "w") as outfile:
 		outfile.write(json.dumps(parameters, indent=4))

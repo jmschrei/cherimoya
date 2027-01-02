@@ -19,12 +19,15 @@ from figwig import write_bigwig
 from cherimoya import Cherimoya
 from cherimoya_cli import __main__ as cli
 from cherimoya_cli import _checks
+from cherimoya_cli.__main__ import _setup_parsers
 from cherimoya_cli.commands import detect_shift
 from cherimoya_cli.commands import evaluate
 from cherimoya_cli.commands import fit
+from cherimoya_cli.commands import pipeline_json
 from cherimoya_cli.commands import seqlets
 from cherimoya_cli.defaults import default_evaluate_parameters
 from cherimoya_cli.defaults import default_fit_parameters
+from cherimoya_cli.defaults import default_marginalize_parameters
 from cherimoya_cli.defaults import default_pipeline_parameters
 from cherimoya_cli.defaults import default_seqlet_parameters
 from cherimoya_cli.utils import merge_parameters
@@ -412,3 +415,51 @@ def test_output_to_a_file_is_written_line_by_line(tmp_path, monkeypatch):
 			side_effect=lambda args: print("a line")):
 			cli.main()
 		assert (tmp_path / "log").read_text() == "a line\n"
+
+
+@pytest.mark.parametrize("override,message", [
+	({}, None),
+	({"marginalize_parameters": {"chroms": ["chrZ"]}}, "chrZ"),
+	({"marginalize_parameters": {"chroms": None}}, None),
+	({"chroms": ["chrZ"]}, "chrZ"),
+	({"chroms": ["chrZ"], "marginalize_parameters": {"chroms": ["chr8"]}}, None),
+	({"negatives": None}, None),
+	({"negatives": None, "marginalize_parameters": {"chroms": ["chrZ"]}}, "chrZ"),
+	({"negatives": ["8.bed"]}, "chr2"),
+	({"negatives": ["8.bed"], "marginalize_parameters": {"loci": "2.bed"}}, None),
+	({"marginalize_parameters": {"chroms": ["chrZ"], "skip": True}}, None),
+	({"motifs": None, "marginalize_parameters": {"chroms": ["chrZ"]}}, None)])
+def test_the_pipeline_checks_the_chromosomes_of_the_background(tmp_path,
+	run_pipeline, monkeypatch, override, message):
+	"""Before the fit, whether the background is the negatives, loci of its own
+	or negatives that are yet to be sampled."""
+
+	monkeypatch.chdir(tmp_path)
+	(tmp_path / "genome.fa").write_text(">chr2\n{0}\n>chr8\n{0}\n".format(
+		"ACGT" * 50))
+	both = _bed(tmp_path, "chr2\t10\t20\nchr8\t10\t20\n")
+	_bed(tmp_path, "chr2\t10\t20\n", "2.bed")
+	_bed(tmp_path, "chr8\t10\t20\n", "8.bed")
+	settings = {**dict(sequences="genome.fa", loci=[both], negatives=[both],
+		motifs=_bed(tmp_path, name="m.meme")), **override}
+
+	if message is None:
+		run_pipeline(**settings)
+	else:
+		with pytest.raises(ValueError,
+			match="`marginalize_parameters.chroms`, .*({})".format(message)):
+			run_pipeline(**settings)
+		assert not (tmp_path / "demo.fit.json").exists()
+
+
+def test_a_generated_json_has_the_chromosomes_of_the_background(tmp_path):
+	path = str(tmp_path / "pipeline.json")
+	args = _setup_parsers().parse_args(["pipeline-json", "-s", "g.fa", "-i",
+		"s.bw", "-n", "demo", "-o", path])
+	pipeline_json.run(args)
+	with open(path) as infile:
+		written = json.load(infile)
+	assert (written["marginalize_parameters"]["chroms"]
+		== default_marginalize_parameters["chroms"])
+	_, messages = _merge(tmp_path, default_pipeline_parameters, **written)
+	assert messages == []

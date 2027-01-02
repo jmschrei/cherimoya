@@ -51,8 +51,6 @@ The default chromosome lists are for hg38. Set all of these, here for mouse:
   step's.
 - `test_chroms: null` skips the test evaluation.
 - A mouse run with the hg38 lists raises no error, because the names overlap.
-- `marginalize_parameters.chroms` is not in the generated JSON and is not checked
-  before the run. Without it the last step uses the hg38 list.
 
 ### Several GPUs
 
