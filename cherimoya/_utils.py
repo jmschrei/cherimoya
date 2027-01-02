@@ -18,28 +18,8 @@ _SIGNED = {
 
 
 def _validate_signal_groups(groups, label='signal_groups'):
-	"""Validate a signal-group spec used by the model, loss, and data path.
-
-	Every entry must be a positive integer (size 0 is meaningless — a
-	group with no channels can't be permuted, summed, or matched
-	against a count head) and the list itself must be non-empty (an
-	empty list means "zero output channels", which would produce a
-	degenerate model). Raises a ``ValueError`` with a clear message
-	naming the bad value so the user can fix the JSON or kwarg.
-
-
-	Parameters
-	----------
-	groups : sequence
-		The candidate ``signal_groups`` / ``control_groups`` value to
-		validate.
-
-	label : str, optional
-		The kwarg or field name to mention in the error message — lets
-		the same helper produce useful errors from different call sites
-		(``signal_groups``, ``control_groups``, etc.). Default is
-		``'signal_groups'``.
-	"""
+	"""Raise a ValueError unless `groups` is a non-empty list of positive
+	integers. `label` is the name it has in the message."""
 
 	if not isinstance(groups, (list, tuple)):
 		raise ValueError(
@@ -77,32 +57,13 @@ def _to_float(x):
 
 
 def _sum_counts(y, dim, chunk_bytes=2**26):
-	"""`y.sum(dim=dim)`, taken in float32 for a `y` in a narrower dtype.
+	"""`y.sum(dim=dim)`, taken in float32 for a `y` in a narrower dtype. `dim`
+	must not include the first dimension.
 
 	A float16 sum overflows past 65,504, and PyTorch sums an integer tensor by
-	first copying all of it to int64, four times the memory of uint16. A `y`
-	that is not float32 or float64 is instead converted and summed a slice of
-	rows at a time.
-
-
-	Parameters
-	----------
-	y: torch.Tensor, shape=(n, ...)
-		The counts to sum.
-
-	dim: int or tuple of int
-		The dimensions to sum over, which must not include the first.
-
-	chunk_bytes: int, optional
-		The most bytes of float32 values held at a time, rounded up to one
-		row. Default is 2**26 (64 MiB).
-
-
-	Returns
-	-------
-	counts: torch.Tensor
-		The sums, in float32, or in float64 when `y` is.
-	"""
+	first copying all of it to int64, four times the memory of uint16. Such a `y`
+	is instead converted and summed a slice of rows at a time, each at most
+	`chunk_bytes` as float32, or one row."""
 
 	if y.dtype in (torch.float32, torch.float64) or len(y) == 0:
 		return _to_float(y).sum(dim=dim)

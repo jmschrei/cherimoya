@@ -14,18 +14,11 @@ profile's negative entropy::
     model = Cherimoya.load("model.torch", compile=False)
     X_attr = deep_lift_shap(model, X, output="logcounts", random_state=0)
 
-`tangermeme.deep_lift_shap.deep_lift_shap` attaches a rule to each module
-type it knows how to correct and treats everything else as linear.
-`FusedDilatedConvNorm` is neither in that table nor linear, so attributing
-a Cherimoya model without registering it is not a performance question but
-a correctness one: the attributions come back with no guarantee that they
-sum to the change in the prediction. The non-linear part of the profile
-head, in `ProfileWrapper`, is built from modules tangermeme already has
-rules for, and so is `NegativeEntropyWrapper`, whose `torch.nn.LogSoftmax`
-has had a rule in tangermeme since 1.7.0. `deep_lift_shap` registers the
-rule for `FusedDilatedConvNorm` itself; a tangermeme function called
-directly, such as `tangermeme.pisa.pisa`, takes `attribution_ops()` as
-`additional_nonlinear_ops`.
+It registers the rule itself. A tangermeme function called directly, such as
+`tangermeme.pisa.pisa`, takes `attribution_ops()` as
+`additional_nonlinear_ops`. Without it tangermeme treats the model's
+`FusedDilatedConvNorm` as linear, and the attributions come back with no
+guarantee that they sum to the change in the prediction.
 
 Build the model with `compile=False` when you intend to attribute it. The
 backward hooks DeepLIFT installs replace gradients, which Inductor cannot
@@ -62,53 +55,27 @@ from .wrappers import _wrap_output
 def conv_norm_op(module, grad_input, grad_output):
 	"""The DeepLIFT rule for `FusedDilatedConvNorm`.
 
-	The fused op is a normalization applied to a depthwise convolution.
-	The convolution is linear, so only the normalization needs a rule, and
-	that rule already exists in closed form for `torch.nn.LayerNorm` --
-	which is the same operation the fused kernel performs, over the whole
-	(length, channels) plane of each example.
-
-	Reaching it without giving up the kernel takes three steps. Recompute
-	the convolution from the input the forward hook cached; evaluate the
-	closed-form normalization multiplier at that output rather than at the
-	module's input; then push the result back through the convolution with
-	autograd, which is exact because the convolution is linear. The result
-	is the same attribution as decomposing the model into `F.conv1d` and a
-	`torch.nn.LayerNorm`, with the fused kernel still running the forward
-	and backward passes.
-
-	Registering nothing is the alternative, and it is not safe in general.
-	The op is genuinely non-linear -- the normalization divides out the
-	scale of its input, so doubling the input leaves the output nearly
-	unchanged rather than doubling it -- so whether it can be treated
-	as linear depends on how far the normalization's statistics move
-	between an example and its reference, which is a property of the model
-	and the inputs rather than of the layer. A 9-layer model over 2114bp
-	reduces over 270,000 elements per statistic and barely moves them; a
-	single block over a short window does not, and leaves a convergence
-	delta a quarter of the size of the prediction.
-
-	The cost over registering nothing is one extra convolution forward and
-	one backward per call, against `integrated_gradients_op`'s K of each.
-
-	The rule is tangermeme's `_layer_normalization_helper` over the
-	trailing two axes with no affine weight, called through the three
-	tensor functions it is built from. Requires tangermeme >= 1.6.0, the
-	first release with those functions.
+	The fused op is a depthwise convolution followed by a normalization over the
+	whole (length, channels) plane of each example. The convolution is linear, so
+	only the normalization needs a rule, and it is the one tangermeme has for
+	`torch.nn.LayerNorm`, without an affine weight. The rule evaluates that
+	multiplier at the convolution's output, recomputed from the input the forward
+	hook cached, and pushes the result back through the convolution with autograd.
+	The attributions are those of a model that has a separate convolution and
+	`torch.nn.LayerNorm`, while the fused kernel still runs the forward and
+	backward passes.
 
 
 	Parameters
 	----------
 	module: FusedDilatedConvNorm
 		The module being corrected. tangermeme's backward hook has put
-		`module.input` on it for the forward call being unwound, holding
-		the observed batch concatenated with the reference batch along the
-		first axis.
+		`module.input` on it, the observed batch concatenated with the
+		reference batch along the first axis.
 
 	grad_input: tuple of torch.Tensor
 		The gradient with respect to the module's input that torch would
-		otherwise propagate. Unused; the closed form is evaluated
-		everywhere and needs no fallback.
+		otherwise propagate. Unused.
 
 	grad_output: tuple of torch.Tensor
 		The gradient of the model output with respect to this module's
@@ -118,9 +85,7 @@ def conv_norm_op(module, grad_input, grad_output):
 	Returns
 	-------
 	grad_input: tuple of one torch.Tensor
-		The replacement gradient with respect to the module's input, i.e.
-		the upstream gradient propagated through the DeepLIFT multiplier
-		for this module rather than through its ordinary local gradient.
+		The replacement gradient with respect to the module's input.
 	"""
 
 	X = module.input
@@ -143,10 +108,8 @@ def conv_norm_op(module, grad_input, grad_output):
 	return (grad,)
 
 
-# tangermeme clones only the activations a rule declares it reads, so saying
-# so here saves one clone of every block's input per forward pass. A rule
-# that declares nothing gets both the input and the output, which is correct
-# but larger.
+# tangermeme clones only the activations a rule declares it reads, and both the
+# input and the output for a rule that declares nothing.
 conv_norm_op._reads = ("input",)
 
 
@@ -154,19 +117,17 @@ def attribution_ops() -> dict:
 	"""The rules DeepLIFT needs to attribute a Cherimoya model correctly.
 
 	Pass the result as `additional_nonlinear_ops` to
-	`tangermeme.deep_lift_shap.deep_lift_shap` or
-	`tangermeme.pisa.pisa`. A fresh dictionary is returned each call, so
-	adding a rule of your own to it does not affect the next caller.
+	`tangermeme.deep_lift_shap.deep_lift_shap` or `tangermeme.pisa.pisa`. A
+	fresh dictionary is returned each call, so adding a rule of your own to it
+	does not affect the next caller.
 
-	One entry: `FusedDilatedConvNorm` gets `conv_norm_op`, described
-	above. The profile heads need none. `ProfileWrapper` multiplies its
-	logits by their own softmax through a `torch.nn.Softmax` and a
-	tangermeme `BilinearOp`, and `NegativeEntropyWrapper` takes the product
-	of a `torch.nn.Softmax` and a `torch.nn.LogSoftmax` the same way;
-	tangermeme has a rule for each of the four. Do not add a rule for
-	`_ProfileLogitScaling`, the module holding the first two: it would take
-	the place of both, and an elementwise rule cannot represent a softmax,
-	which couples every position to every other.
+	The one entry gives `FusedDilatedConvNorm` the rule `conv_norm_op`. The
+	profile heads need none, because `ProfileWrapper` and
+	`NegativeEntropyWrapper` are built from modules that tangermeme has rules
+	for. Do not add a rule for `_ProfileLogitScaling`, the module in
+	`ProfileWrapper` that holds them: it would take their place, and an
+	elementwise rule cannot represent a softmax, which couples every position to
+	every other.
 
 
 	Returns
@@ -187,15 +148,12 @@ first-call costs, half to time it, and all to check the fast path against."""
 
 _FAST_MIN_SECONDS = 30.0
 """`deep_lift_shap` takes the fast path only for a job that the default path
-would take at least this many seconds to finish. On a GPU the fast path
-warms up the first time a process runs it, compiling its passes, which took
-23 seconds on an H200 with empty compile caches and from 7 to 23 with warm
-ones in our measurements."""
+would take at least this many seconds to finish, because on a GPU the fast
+path compiles its passes the first time a process runs it."""
 
 
 def _make_wrapper(model, output, group):
-	"""`LogCountWrapper`, `ProfileWrapper` or `NegativeEntropyWrapper` over
-	`ControlWrapper(model)`, the module `cherimoya attribute` attributes."""
+	"""The wrapped model that `cherimoya attribute` attributes for `output`."""
 
 	_check_output(output)
 	if output == "logcounts" and group is None and len(model.signal_groups) > 1:
@@ -210,57 +168,36 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 	references=dinucleotide_shuffle, n_shuffles=20, hypothetical=False,
 	warning_threshold=0.001, dtype=None, device=None, random_state=None,
 	verbose=False, fast=True):
-	"""DeepLIFT/SHAP attributions of a Cherimoya model's log-counts,
-	profile, or the profile's negative entropy.
+	"""DeepLIFT/SHAP attributions of a Cherimoya model's log-counts, profile, or
+	the profile's negative entropy.
 
-	The model is attributed as `cherimoya attribute` attributes it: wrapped
-	in `ControlWrapper`, which gives it all-zero control tracks, and then in
-	`LogCountWrapper`, `ProfileWrapper` or `NegativeEntropyWrapper` for
-	`group`, with `attribution_ops()` registered for its fused convolution
-	and normalization and the negative entropy's log-softmax.
+	With `fast`, large jobs take a fast path that is several times faster on a
+	GPU. It is not an approximation: it applies the same rules to the same
+	references, and its attributions equal the default path's up to
+	floating-point rounding. The default path is tangermeme's `deep_lift_shap`.
 
-	There are two paths. The default path is tangermeme's `deep_lift_shap`,
-	which attributes through backward hooks on the model's modules. The fast
-	path computes the same attributions from a forward
-	and a backward pass written out for Cherimoya's architecture, with
-	tangermeme's DeepLIFT rules and references: each sequence is forwarded
-	once rather than once per reference, and the backward pass runs over the
-	sequence half of each sequence-reference pair only. It runs several
-	times faster on a GPU. The two paths agree up to floating-point
-	rounding, which on a GPU is the rounding of TF32, which ``import
-	cherimoya`` turns on for matrix products.
+	The model is wrapped as `cherimoya attribute` wraps it: in
+	`ControlWrapper`, which gives it all-zero control tracks, and then in the
+	wrapper of `output`, with `attribution_ops()` registered.
 
-	The fast path is used when `fast` is True,
-	`model` is a `Cherimoya` without hooks that runs in float32 and not under
-	`torch.autocast`, `X` is a tensor of more than four sequences, and
-	`references` is `dinucleotide_shuffle` or a tensor. All of `X` and the references are then checked as tangermeme
-	checks them, so an unknown character raises before either path runs,
-	and the first four sequences are attributed with the default path, the
-	last two of them timed. When the whole job would take the default path less
-	than thirty seconds at that rate, the default path attributes the rest,
-	since the fast path's first compile on a GPU can take longer than it
-	saves. Otherwise the fast path attributes every sequence, and its
-	attributions of the first four are compared with the default path's as
-	soon as they are done. When they disagree beyond rounding, with a Pearson correlation below
-	0.9999 or a relative L2 distance above 1e-2 on any of them, or when the
-	fast path raises, a `RuntimeWarning` gives the reason and the default
-	path attributes the rest.
-
-	Both paths draw the same references. With `random_state`, reference k of
-	every sequence is the dinucleotide shuffle drawn with seed
-	``random_state + k``, as tangermeme's `deep_lift_shap` draws it. With
-	`random_state` None, a seed is drawn once per call when the fast path
-	may be used.
+	The fast path applies to a `Cherimoya` without hooks that runs in float32
+	and not under `torch.autocast`, for more than four sequences. The default
+	path attributes the first four, and also the rest when the whole job would
+	take it less than thirty seconds, since compiling the fast path can take
+	longer than it saves. Otherwise the fast path attributes every sequence and
+	is checked against those four. When a Pearson correlation is below 0.9999
+	or a relative L2 distance above 1e-2, or when the fast path raises, a
+	`RuntimeWarning` gives the reason and the default path attributes the rest.
 
 
 	Parameters
 	----------
 	model: cherimoya.Cherimoya
-		The model. It is not moved or changed.
+		The model, without a wrapper. It is left on its device and unchanged.
 
 	X: torch.Tensor, shape=(n, 4, length)
-		The one-hot sequences, such as those `extract_loci` returns, without
-		unknown characters.
+		The one-hot sequences, such as those `extract_loci` returns. An
+		unknown character in any of them raises an error.
 
 	output: str, optional
 		"logcounts", to attribute the log-count prediction of `group`;
@@ -271,9 +208,8 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 
 	group: int or None, optional
 		The index into ``model.signal_groups`` of the group to attribute.
-		None attributes every group: for "profile" and "negative_entropy",
-		their profiles together,
-		and for "logcounts", only on a model with one group, since
+		None attributes the profiles of every group together. For
+		"logcounts" it raises an error on a model with several groups, since
 		DeepLIFT/SHAP attributes one output. Default is 0.
 
 	batch_size: int, optional
@@ -282,10 +218,11 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 		device. Default is 32.
 
 	references: callable or torch.Tensor, optional
-		`dinucleotide_shuffle`; another function that takes ``(X, n=...,
+		`dinucleotide_shuffle`; a tensor of shape ``(n, n_references, 4,
+		length)``; or another function that takes ``(X, n=...,
 		random_state=...)`` and returns ``(n_examples, n, 4, length)``
-		references, which uses the default path; or a tensor of shape
-		``(n, n_references, 4, length)``. Default is `dinucleotide_shuffle`.
+		references, which always uses the default path. Default is
+		`dinucleotide_shuffle`.
 
 	n_shuffles: int, optional
 		The number of references drawn per sequence when `references` is a
@@ -311,7 +248,10 @@ def deep_lift_shap(model, X, output="logcounts", group=0, batch_size=32,
 		and "cpu" otherwise. Default is None.
 
 	random_state: int or None, optional
-		The seed of the references. Default is None.
+		The seed of the references. Reference k of every sequence is the
+		dinucleotide shuffle drawn with the seed ``random_state + k``, on
+		either path. Default is None, for references that differ between
+		calls.
 
 	verbose: bool, optional
 		Whether to show progress bars. Default is False.

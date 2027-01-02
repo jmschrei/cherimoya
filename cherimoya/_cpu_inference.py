@@ -5,10 +5,9 @@
 Predictions on the CPU without gradients.
 
 The model runs on a few sequences at a time, and every block writes to the
-same two buffers and adds to the activations in place. Run a whole batch at a
-time, the blocks spend most of their time getting memory for new tensors from
-the operating system. This is private: `Cherimoya.forward` uses it where
-`Cherimoya._can_use_cpu_path` allows.
+same two buffers and adds to the activations in place. Run on a whole batch at
+once, the blocks spend most of their time getting memory for new tensors from
+the operating system.
 """
 
 import torch

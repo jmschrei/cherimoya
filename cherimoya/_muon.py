@@ -15,27 +15,8 @@ from torch.optim import Muon
 
 
 def _orthogonalize(X, coefficients, n_steps, eps):
-	"""The Newton-Schulz iteration of `torch.optim.Muon` on a batch.
-
-	Parameters
-	----------
-	X: torch.Tensor, shape=(B, M, N)
-		The matrices to orthogonalize, with M <= N.
-
-	coefficients: tuple of three floats
-		The coefficients of the iteration's polynomial.
-
-	n_steps: int
-		The number of iterations.
-
-	eps: float
-		The smallest norm a matrix is divided by.
-
-	Returns
-	-------
-	X: torch.Tensor, shape=(B, M, N)
-		The orthogonalized matrices, in bfloat16.
-	"""
+	"""The Newton-Schulz iteration of `torch.optim.Muon` on a batch of (M, N)
+	matrices with M <= N, in bfloat16."""
 
 	a, b, c = coefficients
 	X = X.to(torch.bfloat16)
@@ -52,15 +33,14 @@ def _orthogonalize(X, coefficients, n_steps, eps):
 class _BatchedMuon(Muon):
 	"""`torch.optim.Muon` with its default learning rate adjustment, batched.
 
-	The hyperparameters and the state are those of `torch.optim.Muon`, so
-	either can load the other's state dict. Parameters on a CPU are stepped by
-	`torch.optim.Muon` itself. On a GPU the operations are the same, but a
-	batched matrix product is not guaranteed to round as a single one does.
+	The hyperparameters and the state dict are those of `torch.optim.Muon`,
+	which also steps parameters on a CPU. On a GPU the operations are the same,
+	but a batched matrix product is not guaranteed to round as a single one does.
 	"""
 
 	@torch.no_grad()
 	def step(self, closure=None):
-		"""Performs a single optimization step."""
+		"""Perform a single optimization step."""
 
 		params = [p for group in self.param_groups for p in group['params']]
 		if not all(p.is_cuda for p in params):

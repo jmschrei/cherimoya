@@ -48,9 +48,8 @@ def run(args):
 
 	attr_window = X.shape[-1]
 
-	# An empty result has `object` dtype columns, which
-	# `example_to_fasta_coords` cannot index the locus table with. The
-	# empty BED is still written; the annotation step opens it either way.
+	# `example_to_fasta_coords` fails on an empty table, whose columns have the
+	# `object` dtype. The empty BED is still written, for the annotation step.
 	if len(seqlets) > 0:
 		seqlets = example_to_fasta_coords(seqlets, loci, attr_window)
 

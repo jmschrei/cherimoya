@@ -29,7 +29,7 @@ class Rejected(Exception):
 
 
 def compile_pass(fn):
-	"""fn under torch.compile, as an engine runs its passes on CUDA.
+	"""`fn`, a module-level function of tensors, under torch.compile.
 
 	Dynamo stops compiling a function after `recompile_limit` compiles, 8 by
 	default, and raises under fullgraph. Where torch.compile takes
@@ -38,18 +38,6 @@ def compile_pass(fn):
 	one limit, so the limit is raised to Dynamo's
 	`accumulated_recompile_limit` while fn runs, and engines of the same
 	shapes share their compiled code.
-
-
-	Parameters
-	----------
-	fn: callable
-		The pass, a module-level function of tensors.
-
-
-	Returns
-	-------
-	compiled: callable
-		The compiled fn.
 	"""
 
 	kwargs = {"fullgraph": True, "dynamic": False, "mode": "default"}
@@ -70,10 +58,10 @@ def compile_pass(fn):
 
 
 def dynamo_compiles():
-	"""A count of Dynamo's work in this process, the frames handed to it
-	(not counted under fullgraph) plus the graphs it compiled, which moves
-	only when a compiled function traces; None when this torch does not
-	keep it."""
+	"""A count that moves only when a compiled function traces, or None when this
+	torch does not keep it: the frames handed to Dynamo, which are not counted
+	under fullgraph, plus the graphs it compiled.
+	"""
 
 	try:
 		from torch._dynamo.utils import counters
@@ -95,36 +83,13 @@ def available_memory(device):
 def run_steps(n, size, prepare, step, consume, device, unit, logger):
 	"""Run `step` over `n` sequences, halving `size` when memory runs out.
 
-	On a GPU a step is queued before the host waits for the one before it.
+	``prepare(a, size)`` gives the end b of the step that starts at sequence a and
+	its input on the host, in pinned memory for a GPU. ``step(input, size)`` gives
+	a sequence of tensors, and ``consume(a, b, tensors)`` stores them once they are
+	on the host, in order. `unit` is what `size` counts, for the log.
 
-
-	Parameters
-	----------
-	n: int
-		The number of sequences.
-
-	size: int
-		What `prepare` and `step` size their work by.
-
-	prepare: callable
-		Given the first sequence of a step and `size`, the end of the step's
-		sequences and its input on the host, in pinned memory for a GPU.
-
-	step: callable
-		Given that input on the device and `size`, a sequence of tensors.
-
-	consume: callable
-		Given the first sequence of a step, its end and the tensors on the
-		host, stores them. It is called in order.
-
-	device: torch.device
-		The device.
-
-	unit: str
-		What `size` counts, for the log.
-
-	logger: logging.Logger
-		Where a smaller size is reported.
+	On a GPU a step is queued before the host waits for the one before it, so that
+	the host prepares a step while the device runs another.
 	"""
 
 	cuda = device.type == "cuda"

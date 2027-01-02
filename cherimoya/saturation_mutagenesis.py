@@ -169,29 +169,15 @@ def _widened(y):
 
 
 def _check(predictions, X, y0, y_hat, start):
-	"""Raise unless the model predicts the same for a sequence and for some of
-	its edits.
+	"""Raise unless the model, through `predictions`, predicts the same as the fast
+	path for a sequence `X`, and for some of its edits of the positions from
+	`start` on. `y0` (n_targets,) and `y_hat` (4, width, n_targets) are the fast
+	path's.
 
 	The effects of the edits are compared rather than their predictions, so
 	that the bound follows how much the model responds to edits. The edits with
 	the largest effects and those spread over the span are compared apart,
 	because errors in small effects do not show next to large ones.
-
-
-	Parameters
-	----------
-	predictions: function
-		Gives the model's predictions, of shape (N, n_targets), for sequences.
-
-	X: torch.Tensor, shape=(1, 4, length)
-		The sequence.
-
-	y0: torch.Tensor, shape=(n_targets,)
-		The fast path's predictions for it.
-
-	y_hat: torch.Tensor, shape=(4, width, n_targets)
-		The fast path's predictions for the edits of `width` positions from
-		`start` on.
 	"""
 
 	n, width = 4 * y_hat.shape[1], y_hat.shape[1]
@@ -228,20 +214,13 @@ def _check(predictions, X, y0, y_hat, start):
 
 def _fast(model, wrapper, X, output, group, start, end, batch_size, dtype,
 	device, verbose):
-	"""`saturation_mutagenesis` on the fast path, when it is the faster one.
+	"""`saturation_mutagenesis` on the fast path, or None when the default path is
+	the faster one on the first sequence. Raises when the two paths disagree or
+	the check fails.
 
-	Both paths are run on the first sequence, the default path on a few batches
-	of its edits. Raises when the two disagree or the check fails.
-
-
-	Returns
-	-------
-	result: tuple or None
-		None when the default path is faster, and otherwise two tensors. The
-		first, of shape (n, n_targets), has the predictions for the sequences.
-		The second, of shape (n, 4, end - start, n_targets), has those for their
-		edits, with the first where an edit is to the character that is there
-		already.
+	The result is the predictions for the sequences, (n, n_targets), and for their
+	edits, (n, 4, end - start, n_targets), where an edit to the character that is
+	there already has the sequence's own.
 	"""
 
 	characters, positions = torch.where(X[0, :, start:end].cpu() == 0)
@@ -315,57 +294,43 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 	device=None, verbose=False, fast=True):
 	"""In silico saturation mutagenesis of a Cherimoya model.
 
-	Every single-base substitution of each sequence is predicted, and each is
-	scored by how much it changes the log-counts, the profile, or the profile's
-	negative entropy. The model is wrapped as `cherimoya attribute` wraps it:
-	in `ControlWrapper`, which gives it all-zero control tracks, and then in
-	`LogCountWrapper`, `ProfileWrapper` or `NegativeEntropyWrapper` for `group`.
+	Every single-base substitution of each sequence is scored by how much it
+	changes the log-counts, the profile, or the profile's negative entropy. With
+	`fast`, the scores can come from a fast path that is an approximation, unlike
+	those of `cherimoya.deep_lift_shap.deep_lift_shap` and `cherimoya.pisa.pisa`.
+	The default path is tangermeme's `saturation_mutagenesis`, which predicts
+	every edited sequence with the model.
 
-	There are two paths. The default path is tangermeme's
-	`saturation_mutagenesis` with its own defaults, which predicts every edited
-	sequence with the model. The fast path runs the model once on each unedited
-	sequence and computes only what an edit changes. An edit reaches a window of
-	positions that grows with each block's dilation, and the fast path computes
-	that window in full. It changes every other position as well, through the
-	mean and standard deviation that each block normalizes by, and there the
-	fast path uses the first-order effect of the change in those two numbers.
-	The five percent of each sequence's edits that change them the most are then
-	computed again in full.
+	The model is wrapped as `cherimoya attribute` wraps it: in `ControlWrapper`,
+	which gives it all-zero control tracks, and then in the wrapper of `output`.
 
-	The fast path is therefore an approximation, unlike those of
-	`cherimoya.deep_lift_shap.deep_lift_shap` and `cherimoya.pisa.pisa`. The
-	default path has an error of its own, since rounding, which is relative to
-	the activations, is large next to the effect of most edits. The fast path
-	computes differences from the unedited sequence, whose rounding is relative
-	to the effect. It computes in the same precision whatever `dtype` is: with
-	float16 differences on a GPU, and in float32 on the CPU.
+	The fast path runs the model once on each unedited sequence and computes in
+	full only the window of positions that an edit reaches. An edit changes the
+	other positions too, through the mean and standard deviation that each block
+	normalizes by, and there the fast path uses the first-order effect of those
+	two changes. The five percent of each sequence's edits that change them the
+	most are computed again in full.
 
-	The fast path can be used when `fast` is True, `model` is a `Cherimoya` with
-	float32 parameters, no hooks and no replaced modules, and `X` has no unknown
-	characters. Both paths are then timed on the first sequence, the default
-	path on a few batches of its edits, and the faster one is used. The default
-	path tends to be faster when few positions are edited, and is used without
-	timing the fast path when the whole job would take it less than a tenth of
-	a second. As the choice depends on the timing, two calls near the point
-	where the paths are equally fast can take different ones; `fast=False`
-	always takes the default path.
-
-	The fast path must also agree with the model on the first sequence. Its
-	predictions are compared with the default path's on those batches, allowing
-	for the rounding of `dtype`. Then 47 edits, 31 spread over the edited span
-	and the 16 with the largest effects, are predicted with the model in float32
-	throughout, and their effects must agree to within five percent of their
-	size and what rounding explains. When the fast path disagrees or raises, a
-	`RuntimeWarning` gives the reason and the default path is used.
+	The fast path applies to a `Cherimoya` with float32 parameters, no hooks and
+	no replaced modules, when `X` has no unknown characters. Both paths are timed
+	on the first sequence and the faster one is used, so two calls can take
+	different paths when the two take similar times. The default path tends to be
+	faster when few positions are edited, and is used for any job it would finish
+	in less than a tenth of a second. The fast path is also compared on the first
+	sequence with the default path, and on 47 edits with the model in float32,
+	where the effects must agree to within five percent and rounding. When it
+	disagrees or raises, a `RuntimeWarning` gives the reason and the default path
+	is used.
 
 
 	Parameters
 	----------
 	model: cherimoya.Cherimoya
-		The model. Its weights are not changed.
+		The model, without a wrapper. Its weights are not changed.
 
 	X: torch.Tensor, shape=(n, 4, length)
-		The one-hot sequences, such as those `extract_loci` returns.
+		The one-hot sequences, such as those `extract_loci` returns. An unknown
+		character in any of them makes the call use the default path.
 
 	output: str, optional
 		"logcounts", for the log-count prediction of `group`; "profile", for
@@ -401,7 +366,8 @@ def saturation_mutagenesis(model, X, output="logcounts", group=0, start=0,
 	dtype: str or torch.dtype or None, optional
 		The dtype to run the model in, with autocasting, or None for the
 		model's. The fast path computes in the same precision whatever it is,
-		and what is returned is in float32 for a 16-bit `dtype`, whichever path
+		with the changes that an edit makes in float16 on a GPU and float32 on
+		the CPU. For a 16-bit `dtype` the result is in float32, whichever path
 		is used, unless `fast` is False. Default is None.
 
 	device: str or torch.device or None, optional

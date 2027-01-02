@@ -121,33 +121,13 @@ def _bed_chroms(path, summits):
 
 def check_loci(loci, sequences, splits=None, summits=False, all_chroms=False,
 	allow_empty=False):
-	"""Check that BED files can be read and have loci where they are needed.
+	"""Raise an error unless BED files can be read and have loci where needed.
 
-	Loci in files that are missing or remote are not seen, so with one of those
-	the loci of the others need not be on any chromosome in particular.
-
-
-	Parameters
-	----------
-	loci: str, list of str or None
-		The BED files.
-
-	sequences: str
-		The FASTA file.
-
-	splits: dict or None, optional
-		For the name of each setting that chooses chromosomes, its value.
-
-	summits: bool, optional
-		Whether the tenth column is read.
-
-	all_chroms: bool, optional
-		Whether every chromosome of the loci must be in the FASTA file, rather
-		than any.
-
-	allow_empty: bool, optional
-		Whether the files may have no loci at all.
-	"""
+	`splits` maps the name of each setting that chooses chromosomes to its value,
+	and a locus is needed on each. With `all_chroms`, every chromosome of the loci
+	must be in the FASTA file rather than any. Loci in files that are missing or
+	remote are not seen, so with one of those the loci of the others need not be
+	on any chromosome in particular."""
 
 	import numpy
 	import pandas
@@ -192,21 +172,9 @@ def _first(names, n=5):
 
 
 def check_genome(signals, sequences, chroms):
-	"""Warn if a bigWig gives a chromosome another length than the FASTA file
-	does, as one for another genome build would.
-
-
-	Parameters
-	----------
-	signals: list of str or None
-		The signals and controls. Those that are not bigWigs are not checked.
-
-	sequences: str
-		The FASTA file.
-
-	chroms: list or None
-		The chromosomes to compare. None is all of them.
-	"""
+	"""Warn if a bigWig among the signals gives one of `chroms`, or any chromosome
+	if None, another length than the FASTA file does, as one for another genome
+	build would."""
 
 	import pyfaidx
 

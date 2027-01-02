@@ -2,40 +2,11 @@
 # Author: Jacob Schreiber <jmschreiber91@gmail.com>
 
 """
-The Cheri block — Cherimoya's adaptation of the ConvNeXt block to genomics.
+The Cheri block, an adaptation of the ConvNeXt block to genomics.
 
-Each block performs a 3-tap dilated depthwise convolution fused with a
-per-example layer normalization, followed by an MLP expansion path with a
-fixed scalar residual scale. The block has four forward implementations,
-selected automatically based on input device, mode and grad state:
-
-  1. CPU fallback — pure PyTorch, used whenever the input is on CPU or
-     Triton is unavailable. Used in both grad-enabled and no_grad modes
-     and is the differentiable reference.
-
-  2. Training Triton path — `FusedDilatedConvNormFunc` fuses the conv
-     and per-example layer norm into a custom Triton fwd+bwd kernel; the
-     MLP runs as normal PyTorch ops. Used on CUDA whenever gradients are
-     required, and is the path every existing trained checkpoint was
-     produced through.
-
-  3. Inference megakernel — fuses conv+norm+MLP+residual into two GPU
-     passes (no separate per-op launches). Used on CUDA when
-     `torch.is_grad_enabled() == False` and `hidden % 16 == 0`. Casts
-     the MLP weights to bf16 for fp32 input as a precision/speed tradeoff
-     (~2x faster; see below for the measured difference).
-     Falls back to the training path when its shape constraints don't
-     hold so that any existing model configuration keeps working.
-
-  4. Training function — the whole block as one differentiable function
-     (`_block_kernels.py`), used on CUDA in training mode with gradients
-     enabled and no hooks. Keeps only the block's input for the backward.
-
-The four paths compute the same function but do not agree bitwise. On
-the default 9-layer, 128-filter model over 2114bp, the largest max-abs
-difference on the profile logits is 2.5e-04 at fp32 against a logit
-scale of 0.73, 5.9e-04 under fp16 autocast and 5.0e-03 under bf16
-autocast. `docs/architecture.rst` carries the full table.
+A block has four implementations of one function, and picks one from the
+device, the mode and whether gradients are enabled; see :class:`CheriBlock`.
+They differ by rounding, by the amounts in `docs/architecture.rst`.
 """
 
 import itertools
@@ -59,32 +30,9 @@ CONV_NORM_EPS = 1e-3
 
 
 def _cheri_conv(x, w, dilation):
-	"""The 3-tap depthwise dilated convolution, without the normalization.
+	"""The 3-tap depthwise dilated convolution of (N, L, C), zero padded.
 
-	The convolution half of the fused op, split out so that the Triton
-	path's CPU reference and anything that has to reconstruct the conv
-	output -- the DeepLIFT rule in `cherimoya.deep_lift_shap` does -- share
-	one definition of the weight layout and the padding rather than two
-	that can drift apart.
-
-	Parameters
-	----------
-	x: torch.Tensor, shape=(N, L, C)
-		The input tensor, channels last.
-
-	w: torch.Tensor, shape=(3, C)
-		Depthwise convolution weights for the left, center, and right taps.
-
-	dilation: int
-		Spacing between the three taps. The kernel reads from positions
-		(i - dilation, i, i + dilation) for each output position i, with
-		zero padding outside the sequence.
-
-	Returns
-	-------
-	y: torch.Tensor, shape=(N, L, C)
-		The convolved tensor, in the same dtype as `x`.
-	"""
+	The CPU path and the DeepLIFT rule in `cherimoya.deep_lift_shap` share it."""
 
 	weight = w.t().unsqueeze(1).contiguous()
 	x_t = x.transpose(1, 2).contiguous()
@@ -94,36 +42,8 @@ def _cheri_conv(x, w, dilation):
 
 
 def _cheri_conv_norm_cpu(x, w, dilation, eps=CONV_NORM_EPS):
-	"""Pure PyTorch implementation of the fused dilated conv + norm.
-
-	Performs a 3-tap depthwise dilated convolution followed by a per-example
-	layer normalization across the (length, channels) plane. This is the
-	fallback used on CPU and on platforms where Triton is unavailable. It
-	participates in autograd automatically because it is built from
-	standard differentiable PyTorch ops.
-
-	Parameters
-	----------
-	x: torch.Tensor, shape=(N, L, C)
-		The input tensor.
-
-	w: torch.Tensor, shape=(3, C)
-		Depthwise convolution weights for the left, center, and right taps.
-
-	dilation: int
-		Spacing between the three taps. The kernel reads from positions
-		(i - dilation, i, i + dilation) for each output position i, with
-		zero padding outside the sequence.
-
-	eps: float, optional
-		Numerical-stability constant added to the variance before taking
-		the reciprocal square root. Default is 1e-3.
-
-	Returns
-	-------
-	y: torch.Tensor, shape=(N, L, C)
-		The convolved and normalized output, in the same dtype as `x`.
-	"""
+	"""The PyTorch implementation of `fused_dilated_conv_norm`, for the CPU and
+	for machines without Triton."""
 
 	N, L, C = x.shape
 
@@ -153,9 +73,8 @@ if HAS_TRITON:
 		num_stages = [2, 3, 4, 5]
 		configs = []
 
-		# Launch options, not kernel arguments: in the kwargs dict they are
-		# overridden by the Config's own defaults, so every config was the
-		# same.
+		# Launch options go outside the dict of kernel arguments, where the
+		# Config's own defaults would override them.
 		for num_warp, num_stage in itertools.product(num_warps, num_stages):
 			configs.append(triton.Config({}, num_warps=num_warp,
 				num_stages=num_stage))
@@ -320,10 +239,9 @@ if HAS_TRITON:
 		tl.store(Sum_dy_xhat_ptr + chunk, tl.sum(dy * x_hat))
 
 
-	# `restore_value` is required, not an optimization: this kernel
-	# writes `d_conv` back over the `conv` it reads, so it is not
-	# idempotent and autotune's repeated benchmark trials would each
-	# read the previous one's output.
+	# `restore_value` is required: this kernel writes `d_conv` over the `conv`
+	# it reads, so each of autotune's benchmark trials would otherwise read the
+	# output of the one before.
 	@triton.autotune(
 		configs=_autotune_configs(),
 		key=['C', 'L'],
@@ -424,23 +342,15 @@ if HAS_TRITON:
 
 
 	class FusedDilatedConvNormFunc(torch.autograd.Function):
-		"""Triton-backed fused dilated convolution + per-example layer norm.
+		"""The fused dilated convolution and per-example layer norm, in Triton.
 
-		Implements the same operation as :func:`_cheri_conv_norm_cpu` but
-		uses a custom Triton kernel to fuse the convolution, statistics
-		reduction, and normalization steps into a small number of GPU
-		passes. Only callable on CUDA tensors.
+		It computes what :func:`_cheri_conv_norm_cpu` does and takes only CUDA
+		tensors. Most inputs run the kernels in `_conv_norm_kernels.py`, which
+		are not autotuned. For the others, the first call on each (C, L) shape
+		is slower, because Triton times its settings, but it returns correct
+		values and gradients, so no warmup is needed.
 
-		Most inputs run the kernels in `_conv_norm_kernels.py`, which are
-		not autotuned. For the others, the first call on a given (C, L)
-		shape triggers Triton autotune, which makes it slower than the
-		calls after it but not less accurate: the backward kernel declares
-		``restore_value`` for the scratch buffer it overwrites, so the
-		benchmark trials cannot corrupt the gradient it returns. No warmup
-		is needed before reading gradients.
-
-		The backward kernels are not themselves differentiable, so a second
-		derivative raises an error. The CPU path supports them.
+		A second derivative raises an error. The CPU path supports them.
 		"""
 
 		@staticmethod
@@ -596,10 +506,9 @@ if HAS_TRITON:
 		tl.store(Sq_ptr  + pid_n * NUM_PARTIALS + pid_l, tl.sum(conv * conv))
 
 
-	# Mega-kernel: layer-norm + MLP + residual fused into one M-tile pass.
-	# BLOCK_HK must divide H, enforced by a static_assert inside the kernel.
-	# We prune the autotune config list per call to drop any BLOCK_HK that
-	# does not divide H, so the static_assert can never fire.
+	# The layer norm, MLP and residual in one pass over tiles of positions.
+	# BLOCK_HK must divide H, which the kernel asserts, so the settings where it
+	# does not are dropped before autotuning.
 	def _fwd_inf_prune_norm_mlp_configs(configs, named_args, **kwargs):
 		H = kwargs['H']
 		return [c for c in configs if H % c.kwargs['BLOCK_HK'] == 0]
@@ -662,9 +571,9 @@ if HAS_TRITON:
 
 		mask_lc = mask_m[:, None] & mask_c[None, :]
 		if RECOMPUTE_CONV:
-			# Recompute conv from X (Y_ptr aliases X here) — avoids the
-			# y_unnorm DRAM round-trip; X reads are mostly L2 hits from
-			# the stats pass.
+			# Recompute the convolution from X, which Y_ptr is here, rather than
+			# read a stored one from memory. The reads of X are mostly L2 hits
+			# after the stats pass.
 			w_idx = ConvW_ptr + offs_c
 			cw0 = tl.load(w_idx,       mask=mask_c, other=0.0)
 			cw1 = tl.load(w_idx + C,   mask=mask_c, other=0.0)
@@ -714,7 +623,7 @@ if HAS_TRITON:
 		         out.to(Out_ptr.dtype.element_ty), mask=mask_lc)
 
 
-	# --- Host launch helpers for the inference path ---
+	# Launch helpers for the inference path.
 
 	# BLOCK_M, BLOCK_HK, num_warps and num_stages of `_fwd_inf_norm_mlp_kernel`
 	# on an H200, by RECOMPUTE_CONV and BLOCK_C: the fastest of a sweep, so
@@ -738,8 +647,9 @@ if HAS_TRITON:
 	_fwd_inf_norm_mlp_kernel_fixed = _fwd_inf_norm_mlp_kernel.fn
 
 	def _fwd_inf_run_stats(x, w, dilation, write_y):
-		"""3-tap conv + per-N stats. write_y=False skips the y_unnorm
-		allocation (the caller's mega-kernel will recompute conv from X)."""
+		"""The 3-tap convolution and the sums of each example's chunks. Without
+		`write_y` the convolution is not stored, and the next kernel computes it
+		again from X."""
 
 		N, L, C = x.shape
 		BLOCK_L = 64
@@ -775,10 +685,9 @@ if HAS_TRITON:
 
 	def _fwd_inf_run_norm_mlp(y, sums, squares, x_res, w1, w2, conv_w, dilation,
 		recompute_conv, start, end):
-		"""Fused (norm + MLP + residual) kernel over the rows
-		[start, end) of each example. Autotunes BLOCK_M, BLOCK_HK, num_warps
-		and num_stages on (C, H, RECOMPUTE_CONV), except where
-		`_FWD_INF_H200_SETTINGS` gives them."""
+		"""The norm, MLP and residual over the rows [start, end) of each example.
+		Autotuned on (C, H, RECOMPUTE_CONV), except where
+		`_FWD_INF_H200_SETTINGS` gives the settings."""
 
 		N, L, C = x_res.shape
 		H = w1.shape[0]
@@ -814,14 +723,12 @@ if HAS_TRITON:
 
 
 	def _fwd_inf_forward(X, conv_w, dilation, w1, w2, start, end):
-		"""Full fused inference forward, of which rows [start, end) of the
-		output are computed and returned. Caller must pre-cast w1/w2 to the
-		dot dtype and fold residual_scale into w2.
+		"""Rows [start, end) of a block's output. `w1` and `w2` are already in the
+		dtype of the matrix products, with residual_scale folded into `w2`.
 
-		fp16/bf16: skip y_unnorm materialization (mega kernel recomputes
-		           conv).
-		fp32:      materialize y as bf16 (3 fp32 X re-reads exceed the
-		           savings)."""
+		For fp16 and bf16 the convolution is computed twice rather than stored.
+		For fp32 it is stored as bf16, since reading X three more times costs more
+		than that saves."""
 
 		X = X.contiguous()
 		recompute_conv = (X.dtype != torch.float32)
@@ -834,9 +741,8 @@ if HAS_TRITON:
 def fused_dilated_conv_norm(x, w, dilation):
 	"""Fused 3-tap dilated depthwise conv plus per-example layer norm.
 
-	Dispatches to the Triton kernel when `x` is a CUDA tensor and Triton
-	is available, otherwise to a pure-PyTorch fallback. The two
-	implementations are numerically equivalent up to floating-point error.
+	Runs a Triton kernel when `x` is a CUDA tensor and Triton is available, and
+	PyTorch operations otherwise. The two agree up to rounding.
 
 	Parameters
 	----------
@@ -844,10 +750,11 @@ def fused_dilated_conv_norm(x, w, dilation):
 		The input tensor.
 
 	w: torch.Tensor, shape=(3, C)
-		Depthwise convolution weights for the left, center, and right taps.
+		Weights of the left, center, and right taps.
 
 	dilation: int
-		Spacing between the three taps.
+		Spacing between the three taps. Positions outside the sequence are read
+		as zero.
 
 	Returns
 	-------
@@ -863,19 +770,15 @@ def fused_dilated_conv_norm(x, w, dilation):
 
 
 class FusedDilatedConvNorm(torch.nn.Module):
-	"""nn.Module wrapper around the fused dilated conv + per-example norm.
+	"""The fused dilated convolution and per-example norm, as a module.
 
-	This wrapper adds only Python-level module dispatch -- the underlying
-	kernel and its launches are unchanged, and the op stays fused. Owning
-	the operation as a module (rather than calling the autograd Function
-	inline) gives attribution methods that walk the module tree, such as
-	DeepLIFT, a concrete node to hook or substitute.
+	It calls :func:`fused_dilated_conv_norm`. As a module it is a node that
+	attribution methods which walk the module tree, such as DeepLIFT, can hook
+	or replace.
 
-	One asymmetry to know about: the inference megakernel computes the
-	convolution and normalization itself rather than through this module,
-	so hooks registered here fire on the CPU and Triton training paths but
-	not under ``no_grad`` on CUDA. Attribution runs need gradients and so always take the training
-	path; code capturing activations at inference time does not.
+	When :class:`CheriBlock` uses its inference kernels, on CUDA without
+	gradients, they compute this operation and the module is not called, so a
+	hook here captures nothing. Attributions need gradients and are not affected.
 
 	Parameters
 	----------
@@ -891,11 +794,9 @@ class FusedDilatedConvNorm(torch.nn.Module):
 		self.n_filters = n_filters
 		self.dilation = dilation
 
-		# Allocated here but *not* initialized here. CheriBlock applies
-		# trunc_normal_ after building linear1/linear2 so that the
-		# sequence of RNG draws matches pre-submodule versions exactly
-		# and a given seed reproduces the same block. Do not fold the
-		# init back into this constructor.
+		# `CheriBlock` initializes this after it builds linear1 and linear2. Do
+		# not move that here: the order of the random draws decides which block a
+		# seed gives.
 		self.conv_weight = torch.nn.Parameter(torch.randn(3, n_filters))
 
 	def forward(self, X):
@@ -906,21 +807,10 @@ class FusedDilatedConvNorm(torch.nn.Module):
 
 
 def _rename_conv_key(module, destination, prefix, _local_metadata):
-	"""Emit the depthwise weight under its pre-submodule name.
+	"""Name the depthwise weight ``conv_weight`` in a state dict.
 
-	The parameter now lives on ``block.conv``, so a naive state dict
-	would key it as ``conv.conv_weight``. Thousands of trained models
-	and any number of installed copies of this package expect
-	``conv_weight``, and a released version reading a checkpoint with
-	the new key fails outright rather than degrading. Renaming on the
-	way out keeps the on-disk format frozen, so checkpoints stay
-	readable in both directions; `CheriBlock._load_from_state_dict`
-	handles the other half by accepting either name on the way in.
-
-	The rename rebuilds the dict rather than pop-and-reassign so that
-	the key keeps its original position, leaving the serialized key
-	order byte-for-byte what it has always been.
-	"""
+	That is its key in checkpoints, and released versions fail to load any
+	other. The dict is rebuilt so that the key keeps its position."""
 
 	new_key = prefix + 'conv.conv_weight'
 	if new_key not in destination:
@@ -938,10 +828,9 @@ def _renew_converted_weights(module):
 	"""Replace the parameters that a conversion left without a version counter.
 
 	A parameter made under ``torch.inference_mode()`` has no version counter.
-	Moving or converting it outside of that mode gives it new memory, after
-	which it reports that it is not an inference tensor but still has no
-	counter, and views of it raise. A new parameter over the same memory has
-	one.
+	Once moved or converted outside of that mode it still has none, although it
+	reports that it is not an inference tensor, and views of it raise. A new
+	parameter over the same memory has one.
 	"""
 
 	for child in module.modules():
@@ -958,52 +847,31 @@ def _renew_converted_weights(module):
 class CheriBlock(torch.nn.Module):
 	"""A single Cheri Block.
 
-	The Cheri Block is the core building block of the Cherimoya model. It
-	adapts the ConvNeXt block to noisy genomics data, with the goal of
-	mixing spatial and channel information cheaply while remaining stable
-	to train.
+	Adapts the ConvNeXt block to noisy genomics data: spatial and channel
+	information are mixed cheaply, and deep stacks remain stable to train. On an
+	input of shape (N, L, C) it performs:
 
-	The block performs the following operations on an input of shape
-	(N, L, C):
-
-	1. A 3-tap depthwise dilated convolution that mixes spatial information
-	   independently for each channel.
-	2. A per-example layer normalization across the (length, channel)
-	   plane. The convolution and normalization are fused into one kernel.
-	3. A pointwise expansion linear projection from C to ``expansion * C``
-	   channels.
+	1. A 3-tap depthwise dilated convolution, which mixes positions within each
+	   channel.
+	2. A layer normalization of each example across its (length, channel) plane.
+	3. A linear projection from C to ``expansion * C`` channels.
 	4. A GELU non-linearity.
-	5. A pointwise contraction linear projection back to C channels.
-	6. A residual connection where the MLP output is scaled by a fixed
-	   constant (``residual_scale``) before being added to the input. The
-	   small constant keeps the residual path near-identity at
-	   initialization, which stabilizes training of deep stacks.
+	5. A linear projection back to C channels.
+	6. A residual connection, in which the MLP output is scaled by
+	   ``residual_scale`` before it is added to the input. A small constant
+	   keeps the block near the identity at initialization.
 
-	Forward dispatch
-	----------------
-	The block selects one of four implementations per forward call:
+	Each call runs one of four implementations, which agree up to rounding:
 
-	* CPU input → pure-PyTorch path (always; differentiable reference).
-	* CUDA input + ``torch.is_grad_enabled()`` + training mode → the whole
-	  block as one differentiable function (``_block_kernels.BlockFunc``),
-	  which keeps only the block's input for the backward. See
-	  ``_can_use_training_path``.
-	* CUDA input + ``torch.is_grad_enabled()`` otherwise → training Triton
-	  path (``FusedDilatedConvNormFunc`` for conv+norm, PyTorch MLP).
-	* CUDA input + no_grad + ``expansion * n_filters % 16 == 0`` →
-	  fully fused inference megakernel (~2x faster, bf16 MLP dots).
-	  Any case that fails these conditions falls back to the training
-	  path, so existing model configurations keep working unchanged.
-
-	Existing trained checkpoints are bit-compatible: the init order and
-	the forward semantics of the training path are unchanged, and the
-	depthwise weight is read and written under its historical
-	``conv_weight`` key even though it now lives on the ``conv``
-	submodule. The inference megakernel produces outputs that differ
-	from the training path by at most ~1.4e-04 max-abs on the default
-	model's profile logits at fp32; this drift comes from bf16 weight
-	casts in the MLP and is the precision/speed tradeoff documented in
-	``_cast_weights``.
+	* On a CPU, or without Triton, PyTorch operations.
+	* On CUDA without gradients, two fused kernels, when there are at least 16
+	  filters and ``expansion * n_filters`` is a multiple of 16. For an fp32
+	  input their matrix products are in bf16, which trades precision for speed.
+	* On CUDA in training mode with gradients, the whole block as one
+	  differentiable function that keeps only the block's input for the backward
+	  pass, when no submodule has a hook and the kernels support the input.
+	* On CUDA otherwise, a fused kernel for the convolution and normalization
+	  and PyTorch operations for the rest.
 
 	Parameters
 	----------
@@ -1011,26 +879,22 @@ class CheriBlock(torch.nn.Module):
 		The number of channels (the C dimension).
 
 	dilation: int
-		Dilation rate for the depthwise convolution. The kernel reads
-		from positions (i - dilation, i, i + dilation) at each output
-		position i, with zero padding outside the sequence.
+		Dilation of the depthwise convolution, which reads positions
+		(i - dilation, i, i + dilation) for each output position i, with zeros
+		outside the sequence.
 
 	expansion: int, optional
-		The factor by which the inner MLP expands the channel dimension.
-		The first projection maps ``n_filters -> expansion * n_filters``
-		and the second projects back. Default is 2.
+		The factor by which the MLP expands the channel dimension. Default is 2.
 
 	residual_scale: float, optional
-		Fixed scalar applied to the MLP output before it is added back
-		to the residual stream. Default is 0.15.
+		Fixed scalar applied to the MLP output before it is added to the input.
+		Default is 0.15.
 
 	generator: torch.Generator or None, optional
-		The generator to draw the weight initialization from. Every
-		parameter the block owns is overwritten by one of the
-		``trunc_normal_`` calls below, so passing a seeded generator
-		makes the block's initial weights a pure function of that seed
-		and independent of the global RNG state. If None, the global
-		RNG is used. Default is None.
+		The generator to draw the initial weights from. All of the block's
+		weights come from it, so a seeded one makes them independent of the
+		global random state. If None, the global state is used. Default is
+		None.
 	"""
 
 	def __init__(self, n_filters, dilation, expansion=2, residual_scale=0.15,
@@ -1055,19 +919,13 @@ class CheriBlock(torch.nn.Module):
 		torch.nn.init.trunc_normal_(self.linear2.weight, std=0.02,
 			generator=generator)
 
-		# Eval-time weight caches, materialized at .eval() time and cleared
-		# at .train() time. Non-persistent buffers so they move with
-		# .to(device) but stay out of state_dict. The inference megakernel
-		# reads these as stable inputs (they live outside the compiled
-		# region), avoiding the cudagraph cache-overwrite pattern that an
-		# in-graph cache would trigger.
-		#   _w1_eval_bf16, _w2_eval_bf16: bf16 casts, used when X is fp32
-		#       (megakernel downcasts the MLP dot to bf16 for fp32 input)
-		#       or bf16.
-		#   _w2_eval_native: linear2.weight * residual_scale at the param's
-		#       native dtype, used when X.dtype matches the parameters
-		#       (X stays in the native dtype through the MLP). Avoids the
-		#       per-call multiply that the inline cast would otherwise do.
+		# The MLP weights as the inference kernels read them, filled by `.eval()`
+		# and cleared by `.train()`. They are made outside the compiled region,
+		# since a CUDA graph would overwrite a cache filled inside it, and are
+		# non-persistent buffers so that they move with `.to(device)` but stay out
+		# of the state dict. The bf16 casts are for an input in fp32 or bf16. The
+		# native one is linear2.weight * residual_scale in the parameters' dtype,
+		# for an input in that dtype.
 		self.register_buffer('_w1_eval_bf16', None, persistent=False)
 		self.register_buffer('_w2_eval_bf16', None, persistent=False)
 		self.register_buffer('_w2_eval_native', None, persistent=False)
@@ -1082,44 +940,29 @@ class CheriBlock(torch.nn.Module):
 		# when they move.
 		self._eval_memory = None
 
-		# Refresh the eval cache after this block's parameters are
-		# loaded directly via load_state_dict (standalone CheriBlock
-		# use). When the block is nested inside Cherimoya, the parent's
-		# own post-hook handles the refresh after the full recursion.
+		# Refresh the cache after a state dict is loaded into this block alone.
+		# `Cherimoya` has a hook of its own, which runs after all of its blocks
+		# are loaded.
 		def _refresh(m, _keys):
 			if not m.training:
 				m.train(False)
 		self.register_load_state_dict_post_hook(_refresh)
 
-		# Write the depthwise weight out under its historical name so
-		# that checkpoints saved here stay readable by installs that
-		# predate the FusedDilatedConvNorm submodule. See
-		# `_rename_conv_key` for the details.
 		self.register_state_dict_post_hook(_rename_conv_key)
 
 	@property
 	def conv_weight(self):
 		"""The depthwise convolution weight, of shape ``(3, n_filters)``.
 
-		Read-only alias for ``self.conv.conv_weight``. The parameter used
-		to live directly on the block and moved onto the
-		``FusedDilatedConvNorm`` submodule so that attribution methods
-		which walk the module tree have a node to hook. Code that reaches
-		for ``block.conv_weight`` keeps working and gets the same object
-		back; assign through ``block.conv.conv_weight`` instead.
+		Read-only alias for ``self.conv.conv_weight``, to which a new weight is
+		assigned.
 		"""
 
 		return self.conv.conv_weight
 
 	def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
-		"""Load parameters, migrating checkpoints that predate ``self.conv``.
-
-		Older CheriBlocks held the depthwise weight directly on the block
-		as ``conv_weight``; it now lives on the ``FusedDilatedConvNorm``
-		submodule as ``conv.conv_weight``. Checkpoints are written in the
-		old format (see `_rename_conv_key`), so this covers both those and
-		any state dict produced by a bare ``named_parameters`` walk.
-		"""
+		"""Accept the depthwise weight as ``conv_weight``, the key that
+		`_rename_conv_key` gives it, and as ``conv.conv_weight``."""
 
 		old_key = prefix + 'conv_weight'
 		new_key = prefix + 'conv.conv_weight'
@@ -1146,15 +989,8 @@ class CheriBlock(torch.nn.Module):
 		self._eval_cache_version = ()
 
 	def train(self, mode=True):
-		"""Set training mode and (un)populate the eval-time bf16 cache.
-
-		Entering eval mode materializes bf16 casts of the MLP weights
-		so the inference megakernel can read them as stable inputs.
-		Entering train mode clears them, but keeps their memory for the
-		next time. A ``load_state_dict`` call while in eval mode
-		automatically refreshes the cache via the post-hook registered in
-		``__init__``.
-		"""
+		"""Set the mode, and fill the cache of MLP weights on entering evaluation
+		mode or clear it, keeping its memory, on entering training mode."""
 
 		super().train(mode)
 		if mode:
@@ -1192,13 +1028,11 @@ class CheriBlock(torch.nn.Module):
 	def _weight_versions(self):
 		"""The version counters of the two weights the cache derives from.
 
-		``Tensor._version`` advances on every in-place write that does
-		not go through ``.data`` — an optimizer step, a hand-edited
-		weight, an EMA swap — so comparing it is how ``_cast_weights``
-		tells a live cache from a stale one. Weights created under
-		``torch.inference_mode()`` have no version counter; for them this
-		returns None, so the cache counts as current, and an in-place edit
-		made inside inference mode is not seen.
+		A counter advances on every in-place write that does not go through
+		``.data``, such as an optimizer step or an EMA swap, so a cache whose
+		counters differ is stale. Weights created under
+		``torch.inference_mode()`` have none, and None is returned: the cache
+		then counts as current, and an edit made inside that mode is not seen.
 		"""
 
 		w1, w2 = self.linear1.weight, self.linear2.weight
@@ -1207,12 +1041,9 @@ class CheriBlock(torch.nn.Module):
 		return (w1._version, w2._version)
 
 	def _can_use_inference_path(self, X):
-		"""Return True iff the no_grad fused inference kernel can be used
-		for this input. Requires CUDA + Triton, gradients to be disabled,
-		the MLP hidden width to be a multiple of 16 (the smallest BLOCK_HK
-		value the kernel autotunes over), and at least 16 filters (Triton's
-		smallest reduction width for a dot). Any other case falls back to
-		the existing path, which is bit-identical to before."""
+		"""Whether the inference kernels can run this input. 16 is the smallest
+		BLOCK_HK that the kernel autotunes over, and Triton's smallest reduction
+		width for a dot."""
 
 		hidden = self.expansion * self.n_filters
 		return (HAS_TRITON
@@ -1222,15 +1053,11 @@ class CheriBlock(torch.nn.Module):
 			and self.n_filters >= 16)
 
 	def _can_use_training_path(self, X):
-		"""Return True iff the block runs as one differentiable function.
+		"""Whether the block runs as one differentiable function.
 
-		That function computes the same terms as the module path and adds
-		some of them up in another order, so the two differ by
-		floating-point rounding. It keeps no intermediate tensor and calls
-		none of the submodules, so it is only used in training mode, with
-		gradients enabled, and when no submodule has a hook or has been
-		replaced by another type. The GPU and the shape of the input decide
-		the rest, in `_block_kernels.supports`."""
+		That function calls none of the submodules, so none can have a hook or
+		have been replaced by another type. The GPU and the shape of the input
+		decide the rest, in `_block_kernels.supports`."""
 
 		return (HAS_TRITON
 			and self.training
@@ -1260,40 +1087,20 @@ class CheriBlock(torch.nn.Module):
 			start, end)
 
 	def _cast_weights(self, X):
-		"""Return the MLP weights cast to the dot dtype, with
-		residual_scale folded into the second weight.
+		"""The MLP weights in the dtype of the matrix products, with
+		residual_scale folded into the second.
 
-		In eval mode the cast is precomputed at ``train(False)`` time and
-		read from a non-persistent buffer — the tensors live outside the
-		compiled region so they survive cudagraph replays. Two cache
-		entries cover the common cases:
+		They come from the cache where it has that dtype and is current, and are
+		cast here otherwise. A stale cache would put the MLP on one snapshot of
+		the weights and the convolution, which is read live, on another. The
+		products are in bf16 for an fp32 input, which is faster and less
+		precise."""
 
-		- fp32 or bf16 input (bf16 dot): returns the bf16 casts.
-		- input dtype matches param dtype (e.g. bf16 model + bf16 input):
-		  returns the parameter directly for w1 and the precomputed
-		  residual-folded buffer for w2.
-
-		Any other case falls back to an inline cast, and so does a cache
-		whose parameters have been written since it was built — which
-		would otherwise put the MLP on one snapshot of the weights and
-		the depthwise convolution, read live, on another. Call
-		``.eval()`` again to rebuild the cache and get the fast path
-		back; ``Cherimoya.forward`` does this for its blocks before
-		every call. Under ``torch.compile`` the check is skipped and
-		the cache is trusted, so a block compiled on its own does not
-		see in-place weight writes made after ``.eval()``.
-
-		For fp32 input we downcast to bf16: roughly 2x dot throughput on
-		Hopper at the cost of ~1.4e-04 max-abs on the default model's
-		profile logits versus the training path, against a logit scale
-		of 0.73."""
-
-		# Under torch.compile the version check is skipped: dynamo reads
-		# `_version` as a data-dependent value and breaks the graph on
-		# the comparison, which inside the block loop of
-		# `Cherimoya._forward_impl` sends the whole forward to eager.
-		# `Cherimoya.forward` rebuilds stale caches before entering the
-		# compiled region instead.
+		# Under torch.compile the cache is trusted, since comparing `_version`
+		# breaks the graph and sends the whole forward to eager.
+		# `Cherimoya.forward` rebuilds stale caches before the compiled region; a
+		# block compiled on its own does not see in-place weight writes made after
+		# `.eval()`.
 		fresh = torch.compiler.is_compiling() or (
 			self._eval_cache_version is not None
 			and self._eval_cache_version == self._weight_versions())

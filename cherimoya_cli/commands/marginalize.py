@@ -37,10 +37,8 @@ def run(args):
 	if model.n_control_tracks > 0:
 		model = ControlWrapper(model)
 
-	# `extract_loci` stops at `n_loci`, i.e. returns the first `n_loci`
-	# rows, so capping it here would leave the shuffle below permuting a
-	# set already chosen by file order. Costs the whole file in memory,
-	# which is why the unshuffled path still caps.
+	# `extract_loci` returns the first `n_loci` loci of the file, so to shuffle,
+	# all of them are loaded and `n_loci` is applied afterwards.
 	extract_n_loci = None if parameters["shuffle"] else parameters["n_loci"]
 
 	X = extract_loci(

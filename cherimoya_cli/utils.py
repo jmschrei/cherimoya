@@ -112,23 +112,10 @@ def _check_types(parameters, defaults, prefix=""):
 
 
 def merge_parameters(parameters, default_parameters):
-	"""Merge the provided parameters with the default parameters.
+	"""Fill in the settings that are not given with their defaults.
 
-
-	Parameters
-	----------
-	parameters: str
-		Name of the JSON folder with the provided parameters
-
-	default_parameters: dict
-		The default parameters for the operation.
-
-
-	Returns
-	-------
-	params: dict
-		The merged set of parameters.
-	"""
+	`parameters` is the path of a JSON file, or a dictionary, which is changed in
+	place. An error is raised for a missing setting that must be given."""
 
 	if isinstance(parameters, str):
 		filename = parameters

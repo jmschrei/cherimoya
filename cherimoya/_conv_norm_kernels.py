@@ -76,7 +76,7 @@ def _load_moments(Total_ptr, pid_n, N, eps, zero, count):
 
 	Adding `zero`, a 0.0 the compiler cannot see, keeps the last operation of
 	each from being fused into the arithmetic that uses it, which would round
-	once where the existing kernels round twice.
+	once where the autotuned kernels round twice.
 	"""
 	mean = tl.load(Total_ptr + pid_n) / count
 	var = (tl.load(Total_ptr + N + pid_n) / count) - (mean * mean)
@@ -254,7 +254,7 @@ def _gradient_kernel(
 	"""One chunk's part of dw and, if `WITH_DX`, the chunk's dx.
 
 	The chunk is read `ROWS` rows at a time, so few values are held at once.
-	`ROWS` is the number of threads the block of the existing kernel has along
+	`ROWS` is the number of threads the block of the autotuned kernel has along
 	the length, which makes each step one row per thread. Adding the steps
 	together in the order `tl.sum` adds the rows of one thread, and summing
 	the `ROWS` rows that are left, is then how `tl.sum` adds up the whole
@@ -409,25 +409,12 @@ def needs_wide_positions(N, L, C):
 
 
 def supports(x, w):
-	"""Whether these kernels cover the dtypes and the shape of the inputs.
+	"""Whether these kernels cover an input `x` (N, L, C) and weights `w` (3, C): a
+	16-bit or 32-bit float `x`, a float32 `w`, a multiple of 8 filters from 40 to
+	256, and examples of a multiple of 16 values.
 
 	They cover none under Triton 3.8, which fuses the multiply-adds of the
 	autotuned forward kernel in an order that varies along the channels.
-
-	Parameters
-	----------
-	x: torch.Tensor, shape=(N, L, C)
-		The input tensor.
-
-	w: torch.Tensor, shape=(3, C)
-		The depthwise convolution weights.
-
-	Returns
-	-------
-	supported: bool
-		True if `x` is a 16-bit or 32-bit float, `w` is a 32-bit float and
-		the number of filters is a multiple of 8 from 40 to 256, and an example
-		is a multiple of 16 values.
 	"""
 
 	# Triton spreads a block over the threads differently when the stride or the
@@ -450,27 +437,9 @@ def _plan(x):
 def forward(x, w, dilation, eps):
 	"""Convolve and normalize, without storing the convolution.
 
-	Parameters
-	----------
-	x: torch.Tensor, shape=(N, L, C)
-		The input tensor.
-
-	w: torch.Tensor, shape=(3, C)
-		The depthwise convolution weights.
-
-	dilation: int
-		Spacing between the three taps.
-
-	eps: float
-		The constant added to the variance.
-
-	Returns
-	-------
-	y: torch.Tensor, shape=(N, L, C)
-		The convolved and normalized output, in the dtype of `x`.
-
-	total: torch.Tensor, shape=(2, N)
-		The sum of the convolution and of its square, per example.
+	Returns the output (N, L, C), in the dtype of `x`, and the sum of the
+	convolution and of its square per example, (2, N), which :func:`backward`
+	takes as `total`.
 	"""
 
 	N, L, C = x.shape
@@ -478,7 +447,7 @@ def forward(x, w, dilation, eps):
 	BLOCK_C, (num_warps, _, _), _ = _plan(x)
 	num_chunks = triton.cdiv(L, BLOCK_L)
 
-	# Which product the compiler leaves unfused in the existing kernel depends
+	# Which product the compiler leaves unfused in the autotuned kernel depends
 	# on how many elements of the block each thread holds.
 	left_first = BLOCK_L * BLOCK_C // (32 * num_warps) < 64
 
@@ -503,35 +472,8 @@ def forward(x, w, dilation, eps):
 
 
 def backward(dy, x, w, total, dilation, eps):
-	"""The gradients of :func:`forward` with respect to `x` and `w`.
-
-	Parameters
-	----------
-	dy: torch.Tensor, shape=(N, L, C)
-		The gradient with respect to the output.
-
-	x: torch.Tensor, shape=(N, L, C)
-		The input tensor.
-
-	w: torch.Tensor, shape=(3, C)
-		The depthwise convolution weights.
-
-	total: torch.Tensor, shape=(2, N)
-		The sums that :func:`forward` returned.
-
-	dilation: int
-		Spacing between the three taps.
-
-	eps: float
-		The constant added to the variance.
-
-	Returns
-	-------
-	dx: torch.Tensor, shape=(N, L, C)
-		The gradient with respect to `x`, in its dtype.
-
-	dw: torch.Tensor, shape=(3, C)
-		The gradient with respect to `w`, in the dtype of `x`.
+	"""The gradients of :func:`forward` with respect to `x` and `w`, both in the
+	dtype of `x`, from `dy`, the one with respect to its output.
 	"""
 
 	N, L, C = x.shape

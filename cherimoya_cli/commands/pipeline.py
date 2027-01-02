@@ -26,22 +26,15 @@ from ..utils import merge_parameters
 
 
 def _validate_inputs(parameters):
-	"""Validate the inputs to the pipeline before any expensive work.
+	"""Raise an error that lists every local input that does not exist.
 
-	Checks that local files referenced by the JSON and by the sections of the
-	steps that will run exist, and that a track named as
-	``"<file>#<track>"`` is in its figwig file. Remote files
-	(http://, https://, gs://, s3://) are skipped because resolving them
-	requires network access. Raises FileNotFoundError listing every
-	missing path and track so users see all problems at once.
+	Checked are the files in the JSON and in the sections of the steps that will
+	run, and that a track named as ``"<file>#<track>"`` is in its figwig file.
+	Remote files are skipped, since finding them needs the network.
 
-	The steps accept more in a section than the pipeline does at the top
-	level: an empty value for none, ``~``, any URL that pandas opens, and a
-	file that an earlier step makes. None of these is reported.
-
-	The recursive ``_check`` walks lists, so it correctly handles the
-	grouped ``signals``/``controls`` form (``list`` of ``str`` or
-	``list`` of ``list[str]``).
+	The steps accept more in a section than the pipeline does at the top level:
+	an empty value for none, ``~``, any URL that pandas opens, and a file that an
+	earlier step makes. None of these is reported.
 	"""
 
 	from figwig import FigWigReader

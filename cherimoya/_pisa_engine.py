@@ -2,28 +2,20 @@
 # Author: Jacob Schreiber <jmschreiber91@gmail.com>
 
 """
-A fast PISA engine for the profile logits of a Cherimoya model.
+The fast path of `cherimoya.pisa.pisa`, for the profile logits of a Cherimoya
+model.
 
-`tangermeme.pisa.pisa` runs DeepLIFT/SHAP once for every output position.
-For each sequence and each of its references, it forwards `batch_size`
-copies of the sequence and `batch_size` copies of the reference, and then,
-for each block of `batch_size` output positions, runs a backward over both
-halves of that batch through backward hooks. This engine computes the same
-multipliers with the forward and the rules of
+It computes the multipliers of `tangermeme.pisa.pisa`, which runs DeepLIFT/SHAP
+once for every output position, with the forward and the rules of
 `cherimoya._deep_lift_shap_engine`:
 
-* The forward runs once per sequence, over the sequence and its K
-  references: K + 1 rows, where tangermeme forwards 2 * batch_size rows for
-  each reference.
-* The terms of each rule that depend only on the activations, the rescale
-  rule's multiplier at each GELU and the normalization rule's terms, are
-  computed once per sequence-reference pair and shared by every output
-  position.
+* The forward runs once per sequence, over the sequence and its K references.
+* The terms of each rule that depend only on the activations are computed
+  once per sequence-reference pair and shared by every output position.
 * The backward runs over the sequence half of each pair only, for a chunk
-  of B output positions at once: K * B rows. The gradient of an output
-  position at the final residual stream, which every pair shares, is the
-  profile convolution's taps for the attributed channel, placed around that
-  position.
+  of B output positions at once. The gradient of an output position at the
+  final residual stream, which every pair shares, is the profile
+  convolution's taps for the attributed channel, placed around that position.
 * The rules are linear in the gradient, so each normalization rule's
   gradient splits into a local part and a dense part, a coefficient times
   1 and a coefficient times its variance term. The local part of each
@@ -36,16 +28,6 @@ multipliers with the forward and the rules of
   input gradient runs once on the gradient summed over the pairs, and one
   kernel computes, for each pair, only the multiplier of its reference's
   base and its delta (`stem_backward`).
-
-The rules are tangermeme's, called as tensor functions: `_rescale` at every
-GELU, and `_layer_normalization_terms` and `_layer_normalization_grad`, the
-rule `cherimoya.deep_lift_shap.conv_norm_op` applies, at every normalization.
-The references are tangermeme's `dinucleotide_shuffle`, drawn as `pisa`
-draws them.
-
-This module is private. `cherimoya.pisa.pisa` runs it as its fast path, for
-float32 Cherimoya models only, and compares it with tangermeme's `pisa` on
-every call that uses it.
 """
 
 import contextlib
@@ -116,8 +98,7 @@ POSITION_MIN_CHUNK = ((32, 768), (64, 256))
 chunk for which `Engine` runs the blocks by position, when that is more
 than `POSITION_MIN_OUTPUTS` per filter. One pair per call launches every
 kernel of the backward once per pair, and a row saves less at fewer
-filters: by position was slower at 512 outputs and faster at 768 with 32
-filters, slower at 192 and faster at 256 with 64."""
+filters."""
 
 FOLD_MAX_FILTERS = 64
 """The most filters `block_backward` builds the gradient at a block's output
@@ -153,14 +134,9 @@ class Result(NamedTuple):
 
 
 def rescale_slope(z):
-	"""The rescale rule's multiplier through GELU(tanh) for each pair.
-
-	z (K + 1, ...) is the GELU's input over a sequence, then its K
-	references. The result, (K, ...), is the secant (g(z_x) - g(z_r)) /
-	(z_x - z_r), or the derivative at z_x where |z_x - z_r| < 1e-6: what
-	tangermeme's `_rescale` returns for a gradient of one. Multiplying a
-	gradient by it is `_rescale` applied to that gradient, as
-	`cherimoya._deep_lift_shap_engine.gelu_rescale` applies it.
+	"""The rescale rule's multiplier through GELU(tanh) for each pair, (K, ...), from
+	the GELU's input z (K + 1, ...) over a sequence, then its K references:
+	`_rescale` for a gradient of one.
 	"""
 
 	g = F.gelu(z, approximate="tanh")
@@ -170,13 +146,8 @@ def rescale_slope(z):
 
 
 def rule_terms(saved, z0):
-	"""Each block's `BlockTerms` and the stem GELU's multiplier, (K, 1, C,
-	L), from what `forward_save` kept for a sequence and its K references.
-
-	The normalization terms are tangermeme's `_layer_normalization_terms`
-	over each row's (L, C) plane, with the sequence row broadcast against
-	its K reference rows, as
-	`cherimoya._deep_lift_shap_engine.ln_rule` computes them. On CUDA this
+	"""Each block's `BlockTerms` and the stem GELU's multiplier, (K, 1, C, L), from
+	what `forward_save` kept for a sequence and its K references. On CUDA this
 	function runs compiled.
 	"""
 
@@ -206,9 +177,10 @@ def shift(x, offset, W, dim=-2):
 def windows(lo, W, dilations):
 	"""The windows of the local part of the backward, (lo, W) each, lo a
 	0-d int64 tensor: output b's window is [lo + b, lo + b + W). The seed's
-	first, then the one after each block in `dilations` (top first), the
-	one before grown by the block's dilation on either side. They are not
-	cut to [0, L): what lies outside is zeroed where it is made."""
+	first, then the one after each block in `dilations` (top first), grown by the
+	block's dilation on either side. They are not cut to [0, L): what lies outside
+	is zeroed where it is made.
+	"""
 
 	spans, grown = [(lo, W)], 0
 	for d in dilations:
@@ -529,9 +501,10 @@ MAX_TENSOR_MEMORY = 512
 def device_properties(device):
 	"""(max_shared_mem, capability) of a CUDA device: the shared memory per
 	block Triton allows, in bytes, and the compute capability (major,
-	minor), read once per device. The kernels' settings and their precision
-	are chosen from these alone, so replacing this function gives the engine
-	another GPU type's settings."""
+	minor). The kernels' settings and their precision are chosen from these
+	alone, so replacing this function gives the engine another GPU type's
+	settings.
+	"""
 
 	device = torch.device(device)
 	index = (torch.cuda.current_device() if device.index is None
@@ -558,13 +531,14 @@ def use_tf32(device):
 
 def _resources(kernel, constexprs, capability, num_warps, num_stages,
 	ones=()):
-	"""The shared memory per block, in bytes, and the tensor memory, in
-	columns or None, of `kernel` compiled for a GPU of `capability` with
-	these constexprs, warps and stages, without launching it, specialized
-	as the engine's launches are: each argument named ``*_ptr`` a 16-byte
-	aligned pointer, to float32 unless `_POINTER_TYPES` names another type;
-	those in `ones` 1; the other strides int32 multiples of 16; rs a float32
-	and every other argument an int32."""
+	"""The shared memory per block, in bytes, and the tensor memory, in columns or
+	None, of `kernel` compiled for a GPU of `capability`, without launching it.
+
+	The arguments are specialized as the engine's launches are: each named
+	``*_ptr`` a 16-byte aligned pointer, to float32 unless `_POINTER_TYPES` names
+	another type; those in `ones` 1; the other strides int32 multiples of 16; rs a
+	float32 and every other argument an int32.
+	"""
 
 	from triton.backends.compiler import GPUTarget
 	from triton.compiler import ASTSource
@@ -591,10 +565,11 @@ def _resources(kernel, constexprs, capability, num_warps, num_stages,
 
 
 def _lowered(config, stages, tiles):
-	"""config, then config with each smaller number of stages, then with the
-	tiles halved one after another, each tile down to its smallest, each
-	again with every number of stages: config's index of num_stages (None if
-	it has none) and tiles (index, smallest) in the order to halve them."""
+	"""The settings to try, in order: config with each number of stages down from its
+	own, then the same with the tiles halved one after another. `stages` is the
+	index of num_stages in config, or None, and `tiles` has the (index, smallest)
+	of each tile in the order to halve them.
+	"""
 
 	settings = []
 
@@ -615,10 +590,10 @@ def _lowered(config, stages, tiles):
 
 
 def _fitting(name, kernel, settings, launch, device, ones=None):
-	"""The first of `settings` whose kernel, compiled for device's compute
-	capability with the constexprs, warps and stages launch(setting) gives,
-	fits its shared memory per block, or None if none does or Triton
-	compiles none for it. Made once per setting and GPU type."""
+	"""The first of `settings` whose kernel, with the constexprs, warps and stages
+	launch(setting) gives, fits the device's shared memory per block, or None if
+	none does or Triton compiles none for it. Made once per setting and GPU type.
+	"""
 
 	limit, capability = device_properties(device)
 	key = (name, tuple(settings), limit, capability, tuple(sorted(launch(
@@ -656,10 +631,9 @@ def _fitting(name, kernel, settings, launch, device, ones=None):
 
 
 def block_settings(C, H, device, tf32):
-	"""`block_backward`'s kernel settings for C filters and H hidden ones on
-	device, in TF32 or not: `_block_backward_config`'s where they fit, with
-	fewer stages and then smaller tiles where they do not, and None where
-	none fits or Triton cannot compile one."""
+	"""`block_backward`'s kernel settings on device: `_block_backward_config`'s, or
+	the first of their `_lowered` ones that fits, or None.
+	"""
 
 	def launch(s):
 		return dict(C=C, H=H, BLOCK_C=max(16, triton.next_power_of_2(C)),
@@ -672,9 +646,10 @@ def block_settings(C, H, device, tf32):
 
 
 def position_settings(C, H, device, tf32):
-	"""`position_backward`'s kernel settings for C filters and H hidden ones
-	on device, in TF32 or not, as `block_settings` chooses them from
-	`_position_config`'s, or None where either kernel has none."""
+	"""`position_backward`'s kernel settings on device, chosen from
+	`_position_config`'s as in `block_settings`, or None where either kernel has
+	none.
+	"""
 
 	precision = "tf32" if tf32 else "ieee"
 	matrix, products = _position_config(C)
@@ -690,9 +665,9 @@ def position_settings(C, H, device, tf32):
 
 
 def stem_settings(C, taps, device, s_last=False):
-	"""`stem_backward`'s kernel settings for C filters and iconv's taps on
-	device, with S channels-last when `s_last` is true, as `block_settings`
-	chooses them from `_stem_backward_config`'s, or None."""
+	"""`stem_backward`'s kernel settings on device for iconv's taps, chosen from
+	`_stem_backward_config`'s as in `block_settings`, or None.
+	"""
 
 	def launch(s):
 		return dict(C=C, TAPS=taps, PAD=ICONV_PADDING, BLOCK_Q=s[0],
@@ -707,7 +682,8 @@ def stem_settings(C, taps, device, s_last=False):
 def _block_backward_config(C):
 	"""BLOCK_M, BLOCK_H, num_warps and num_stages of `block_backward`'s
 	kernel for C filters, fixed so that every process sums in one order, on
-	every GPU where they fit (`block_settings`)."""
+	every GPU where they fit.
+	"""
 
 	if C <= 32:
 		return 64, 64, 4, 2
@@ -717,12 +693,12 @@ def _block_backward_config(C):
 
 
 def shift_add(G, g, v_avg, cw, d, W, before=0):
-	"""The gradient at a block's input, over W positions of each row's
-	window, which starts d + before positions before the block's own: G, the
-	gradient at the block's output, plus dw3 of v_avg * g, g its product at
-	the normalization, with the taps cw (3, C, as stored) reversed. g is
-	zero outside [0, L), where G holds values that every reader of G masks
-	out."""
+	"""The gradient at a block's input, over W positions of each row's window, which
+	starts d + before positions before the block's own: G, the gradient at the
+	block's output, plus the transposed convolution of v_avg * g, g its product at
+	the normalization. g is zero outside [0, L), where G holds values that every
+	reader of G masks out.
+	"""
 
 	h, cw = v_avg * g, cw.flip(0)
 	return shift(G, -d - before, W) + (shift(h, -2 * d - before, W) * cw[0]
@@ -731,30 +707,18 @@ def shift_add(G, g, v_avg, cw, d, W, before=0):
 
 def block_backward(above, W2, slope, W1, a_sum, lo, W, rs, tf32,
 	config=None):
-	"""One block's backward over row b's W consecutive positions from lo +
-	b, lo a 0-d int64 device tensor, in one Triton kernel: G, the gradient
-	at the block's output, `shift_add` of the block above's terms (in the
-	kernel for at most `FOLD_MAX_FILTERS` filters, before it otherwise), then
-	``torch.matmul(torch.matmul(G * rs, W2) * slope[:, 0][:, at], W1)``, at
-	= `positions`(lo, B, W), and the normalization rule's two reductions of
-	it over each row's (W, C) window.
+	"""One block's backward over row b's W positions from lo + b, in one Triton
+	kernel: ``((G * rs) @ W2 * slope) @ W1``, with G the `shift_add` of the block
+	above's terms, ``above = (its G, g, v_avg, cw, d)``.
 
-	above = (G, g, v_avg, cw, d) is the block above's: the gradient at its
-	output, (K, B, Wp, C) or (B, Wp, C) for every pair, its product g (K, B,
-	Wp, C), its v_avg (K, 1, 1, 1), its taps cw (3, C) and its dilation d;
-	its window starts d positions after this one. The kernel reads lo, so
-	that a new window neither recompiles nor waits on the host. G is zeroed
-	at the positions outside [0, L) before the products, where the product
-	is zero. slope (K, 1, L, H) and a_sum (K, 1, L, C) are each pair's terms
-	over the whole sequence, read at the positions `at`. Each program takes
-	up to BLOCK_M positions of one (k, b) row and keeps its hidden gradient
-	on chip, BLOCK_H columns at a time. Returns G and the product, each (K,
-	B, W, C), and the product's sum and its dot product with a_sum[:, 0][:,
-	at] per row, (K, B, 1, 1), each the sum of per-program partial sums in a
-	fixed order. The products run in TF32 when `tf32` is true, as cuBLAS
-	runs them under ``torch.backends.cuda.matmul.allow_tf32``, with the
-	operands rounded to nearest as cuBLAS rounds them, and in IEEE float32
-	otherwise.
+	Returns G and the product, (K, B, W, C) each, and the normalization rule's two
+	reductions of the product over each row, its sum and its dot product with
+	a_sum, (K, B, 1, 1) each. They add per-program partial sums in a fixed order.
+
+	The kernel reads lo, a 0-d int64 device tensor, so that a new window neither
+	recompiles nor waits on the host. slope (K, 1, L, H) and a_sum (K, 1, L, C)
+	span the whole sequence. With `tf32`, the products run in TF32 with operands
+	rounded to nearest as cuBLAS rounds them, and in IEEE float32 otherwise.
 	"""
 
 	Ga, g, v_avg, cw, d = above
@@ -799,8 +763,8 @@ def _position_config(C):
 	"""The tiles of `position_backward`'s two kernels for C filters: the
 	matrices' BLOCK_O, BLOCK_I, BLOCK_H, num_warps and num_stages, then the
 	products' BLOCK_B, BLOCK_N, BLOCK_K, num_warps and num_stages, fixed so
-	that every process sums in one order, on every GPU where they fit
-	(`position_settings`)."""
+	that every process sums in one order, on every GPU where they fit.
+	"""
 
 	if C <= 32:
 		return (32, 32, 64, 1, 2), (64, 32, 32, 4, 2)
@@ -815,9 +779,9 @@ def _position_config(C):
 
 def position_table(n, W, BLOCK_B, device):
 	"""The programs of `_position_block_kernel` for n rows of W positions,
-	(2, n_programs) int32 on the device: at each of the n + W - 1 positions
-	in turn, the rows that cover it in tiles of BLOCK_B, each program's
-	position and its first row."""
+	(2, n_programs) int32: each one's position and first row. At each of the
+	n + W - 1 positions in turn, the rows that cover it come in tiles of BLOCK_B.
+	"""
 
 	m, P = min(n, W), n + W - 1
 	p = torch.arange(P)
@@ -831,28 +795,17 @@ def position_table(n, W, BLOCK_B, device):
 
 def position_backward(G, W2, slope, W1, a_sum, lo, rs, tf32, table,
 	config=None):
-	"""One block's backward over row b's W consecutive positions from lo +
-	b, lo a 0-d int64 device tensor, by position: what `block_backward`
-	computes from G, ``torch.matmul(torch.matmul(G * rs, W2) * slope[:,
-	0][:, at], W1)`` and the normalization rule's two reductions of it, with
-	the two products and the slope between them folded into one matrix per
-	pair and position, M = W2 diag(slope) W1.
+	"""What `block_backward` computes from G (K, B, W, C), the gradient at the
+	block's output, by position: the two products and the slope between them are
+	folded into one matrix per pair and position, M = W2 diag(slope) W1.
 
-	G (K, B, W, C) is the gradient at the block's output, at the positions
-	`positions`(lo, B, W); it is zeroed at the positions outside [0, L).
-	slope (K, 1, L, H) and a_sum (K, 1, L, C) are each pair's terms over
-	the whole sequence, and table is `position_table`(B, W, BLOCK_B) for
-	the configuration's BLOCK_B. One kernel forms M at the B + W - 1 positions the
-	windows cover, (K, B + W - 1, C, C); a second takes each position and
-	the rows whose window covers it, which share its M. The slope multiplies
-	W2's columns in float32; both products run in TF32 when `tf32` is true,
-	with their operands rounded to nearest as cuBLAS rounds them, and in
-	IEEE float32 otherwise. Per row this costs one C x C product where
-	`block_backward` costs two C x H ones, H = 2C, and the matrices cost 4C^3
-	per position, so it pays when B is large next to C. Returns the product
-	(K, B, W, C) and its sum and its dot product with a_sum[:, 0][:, at] per
-	row, (K, B, 1, 1), each the sum of per-program partial sums in a fixed
-	order.
+	One kernel forms M at the B + W - 1 positions the windows cover; a second
+	takes each position and the rows whose window covers it, which share its M,
+	by `table`, the `position_table` for the configuration's BLOCK_B. Per row
+	this costs one C x C product where `block_backward` costs two C x H ones,
+	H = 2C, and the matrices cost 4C^3 per position, so it pays when B is large
+	next to C. Returns the product and its two reductions, as `block_backward`
+	does.
 	"""
 
 	K, B, W, C = G.shape
@@ -887,9 +840,9 @@ def position_backward(G, W2, slope, W1, a_sum, lo, rs, tf32, table,
 
 def _stem_backward_config(C, s_last=False):
 	"""BLOCK_Q, BLOCK_C and num_warps of `stem_backward`'s kernel for C
-	filters, with S channels-last, one pair per call, when `s_last` is true,
-	on every GPU where they fit (`stem_settings`). Other tiles of these sizes
-	spilled registers, some taking 20 to 60 times as long."""
+	filters, with S channels-last when `s_last` is true, on every GPU where they
+	fit. Other tiles of these sizes spill registers and run many times slower.
+	"""
 
 	if C <= 32:
 		return (32 if s_last else 16), max(16, triton.next_power_of_2(C)), (
@@ -902,8 +855,9 @@ def _stem_backward_config(C, s_last=False):
 
 
 def stem_padding(W, taps, config):
-	"""The zero rows `stem_backward` needs before and after each row's W
-	positions of Gz, for iconv's taps and the kernel's settings config."""
+	"""The zero rows `stem_backward` needs before and after each row's W positions of
+	Gz.
+	"""
 
 	BLOCK_Q = config[0]
 	n_tiles = triton.cdiv(W + 2 * ICONV_PADDING, BLOCK_Q)
@@ -911,8 +865,7 @@ def stem_padding(W, taps, config):
 
 
 def stem_partials(Wm, C, config):
-	"""The partial sums `stem_backward` gives per pair and row for each
-	delta, for Wm positions, C filters and the kernel's settings config."""
+	"""How many partial sums `stem_backward` gives per pair and row for each delta."""
 
 	BLOCK_Q, BLOCK_C, _ = config
 	return triton.cdiv(Wm, BLOCK_Q) * triton.cdiv(C, BLOCK_C)
@@ -923,30 +876,26 @@ def stem_backward(Gz, W5, J, Ex, lo, Wm, config=None, S=None, Rs=None,
 	"""What `epilogue` keeps of iconv's input gradient for every pair, in
 	IEEE float32, without the multipliers of each pair.
 
-	Each pair's multipliers m_k (4, Wm), Wm = W + 2p and p =
-	`ICONV_PADDING`, are those of ``conv1d_input`` with padding p of its
-	local gradient at iconv's output, row b over the positions [lo + b, lo
-	+ b + Wm), lo a 0-d int64 device tensor. The hypothetical attributions
-	averaged over the pairs are linear in m_k except for the term
-	m_k[r_k(i), i], with r_k(i) the reference's base at position i, so the
-	sum over the pairs of the local gradients and that term's sum suffice;
-	sum((x - r_k) * m_k) is the gradient's dot product with Ex less the
-	term's sum over the positions.
+	Pair k's multipliers m_k (4, Wm) are the ``conv1d_input`` of its local
+	gradient at iconv's output, row b over the positions [lo + b, lo + b + Wm).
+	The hypothetical attributions averaged over the pairs are linear in m_k except
+	for the term m_k[r_k(i), i], with r_k(i) the reference's base at position i,
+	so the sum over the pairs of the local gradients and that term's sum suffice.
+	sum((x - r_k) * m_k) is the gradient's dot product with Ex less the term's sum
+	over the positions.
 
-	Gz (K, B, Wp, C) is the local gradient, channels-last, zero outside [0,
-	L), with the rows of `stem_padding` around each row's W positions. W5
-	(5, taps, C) is iconv's weight permuted with a fifth, zero, row, J (K,
-	L) int32 each reference's base at each position, 4 where it has none,
-	and Ex (L, C) iconv's convolution of the sequence's one-hot, channels-
-	last, without bias. Returns S (B, C, Wm), the sum over the pairs of the
-	gradient padded by p, whose ``conv1d_input`` is the sum of the m_k; Rs
-	(B, Wm), the sum over the pairs of m_k[r_k(i), i], zero outside [0, L);
-	and each pair's sum((x - r_k) * m_k) over the positions in [0, L) in
-	partial sums, (K, B, n), to be summed over the last axis. Given S and
-	Rs, the sums over these pairs are added to theirs, so that groups of
-	pairs can run one after another; given Dl, the partial sums are written
-	into it. With `s_last`, S is (B, Wm, C) instead, whose reads and writes
-	coalesce when it is added to once per pair.
+	Gz (K, B, Wp, C) is the local gradient, zero outside [0, L), with the rows of
+	`stem_padding` around each row's positions. W5 (5, taps, C) is iconv's weight
+	permuted with a fifth, zero, row; J (K, L) int32 each reference's base at each
+	position, 4 where it has none; and Ex (L, C) iconv's convolution of the
+	sequence's one-hot, without bias.
+
+	Returns S (B, C, Wm), whose ``conv1d_input`` is the sum of the m_k; Rs
+	(B, Wm), the sum over the pairs of m_k[r_k(i), i]; and Dl (K, B, n), partial
+	sums of each pair's sum((x - r_k) * m_k) over the positions in [0, L). Given S
+	and Rs, these pairs are added to them, so that groups of pairs can run one
+	after another; given Dl, it is written into. With `s_last`, S is (B, Wm, C),
+	whose reads and writes coalesce when it is added to once per pair.
 	"""
 
 	K, B, Wp, C = Gz.shape
@@ -978,10 +927,9 @@ def stem_backward(Gz, W5, J, Ex, lo, Wm, config=None, S=None, Rs=None,
 
 
 def stem_fused(W0):
-	"""Whether `Engine` can run iconv's input gradient through
-	`stem_backward` on references whose every position holds at most one
-	base: on CUDA with Triton, for float32 models. It does where the GPU runs
-	the kernel (`stem_settings`)."""
+	"""Whether `stem_backward` covers the model, on references whose every position
+	holds at most one base. `stem_settings` says whether the GPU runs it.
+	"""
 
 	return HAS_TRITON and W0.is_cuda and W0.dtype == torch.float32
 
@@ -995,9 +943,9 @@ def one_hot(X):
 
 
 def position_min_outputs(C):
-	"""The fewest output positions per chunk for which `Engine` runs the
-	blocks of a model of C filters by position: `POSITION_MIN_OUTPUTS` per
-	filter, and at least `POSITION_MIN_CHUNK`'s."""
+	"""The fewest output positions per chunk for which `Engine` runs the blocks of a
+	model of C filters by position.
+	"""
 
 	n = POSITION_MIN_OUTPUTS * C
 	for most, chunk in POSITION_MIN_CHUNK:
@@ -1008,20 +956,18 @@ def position_min_outputs(C):
 
 
 def by_position(W0):
-	"""Whether `Engine` can run the blocks below the top one in
-	`position_backward`, one pair at a time: where `stem_fused` holds, for
-	models of `POSITION_FILTERS` filters. It does where the GPU runs both
-	kernels (`position_settings`, `stem_settings`)."""
+	"""Whether `position_backward` covers the model's blocks below the top one, one
+	pair at a time. `position_settings` says whether the GPU runs it.
+	"""
 
 	lo, hi = POSITION_FILTERS
 	return stem_fused(W0) and lo <= W0.shape[0] <= hi
 
 
 def fused(taps):
-	"""Whether `backward_pass` can run the blocks below the top one in
-	`block_backward`: on CUDA with Triton, for float32 models of at most
-	`FUSED_MAX_FILTERS` filters. It does where the GPU runs the kernel
-	(`block_settings`)."""
+	"""Whether `block_backward` covers the model's blocks below the top one.
+	`block_settings` says whether the GPU runs it.
+	"""
 
 	return (HAS_TRITON and taps.is_cuda and taps.dtype == torch.float32
 		and taps.shape[-1] <= FUSED_MAX_FILTERS)
@@ -1029,41 +975,31 @@ def fused(taps):
 
 def backward_pass(taps, lo, B, terms, stem, blocks, rs, tf32=None,
 	stem_last=None, rows=(0, 0), tables=None, config=None):
-	"""The local part of the backward over K pairs and B output positions,
-	from the final residual stream to iconv's output. taps (width, C) is
-	every output position's gradient at the final residual stream, which
-	every pair shares: the profile convolution's taps for the attributed
-	channel, over the positions [lo + b, lo + b + width) for output b of the
-	chunk, lo a 0-d int64 tensor; the positions outside [0, L) get zeros.
+	"""The local part of the backward over K pairs and B output positions, from the
+	final residual stream to iconv's output. taps (width, C) is every output
+	position's gradient at that stream, over the positions
+	[lo + b, lo + b + width) for output b of the chunk, lo a 0-d int64 tensor.
 
-	The operations are those of
-	`cherimoya._deep_lift_shap_engine.backward_pass`, with each rule's terms
-	read from `rule_terms`, split by linearity. Each normalization rule's
-	gradient is v_avg * g, local, plus the dense part (-v_avg * mean(g)) *
-	1 + dot(g, a_sum) * variance_term. The local part of each output
-	position is carried over its own `windows`, so that one offset moves
-	every output's window to the next; the top block's first product runs
-	once, on the taps, for every pair and output. The two coefficients of
-	each dense part are returned and `basis_fields` and `basis_multipliers`
-	give what each one adds. Where `fused` holds and the GPU runs its kernel,
-	the blocks below the top one run in `block_backward`, which also builds
-	the gradient at each one's output from the block above's terms, in TF32
-	when `tf32` is true (None: `use_tf32`) and otherwise only where
-	`IEEE_KERNELS` is set. Given tables, one
-	`position_table` for each block below the top one, top first, those
-	blocks run in `position_backward` instead. config is the kernels'
-	settings, (`block_settings`, `position_settings`), a None for a kernel
-	the GPU does not run; None reads them for taps' device, which only an
+	Each normalization rule's gradient is v_avg * g, local, plus the dense part
+	(-v_avg * mean(g)) * 1 + dot(g, a_sum) * variance_term. The local part is
+	carried over each output's own `windows`. Only the two coefficients of each
+	dense part are returned; `basis_fields` and `basis_multipliers` give what they
+	multiply. The top block's first product runs once for every pair and output.
+
+	The blocks below the top one run in `position_backward` given `tables`, one
+	`position_table` for each, top first; in `block_backward` where it covers the
+	model and has settings; and in torch otherwise. `config` is
+	(`block_settings`, `position_settings`), with None for a kernel the GPU does
+	not run. A `tf32` or `config` of None is read for taps' device, which only an
 	eager caller can do.
 
-	Returns Gz (K * B, C, Ws + 2 * ICONV_PADDING), pair-major, the local
-	gradient at iconv's output, row b over the positions [a + b, a + b + Ws
-	+ 2 * ICONV_PADDING); coef (K, B, 2 * len(blocks)), each block's two
-	coefficients, top first; and a, 0-d. With the stem's multiplier
-	channels-last, stem_last (K, L, C), Gz is (K, B, rows[0] + Ws + rows[1],
-	C) instead, row b's Ws positions from [a + b + ICONV_PADDING] after
-	rows[0] zero rows and before rows[1], for `stem_backward`. On CUDA this
-	function runs compiled.
+	Returns Gz (K * B, C, W), pair-major, the local gradient at iconv's output;
+	coef (K, B, 2 * len(blocks)), each block's two coefficients, top first; and a,
+	0-d, where row b of Gz starts at position a + b. Gz is padded by
+	`ICONV_PADDING` on either side. With the stem's multiplier channels-last,
+	stem_last (K, L, C), Gz is (K, B, W, C) instead, for `stem_backward`: rows[0]
+	zero rows, row b's positions from a + b + `ICONV_PADDING`, and rows[1] zero
+	rows. On CUDA this function runs compiled.
 	"""
 
 	K = stem.shape[0]
@@ -1146,9 +1082,9 @@ def backward_pass(taps, lo, B, terms, stem, blocks, rs, tf32=None,
 def basis_fields(terms, stem, blocks, rs):
 	"""The gradients at iconv's output of the dense parts `backward_pass`
 	leaves out, (K * 2 * len(blocks), C, L), pair-major: for each block, top
-	first, its gradient at the block's input for the fields 1 and
-	variance_term, each run through the blocks below with their whole rules
-	and the stem. On CUDA this function runs compiled."""
+	first, those of the fields 1 and variance_term, run through the blocks below
+	with their whole rules and the stem. On CUDA this function runs compiled.
+	"""
 
 	K, _, C, L = stem.shape
 	ones, fields = stem.new_ones(L, C), None
@@ -1173,9 +1109,9 @@ def basis_fields(terms, stem, blocks, rs):
 
 
 def basis_multipliers(Gz, W0, K):
-	"""The multipliers of `basis_fields`' Gz (K * n, C, L), iconv's input
-	gradient, (K, n, 4, L). Every output position's multipliers are its
-	local ones plus these, times its coefficients."""
+	"""The multipliers of `basis_fields`' Gz, (K, n, 4, L). Every output position's
+	multipliers are its local ones plus these, times its coefficients.
+	"""
 
 	n, _, L = Gz.shape
 	if n == 0:
@@ -1186,10 +1122,10 @@ def basis_multipliers(Gz, W0, K):
 
 
 def basis_terms(M, x, r):
-	"""What each of `basis_multipliers`' M (K, n, 4, L) adds, in float64:
-	its hypothetical attributions with its pair's reference, over K, (K *
-	n, 4 * L), and its sum((x - r) * M), (K, n), in M's dtype. x (1, 4, L)
-	is the sequence's one-hot and r (K, 4, L) its references'."""
+	"""What each of `basis_multipliers`' M adds, in float64: its hypothetical
+	attributions with its pair's reference, over K, (K * n, 4 * L), and its
+	sum((x - r) * M), (K, n), in M's dtype.
+	"""
 
 	K, n, _, L = M.shape
 	dtype, M = M.dtype, M.double()
@@ -1201,21 +1137,17 @@ def basis_terms(M, x, r):
 
 
 def epilogue(m, lo, x, r, y_x, y_r, coef, D):
-	"""Each pair's convergence delta at each output position, and each output
-	position's hypothetical attributions averaged over the K references,
-	those of the local multipliers only.
+	"""Each output position's hypothetical attributions averaged over the K
+	references, (B, 4, L), those of the local multipliers only, and each pair's
+	convergence delta there, (K, B), over the whole multipliers.
 
 	m (K * B, 4, W) holds the local multipliers, row b over the positions
-	[lo + b, lo + b + W), which may reach outside [0, L), x (1, 4, L) the
-	sequence's one-hot and r (K, 4, L) its references', y_x (B,) and y_r
-	(K, B) the attributed outputs, and coef (K, B, n) and D (K, n) the
-	dense parts' coefficients and sums (`basis_terms`). The delta is
-	`pisa`'s, |(y_x - y_r) - sum((x - r) * m)|, over the whole multipliers,
-	and each pair's attributions are tangermeme's
-	`hypothetical_attributions`. m may instead be `stem_backward`'s S, Rs
-	and Dl with S's ``conv1d_input`` in its place, (M (B, 4, W), Rs, Dl),
-	which give the same averages and deltas. Returns the attributions (B, 4,
-	L) and the deltas (K, B). On CUDA this function runs compiled.
+	[lo + b, lo + b + W), which may reach outside [0, L), or it is the tuple of
+	the ``conv1d_input`` of `stem_backward`'s S, (B, 4, W), with its Rs and Dl,
+	which gives the same averages and deltas. x and r are the one-hots, y_x (B,)
+	and y_r (K, B) the attributed outputs, and coef (K, B, n) and D (K, n) the
+	dense parts' coefficients and sums (`basis_terms`). On CUDA this function runs
+	compiled.
 	"""
 
 	L, (K, B) = x.shape[-1], y_r.shape
@@ -1246,14 +1178,10 @@ def epilogue(m, lo, x, r, y_x, y_r, coef, D):
 
 
 def sequence_bytes(K, L, C, H, n_blocks, itemsize=4):
-	"""The bytes the forward and the rule terms of one sequence with K
-	references allocate on the device, estimated analytically.
-
-	The forward is `cherimoya._deep_lift_shap_engine.step_bytes`'s, for its
-	K + 1 rows. The rule terms are, per pair, a slope (L x H) and two
-	normalization terms (L x C) per block and the stem's slope (C x L). The
-	forward's saved activations are freed once the terms are computed, so
-	this overestimates by those during the chunks.
+	"""An estimate of the bytes the forward and the rule terms of one sequence with K
+	references allocate on the device. The forward's saved activations, counted as
+	in `step_bytes`, are freed once the terms are computed, so it overestimates by
+	those during the chunks.
 	"""
 
 	per_row = (itemsize * L * (C + n_blocks * (C + H))
@@ -1263,26 +1191,22 @@ def sequence_bytes(K, L, C, H, n_blocks, itemsize=4):
 
 
 def output_bytes(K, L, C, H, itemsize=4):
-	"""The bytes one output position of a chunk allocates on the device,
-	estimated analytically: the backward's transients for its K rows, counted
-	as in `step_bytes` (3 (L x C) + 2 (L x H) each), the multipliers and the
-	epilogue's three (4 x L) tensors for each row, and its gradient at the
-	final residual stream, built padded (2 (L x C)). The backward's local
-	part runs over fewer than L positions, so this overestimates."""
+	"""An estimate of the bytes one output position of a chunk allocates on the
+	device, for its K rows of the backward and the epilogue, counted as in
+	`step_bytes`. The backward's local part runs over fewer than L positions, so
+	it overestimates.
+	"""
 
 	per_row = itemsize * L * (3 * C + 2 * H) + 4 * itemsize * 4 * L
 	return K * per_row + 2 * itemsize * L * C
 
 
 def pair_output_bytes(L, C, W, itemsize=4):
-	"""The bytes one output position of a chunk allocates on the device when
-	the blocks run by position, one pair at a time, and the bytes such a
-	chunk allocates whatever its size, estimated analytically: for its row
-	of the backward, about four (W x C) tensors over the widest window W;
-	one (C x C) matrix per position; the gradient summed over the pairs (C x
-	W); and the multipliers and the epilogue's (4 x L) tensors. The matrices
-	cover W - 1 positions besides one per output. At 128 and 256 filters
-	this overestimates by about a third."""
+	"""An estimate of the bytes one output position of a chunk allocates on the
+	device when the blocks run by position, one pair at a time, over windows of at
+	most W positions, and of the bytes such a chunk allocates whatever its size:
+	the matrices cover W - 1 positions besides one per output.
+	"""
 
 	per_output = itemsize * (5 * W * C + C * C + 4 * 4 * L)
 	return per_output, itemsize * W * C * C
@@ -1290,58 +1214,17 @@ def pair_output_bytes(L, C, W, itemsize=4):
 
 class Engine:
 	"""PISA attributions of a Cherimoya model's profile logits for one
-	channel: what ``pisa(model, X, hypothetical=True, ...)`` computes for a
+	channel, as ``pisa(model, X, hypothetical=True, ...)`` computes them for a
 	module that returns ``ControlWrapper(model)(X)[0][:, channel]``.
 
-	The engine works one sequence at a time. The sequence and its K
-	references are forwarded together, the rule terms of the K pairs are
-	computed, and the backward runs over the pairs for chunks of B output
-	positions. The hypothetical attributions are averaged over the
-	references on the device. A last chunk with fewer than B positions is
-	padded with the positions after it, so that every chunk has the same
-	shapes, and the padded positions are dropped.
+	The engine works one sequence at a time, over chunks of B output positions. A
+	last chunk with fewer is padded, so that every chunk has the same shapes and
+	nothing is compiled again.
 
-	On the CPU, B is at most 16. On CUDA:
-
-	* B is at most the largest that `sequence_bytes` and `output_bytes`
-	  estimate fits both `MEM_BUDGET` and `FREE_MEMORY_FRACTION` of the
-	  device memory the process can use, from 1 to 128. In either case the
-	  output positions are then split into chunks of equal size, B or one
-	  fewer, before the last chunk is padded.
-	* The forward, the rule terms, the backward, the epilogue and the dense
-	  parts' fields (`basis_fields`) run under torch.compile, fullgraph and
-	  with static shapes, as in
-	  `cherimoya._deep_lift_shap_engine.Engine`, and a gc.collect() follows
-	  every sequence that compiled: one during which
-	  `_attribution_steps.dynamo_compiles` moved, or, when it is None, the
-	  first of each call and of each chunk size.
-	* Sequences are pipelined. A sequence's results are copied back into
-	  pinned memory without waiting; the host then waits for the previous
-	  sequence, once, on its event, and draws the next sequence's
-	  references while the device runs this one.
-	* An out-of-memory error empties the allocator's cache, halves B and
-	  runs the sequence again. At B = 1 the error propagates.
-	* With Triton and a float32 model, when every reference position holds
-	  at most one base, iconv's input gradient runs through `stem_backward`
-	  and cuDNN on the gradient summed over the pairs; otherwise cuDNN runs
-	  it for every pair.
-	* Where iconv's input gradient so runs and the model has
-	  `POSITION_FILTERS` filters, the backward runs one pair at a time over
-	  chunks of up to `MAX_POSITION_OUTPUTS` output positions, sized by
-	  `pair_output_bytes`, with the blocks below the top one in
-	  `position_backward`, when a chunk holds at least
-	  `position_min_outputs` outputs; `stem_backward` adds each pair's sums
-	  to those before it.
-	* Each Triton kernel's tiles, warps and stages are its fixed ones where
-	  they fit the GPU's shared memory per block, and fewer stages, then
-	  smaller tiles, where they do not (`block_settings`,
-	  `position_settings`, `stem_settings`), so that one GPU type always
-	  sums in one order. Where none fits, or Triton compiles none, that part
-	  runs in torch: the blocks as without `block_backward` or by position,
-	  and iconv's input gradient in cuDNN for every pair. The blocks'
-	  kernels run where `use_tf32` holds, with their products in TF32, and
-	  elsewhere only where `IEEE_KERNELS` is set; otherwise the blocks run
-	  in torch.
+	Each Triton kernel's tiles, warps and stages are fixed ones where they fit the
+	GPU's shared memory per block, and otherwise the first smaller ones that do,
+	so that one GPU type always sums in one order. Where none fits, or Triton
+	compiles none, that part runs in torch.
 
 
 	Parameters
@@ -1369,7 +1252,10 @@ class Engine:
 		such warning. Default is 1e-3.
 
 	outputs_per_chunk: int or None, optional
-		B, or None to choose it as described above. Default is None.
+		B. None means `CPU_OUTPUTS_PER_CHUNK` on the CPU, and as many as the
+		memory allows on CUDA, up to `MAX_OUTPUTS_PER_CHUNK`, or
+		`MAX_POSITION_OUTPUTS` where the blocks run by position. Default is
+		None.
 	"""
 
 	def __init__(self, model, channel=0, device=None, n_shuffles=20,
@@ -1428,8 +1314,7 @@ class Engine:
 
 	def run(self, X, references=None, verbose=False, n_accept=0, accept=None):
 		"""The hypothetical attributions of X at every output position,
-		averaged over each sequence's references, as ``pisa(...,
-		hypothetical=True)`` returns them, with each convergence delta and
+		averaged over each sequence's references, with each convergence delta and
 		output.
 
 		One warning is given if a delta exceeds `warning_threshold`, where
@@ -1443,9 +1328,7 @@ class Engine:
 
 		references: torch.Tensor or None, optional
 			(N, K, 4, L) one-hot references, or None to draw `n_shuffles`
-			per sequence, as `pisa` draws them: those of every sequence are
-			``dinucleotide_shuffle(X[i:i+1], n=n_shuffles,
-			random_state=random_state)``. Default is None.
+			per sequence. Default is None.
 
 		verbose: bool, optional
 			Whether to show a progress bar. Default is False.
@@ -1521,12 +1404,10 @@ class Engine:
 		return Result(attr, deltas, y_x, y_r)
 
 	def _chunk_size(self, n_outputs, K, L):
-		"""B: the most output positions per chunk, `outputs_per_chunk` if
-		given, `CPU_OUTPUTS_PER_CHUNK` on the CPU, and on CUDA the most whose
-		`output_bytes` fit, after `sequence_bytes`, in the memory this
-		process can use (what is free plus what its caching allocator holds
-		unused), within the limits of the class docstring; then the size of
-		the equal chunks that cover the positions with that many chunks."""
+		"""B: `outputs_per_chunk` if given, and otherwise the most output positions
+		whose estimated bytes fit on a GPU, or a constant on the CPU. It is lowered
+		to the size of the equal chunks that cover the positions with that many
+		chunks."""
 
 		if self.outputs_per_chunk is not None:
 			B = self.outputs_per_chunk
@@ -1557,7 +1438,8 @@ class Engine:
 
 	def _position_tables(self, B):
 		"""`position_table` for each block below the top one, top first, for
-		chunks of B outputs, made once per B."""
+		chunks of B outputs, made once per B.
+		"""
 
 		BLOCK_B = self._settings()[1][1][0]
 		if (B, BLOCK_B) not in self._tables:
@@ -1572,11 +1454,9 @@ class Engine:
 		return self._tables[B, BLOCK_B]
 
 	def _settings(self):
-		"""The kernels' settings for the blocks on the engine's device at the
-		precision `use_tf32` gives, (`block_settings`, `position_settings`),
-		None for a kernel that does not run there or that the engine does
-		not use, and both None where `use_tf32` does not hold and
-		`IEEE_KERNELS` is not set."""
+		"""(`block_settings`, `position_settings`) on the engine's device, with None for
+		a kernel that does not run there or that the engine does not use.
+		"""
 
 		if self.device.type != "cuda" or not HAS_TRITON:
 			return None, None
@@ -1590,9 +1470,9 @@ class Engine:
 			self.device, tf32) if self._position else None))
 
 	def _references(self, X, references, i, K):
-		"""The references of sequence i, (K, 4, L) int8: those passed in, or
-		those `pisa` draws, ``dinucleotide_shuffle(X[i:i+1], n=K,
-		random_state=random_state)``."""
+		"""The references of sequence i, (K, 4, L) int8: those passed in, or drawn as
+		tangermeme's `pisa` draws them, with one seed for every sequence.
+		"""
 
 		if references is not None:
 			return references[i]
@@ -1601,10 +1481,8 @@ class Engine:
 			random_state=self.random_state)[0]
 
 	def _profile(self, hL):
-		"""The attributed channel's profile logits of each row, (R,
-		n_outputs), from the final residual stream hL (R, L, C): the model's
-		profile convolution, over the stream and the all-zero control tracks
-		`ControlWrapper` feeds, at positions [T, L - T).
+		"""The attributed channel's profile logits of each row, (R, n_outputs), from the
+		final residual stream hL (R, L, C), with all-zero control tracks.
 
 		The convolution runs in float64 and its result is cast back. The
 		seeds are the convolution's weights as they are, so a TF32
@@ -1623,13 +1501,10 @@ class Engine:
 		return y[:, 0, self.T:L - self.T].to(hL.dtype)
 
 	def _sequence(self, inputs, K, B, n_outputs):
-		"""One sequence on the engine's device: its rows and its references',
-		(K + 1, 4, L), an int8 one-hot, -> (y_x, y_r, deltas, attr), on the
-		device. Each large intermediate is released as soon as the next stage
-		no longer needs it. When `run` found that every reference position
-		holds at most one base, iconv's input gradient runs in
-		`stem_backward`, where the engine has it, and, with B large enough,
-		the backward runs one pair at a time (the class docstring)."""
+		"""One sequence's results on the device, (y_x, y_r, deltas, attr), from its row
+		and its references', an int8 one-hot (K + 1, 4, L). Each large intermediate is
+		released as soon as the next stage no longer needs it.
+		"""
 
 		X1h = inputs.to(self.W0.dtype)
 		L = X1h.shape[-1]
@@ -1723,9 +1598,8 @@ class Engine:
 
 	def _sequences(self, X, references, K, n_outputs, consume):
 		"""Every sequence, in order; consume(i, i + 1, out) receives the results
-		of sequence i, (y_x, y_r, deltas, attr), once they are on the host. On
-		CUDA a sequence is queued before the host waits for the one before it
-		(the class docstring)."""
+		of sequence i, (y_x, y_r, deltas, attr), on the host.
+		"""
 
 		N, _, L = X.shape
 

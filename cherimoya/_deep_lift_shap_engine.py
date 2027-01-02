@@ -2,44 +2,26 @@
 # Author: Eugenio Mattei
 
 """
-A fast DeepLIFT/DeepSHAP engine for the log-counts and the profile of a
-Cherimoya model.
+The fast path of `cherimoya.deep_lift_shap.deep_lift_shap`, for the log-counts
+and the profile of a Cherimoya model.
 
-`tangermeme.deep_lift_shap.deep_lift_shap` attributes a model through
-backward hooks, over batches that hold each sequence-reference pair as two
-rows: every sequence is forwarded once per reference, and the backward runs
-over both halves of the batch. This engine computes the same multipliers
-from a forward and a backward written out by hand:
+It computes the multipliers of `tangermeme.deep_lift_shap.deep_lift_shap` with
+a forward and a backward written out by hand:
 
-* The forward runs over a joint batch per step: each sequence once, then its
-  K references. Every operation is row-wise, so the K copies of a sequence
-  that tangermeme forwards are the same row.
+* The forward runs over each sequence once, then its K references. Every
+  operation is row-wise, so the K copies of a sequence that tangermeme
+  forwards are the same row.
 * The backward runs over the sequence half of each pair only. tangermeme's
   rule for a sequence row reads the reference row's activations but never
-  its gradient, so the reference half is never needed.
-* The rules are tangermeme's: the rescale rule (`_rescale`) for every
-  GELU, and the closed-form normalization rule that
-  `cherimoya.deep_lift_shap.conv_norm_op` applies to `FusedDilatedConvNorm`
-  (`_layer_normalization_stats`, `_terms` and `_grad`), called as tensor
-  functions. The references are tangermeme's `dinucleotide_shuffle`, drawn
-  with the seeds `deep_lift_shap` uses.
-* The heads. The log-count's gradient at the final residual stream is the
-  same for every pair. The profile objectives, `ProfileWrapper`'s and
-  `NegativeEntropyWrapper`'s, are non-linear in the logits, so their
-  gradient is each pair's: `profile_head_rule` applies the wrappers' rules
-  (tangermeme's `_bilinear` midpoint rule, written out, its `_softmax` and
-  `_log_softmax`) to the pair's logits, and the
-  profile convolution's input gradient carries it to the stream. The
-  backward below the stream is the same for every head.
+  its gradient.
+* The rules are tangermeme's, called as tensor functions, but for the one
+  written out in `profile_head_rule`. The references are tangermeme's too,
+  drawn with the same seeds.
 
 Rows are laid out as ``[x_0, ..., x_{S-1}, r_00, ..., r_{S-1,K-1}]``: S
 sequences, then the K references of each. `split_rows` views them as
 sequences (S, 1, ...) and references (S, K, ...), so that a sequence row
 broadcasts over its K pairs without being copied.
-
-This module is private. `cherimoya.deep_lift_shap.deep_lift_shap` runs it
-as its fast path, for float32 Cherimoya models only, and compares it with
-tangermeme's `deep_lift_shap` on every call that uses it.
 """
 
 import contextlib
@@ -129,12 +111,8 @@ class Result(NamedTuple):
 
 
 def dw3(h, cw, d):
-	"""The 3-tap dilated depthwise convolution as a shift-add.
-
-	h has shape (..., L, C), channels last, and cw has shape (3, C). The
-	output is ``y[l] = cw[0] * h[l - d] + cw[1] * h[l] + cw[2] * h[l + d]``,
-	with zeros outside [0, L). With the taps reversed it is the
-	convolution's transpose.
+	"""The 3-tap dilated depthwise convolution of h (..., L, C) with cw (3, C), zero
+	padded, as a shift-add. Reversing the taps gives its transpose.
 	"""
 
 	L = h.shape[-2]
@@ -144,24 +122,13 @@ def dw3(h, cw, d):
 
 
 def forward_save(z0, blocks, rs, eps):
-	"""Run the stem GELU and the blocks on z0 (R, C, L), iconv's output,
-	keeping what the backward rules read.
+	"""Run the stem GELU and the blocks on z0 (R, C, L), iconv's output, and return
+	the final residual stream (R, L, C) and a `BlockSaved` per block.
 
-	The function is row-wise: a batch can hold sequences and references in
-	any order. On the CPU it is the model's CPU path, operation for
-	operation. On CUDA, where it runs compiled, the convolution is `dw3` and
-	the stream is normalized with the rule's own statistics, where the
-	model's Triton kernel computes the variance as E[y^2] - mean^2. The
-	saved mu and v are the rule's statistics on either device.
-
-
-	Returns
-	-------
-	hL: torch.Tensor, shape=(R, L, C)
-		The final residual stream, channels last.
-
-	saved: list of BlockSaved
-		One per block.
+	On the CPU it is the model's CPU path, operation for operation. On CUDA the
+	stream is normalized with the rule's own statistics, where the model's
+	Triton kernel computes the variance as E[y^2] - mean^2. The saved mu and v
+	are the rule's on either device.
 	"""
 
 	h = F.gelu(z0, approximate="tanh").transpose(1, 2).contiguous()
@@ -185,23 +152,18 @@ def forward_save(z0, blocks, rs, eps):
 
 
 def split_rows(t, S, K):
-	"""View rows ``[x_0..x_{S-1}, r_00..r_{S-1,K-1}]`` as sequences
+	"""The rows of `t`, laid out as the module docstring says, as sequences
 	(S, 1, ...) and references (S, K, ...). Both are views, so `t` must be
-	contiguous along its rows."""
+	contiguous along its rows.
+	"""
 
 	return t[:S].unsqueeze(1), t[S:].view(S, K, *t.shape[1:])
 
 
 def gelu_rescale(G, z, S, K):
-	"""The rescale rule through GELU(tanh) on the sequence half: tangermeme's
-	`_rescale`, as its `_nonlinear` applies it.
-
-	G (S, K, ...) is each pair's gradient at the GELU's output, and z
-	(S + S*K, ...) the GELU's input over the joint rows. The result,
-	(S, K, ...), is the gradient at the GELU's input: G times the secant,
-	or, where the input barely moves, the plain gradient that nn.GELU's
-	autograd hands tangermeme. The GELU's outputs are recomputed from z over
-	all rows at once, as the forward computed them.
+	"""The rescale rule through GELU(tanh): from G (S, K, ...), each pair's gradient
+	at the GELU's output, to the one at its input, z (S + S*K, ...) over the joint
+	rows. Where the input barely moves, `_rescale` takes the plain gradient.
 	"""
 
 	zx, zr = split_rows(z, S, K)
@@ -212,15 +174,9 @@ def gelu_rescale(G, z, S, K):
 
 
 def ln_rule(Gn, y, mu, v, S, K):
-	"""`conv_norm_op`'s normalization rule on the sequence half: tangermeme's
-	`_layer_normalization_terms` and `_layer_normalization_grad` over each
-	row's (L, C) plane, with each sequence row broadcast against its K
-	reference rows.
-
-	Gn (S, K, L, C) is each pair's gradient at the normalization's output, y
-	(S + S*K, L, C) its input over the joint rows, and mu and v (S + S*K,)
-	its statistics, saved by the forward. Returns the gradient at y,
-	(S, K, L, C).
+	"""`conv_norm_op`'s normalization rule: from Gn (S, K, L, C), each pair's
+	gradient at the normalization's output, to the one at its input, y
+	(S + S*K, L, C) over the joint rows, whose statistics are mu and v (S + S*K,).
 	"""
 
 	yx, yr = split_rows(y, S, K)
@@ -231,14 +187,10 @@ def ln_rule(Gn, y, mu, v, S, K):
 
 
 def _pair_rule(rule, x, r, grad):
-	"""A tangermeme-style module rule, `rule(module, grad_input,
-	grad_output)`, applied to P pairs: x and r (P, M) are each pair's
-	sequence and reference inputs and grad (P, M) the gradient at each
-	pair's output. Returns the sequence half of the rule's gradient, (P, M).
-
-	The rule sees what tangermeme's hook gives it, the two halves stacked
-	along the first axis, with the same gradient on both halves; a
-	sequence row's gradient never depends on its reference row's."""
+	"""The sequence half of the gradient that a tangermeme module rule gives P
+	pairs, (P, M), from their inputs x and r and the gradient at their outputs,
+	(P, M) each. The rule gets the two halves stacked, as from tangermeme's hook.
+	"""
 
 	module = types.SimpleNamespace(input=torch.cat([x, r]), dim=-1)
 	grad_in, = rule(module, None, (torch.cat([grad, grad]),))
@@ -246,29 +198,13 @@ def _pair_rule(rule, x, r, grad):
 
 
 def profile_head_rule(logits, S, K, output):
-	"""The profile objective of each row, and its DeepLIFT gradient at the
-	logits for each pair.
+	"""The profile objective of each row, (S + S*K,), and each pair's DeepLIFT
+	gradient at the logits, (S*K, M), from the flattened logits (S + S*K, M).
 
-	logits (S + S*K, M) holds each row's flattened logits, sequences, then
-	their references. `output` is "profile", `ProfileWrapper`'s
-	``sum(z * softmax(z))`` of the mean-centered logits z, or
-	"negative_entropy", `NegativeEntropyWrapper`'s ``sum(p * log_softmax(l))``
-	with p the softmax. The product is tangermeme's `_bilinear` midpoint
-	rule: each operand's gradient is the mean of the other operand's
-	sequence and reference values, times the upstream gradient of one. The
-	softmax and log-softmax gradients are their rules', `_softmax` and
-	`_log_softmax`, applied to the pairs; the gradients of the two
-	branches sum where autograd sums them, at their shared input, and the
-	mean-centering is linear.
-
-
-	Returns
-	-------
-	y: torch.Tensor, shape=(S + S*K,)
-		The objective of every row.
-
-	grad: torch.Tensor, shape=(S*K, M)
-		Each pair's gradient at the logits.
+	The objective is that of `ProfileWrapper` or `NegativeEntropyWrapper`, as
+	`output` says. Their product takes tangermeme's `_bilinear` midpoint rule:
+	each operand's gradient is the mean of the other operand's sequence and
+	reference values.
 	"""
 
 	if output == "profile":
@@ -277,8 +213,7 @@ def profile_head_rule(logits, S, K, output):
 	M = logits.shape[-1]
 
 	def pairs(t):
-		"""The rows (S + S*K, M) as each pair's sequence and reference rows,
-		(S*K, M) each."""
+		"""The rows as each pair's sequence and reference rows, (S*K, M) each."""
 
 		return (h.expand(S, K, M).reshape(S * K, M) for h in split_rows(t, S, K))
 
@@ -301,17 +236,9 @@ def profile_head_rule(logits, S, K, output):
 
 
 def backward_pass(G0, saved, z0, blocks, rs, S, K):
-	"""The backward over the S*K pairs, from the final residual stream to
-	iconv's output: G0, the gradient at the stream, (L, C) when every pair
-	shares it, as the count gradient, or (S, K, L, C), -> (S*K, C, L).
-
-	Each block computes ``h + linear2(GELU(linear1(conv_norm(h)))) * rs``.
-	Backwards through each, last block first: the ordinary gradient through
-	the scale and linear2, the rescale rule at the GELU, the ordinary
-	gradient through linear1, the normalization rule pushed back through the
-	depthwise convolution, and the residual. Then the stem GELU's rescale
-	rule, in its (C, L) layout. G0 enters broadcast over the pairs, without
-	a copy. On CUDA this function runs compiled.
+	"""The backward over the S*K pairs, from G0, the gradient at the final residual
+	stream, to the one at iconv's output, (S*K, C, L). G0 is (S, K, L, C), or
+	(L, C) when every pair shares it. On CUDA this function runs compiled.
 	"""
 
 	L, C = G0.shape[-2:]
@@ -326,14 +253,11 @@ def backward_pass(G0, saved, z0, blocks, rs, S, K):
 
 
 def epilogue(m, X1h, y_x, y_r, S, K):
-	"""Each pair's convergence delta, and each sequence's hypothetical
-	attributions averaged over its K references.
+	"""Each sequence's hypothetical attributions averaged over its K references,
+	(S, 4, L), and each pair's convergence delta, (S, K).
 
-	m (S*K, 4, L) holds the multipliers, X1h (S + S*K, 4, L) the joint
-	one-hot rows, and y_x (S,) and y_r (S, K) the attributed outputs. The
-	delta is `deep_lift_shap`'s, |(y_x - y_r) - sum((x - r) * m)|, and each
-	pair's attributions are tangermeme's `hypothetical_attributions`.
-	Returns the attributions (S, 4, L) and the deltas (S, K). On CUDA this
+	m (S*K, 4, L) holds the multipliers, X1h (S + S*K, 4, L) the joint one-hot
+	rows, and y_x (S,) and y_r (S, K) the attributed outputs. On CUDA this
 	function runs compiled.
 	"""
 
@@ -346,24 +270,19 @@ def epilogue(m, X1h, y_x, y_r, S, K):
 
 
 def step_bytes(S, K, L, C, H, n_blocks, itemsize=4, n_channels=0):
-	"""The bytes one step of S sequences with K references each allocates on
-	the device, estimated analytically.
+	"""An estimate of the bytes one step of S sequences with K references each
+	allocates on the device, for a profile head of `n_channels` channels or, at 0,
+	the log-counts.
 
-	A step forwards R = S(K + 1) rows and runs the backward over P = SK
-	pairs, all of length L. Per row: kept from the forward to the backward,
-	z0 (C x L) and, per block, y (L x C) and u (L x H); the forward's
-	transients, counted as if none were reused (the residual stream, yhat,
-	the GELU's output, linear2's output and the new stream: 4 (L x C) +
-	(L x H)); the one-hot (4 x L) and its int8 copy (4 x L bytes). Per pair:
-	the backward's transients, counted the same way (3 (L x C) + 2 (L x H)),
-	and the multipliers (4 x L). The forward's and the backward's transients
-	never coexist, so the sum overestimates by the smaller of the two.
-	For a profile head of `n_channels` channels, also the logits and their
-	softmaxes per row (3 n_channels x L), and per pair the head's gradient
-	at the stream (L x C) and the rule's transients (8 n_channels x L).
+	Transients are counted as if none were reused, and those of the forward and
+	the backward never coexist, so it overestimates by the smaller of the two.
 	cuDNN's workspace and the weights are not counted.
 	"""
 
+	# Per row: z0 and each block's y and u, the forward's transients, the
+	# one-hot and its int8 copy, and the logits and their softmaxes. Per pair:
+	# the backward's transients, the multipliers, and the profile head's
+	# gradient at the stream and its rule's transients.
 	rows, pairs = S * (K + 1), S * K
 	per_row = (itemsize * L * (C + n_blocks * (C + H))
 		+ itemsize * L * (4 * C + H) + itemsize * 4 * L + 4 * L
@@ -374,11 +293,9 @@ def step_bytes(S, K, L, C, H, n_blocks, itemsize=4, n_channels=0):
 
 
 def _joint_rows(X, references, S, pin_memory):
-	"""A step's rows ``[x_0..x_{S-1}, r_00..r_{S-1,K-1}]`` as one int8
-	one-hot (S + S*K, 4, L), padded with the last sequence and its
-	references, in pinned memory if `pin_memory`.
-
-	X (n, 4, L) and references (n, K, 4, L), n <= S, are int8 one-hots.
+	"""A step's joint rows as one int8 one-hot (S + S*K, 4, L), from X (n, 4, L) and
+	references (n, K, 4, L). With n < S, the last sequence and its references are
+	repeated.
 	"""
 
 	n, K = references.shape[:2]
@@ -393,40 +310,13 @@ def _joint_rows(X, references, S, pin_memory):
 
 
 class Engine:
-	"""DeepLIFT/DeepSHAP attributions of a Cherimoya model's count head or
-	profile: what ``deep_lift_shap(Wrapper(ControlWrapper(model), group), X,
-	hypothetical=True, ...)`` computes, with `LogCountWrapper`,
-	`ProfileWrapper` or `NegativeEntropyWrapper` as the wrapper.
+	"""DeepLIFT/SHAP attributions of a Cherimoya model's log-count or profile, as
+	``deep_lift_shap(Wrapper(ControlWrapper(model), group), X,
+	hypothetical=True, ...)`` computes them.
 
-	The engine works in steps of S whole sequences, each with its K
-	references. A step's joint rows are forwarded once, the backward runs
-	over the S*K pairs, and the hypothetical attributions are averaged over
-	each sequence's references on the device. A last step with fewer than S
-	sequences is padded by repeating its last sequence and references, so
-	that every step has the same shapes, and the padded rows are dropped.
-
-	On the CPU, S is 8. On CUDA:
-
-	* S is the largest that `step_bytes` estimates fits both `MEM_BUDGET`
-	  and `FREE_MEMORY_FRACTION` of the device memory the process can use,
-	  from 1 to 32.
-	* The forward, the backward and the epilogue run under torch.compile,
-	  fullgraph and with static shapes. The weights are arguments, so the
-	  blocks unroll into one graph each way and every matrix product stays
-	  an extern cuBLAS call. iconv, its input gradient and the count head run
-	  eagerly, with the default path's operations. Where torch.compile takes
-	  `isolate_recompiles` (torch 2.13 and later), each engine keeps its
-	  compiled code apart from other engines'; before that, engines share
-	  it (`compile_pass`). Compiling leaves the traced step's tensors in
-	  reference cycles, so a gc.collect() follows every step that compiled.
-	* Steps are pipelined. A step's inputs are copied from pinned memory,
-	  the step is queued, and its results are copied back into pinned
-	  memory, all without waiting; the host then waits for the previous step,
-	  once, on its event, and draws the next step's references while the
-	  device runs this one. PyTorch's pinned-memory allocator hands a buffer
-	  out again only after the copies queued on it have finished.
-	* An out-of-memory error in a step empties the allocator's cache, halves
-	  S and runs the step's sequences again. At S = 1 the error propagates.
+	The engine works in steps of S whole sequences. A last step with fewer is
+	padded, so that every step has the same shapes and nothing is compiled
+	again.
 
 
 	Parameters
@@ -459,7 +349,8 @@ class Engine:
 		such warning. Default is 1e-3.
 
 	seqs_per_step: int or None, optional
-		S, or None to choose it as described above. Default is None.
+		S. None means `CPU_SEQS_PER_STEP` on the CPU, and as many as the memory
+		allows on CUDA, up to `MAX_SEQS_PER_STEP`. Default is None.
 	"""
 
 	def __init__(self, model, output="logcounts", group=0, device=None,
@@ -508,8 +399,7 @@ class Engine:
 
 	def run(self, X, references=None, verbose=False, n_accept=0, accept=None):
 		"""The hypothetical attributions of X averaged over each sequence's
-		references, as ``deep_lift_shap(..., hypothetical=True)`` returns
-		them, with each pair's convergence delta and outputs.
+		references, with each pair's convergence delta and outputs.
 
 		One warning is given if a delta exceeds `warning_threshold`, and one
 		if the mean delta exceeds `RELATIVE_DELTA_MAX` of the mean output
@@ -523,9 +413,7 @@ class Engine:
 
 		references: torch.Tensor or None, optional
 			(N, K, 4, L) one-hot references, or None to draw `n_shuffles`
-			per sequence: reference k of every sequence is its dinucleotide
-			shuffle with the seed ``random_state + k``, as `deep_lift_shap`
-			draws it. Default is None.
+			per sequence. Default is None.
 
 		verbose: bool, optional
 			Whether to show a progress bar. Default is False.
@@ -611,10 +499,8 @@ class Engine:
 		return Result(attr, deltas, y_x, y_r)
 
 	def _step_size(self, N, K, L):
-		"""S: `seqs_per_step` if given, `CPU_SEQS_PER_STEP` on the CPU, and on
-		CUDA the most whose `step_bytes` fits the memory this process can use
-		(what is free plus what its caching allocator holds unused), within
-		the limits of the class docstring. Never more than N."""
+		"""S for N sequences: `seqs_per_step` if given, and otherwise what
+		`step_bytes` estimates fits on a GPU, or a constant on the CPU."""
 
 		if self.seqs_per_step is not None:
 			S = self.seqs_per_step
@@ -634,9 +520,10 @@ class Engine:
 		return min(S, N)
 
 	def _references(self, X, references, a, b, K):
-		"""The references of the sequences [a, b), (b - a, K, 4, L) int8: those
-		passed in, or drawn in one call to `dinucleotide_shuffle`, reference k
-		of each sequence with the seed random_state + k."""
+		"""The references of the sequences [a, b), (b - a, K, 4, L) int8: those passed
+		in, or reference k of each drawn with the seed random_state + k, as
+		tangermeme's `deep_lift_shap` draws it.
+		"""
 
 		if references is not None:
 			return references[a:b]
@@ -647,13 +534,9 @@ class Engine:
 		return drawn.view(b - a, K, *X.shape[1:])
 
 	def _head(self, hL):
-		"""The attributed log-count of each row from the final residual stream
-		hL (R, L, C): the model's count head, then `LogCountWrapper`'s group.
-
-		The control tracks `ControlWrapper` feeds are zeros, so their count
-		feature is log(0 + 1) = 0. The pooled stream is cast to the count
-		Linear's dtype where the model calls ``.float()``: the same operation
-		for float32 parameters, and float64 in a float64 model.
+		"""The attributed log-count of each row from the final residual stream hL
+		(R, L, C). The control tracks are zeros, so their count feature is
+		log(0 + 1) = 0.
 		"""
 
 		L = hL.shape[1]
@@ -666,14 +549,8 @@ class Engine:
 		return F.linear(pooled, self.Wl, self.bl)[:, self.group]
 
 	def _profile_head(self, hL, S, K):
-		"""The profile objective of each row and each pair's gradient at the
-		final residual stream, (S, K, L, C), from the stream hL (R, L, C).
-
-		The logits are the profile convolution's at positions [T, L - T)
-		for the attributed channels, flattened channel by channel as the
-		wrappers flatten them. The gradient at the logits is
-		`profile_head_rule`'s, and the convolution's input gradient, the call
-		autograd makes, carries it to the stream.
+		"""The profile objective of each row and each pair's gradient at the final
+		residual stream, (S, K, L, C), from the stream hL (R, L, C).
 
 		The rules run in float64, on the float32 logits. Their secants divide
 		the change in a softmax or a log-softmax by the change in a logit,
@@ -697,10 +574,9 @@ class Engine:
 		return y, G.transpose(1, 2).reshape(S, K, L, C)
 
 	def _step(self, inputs, S, K, G0):
-		"""One step on the engine's device: the joint rows (S + S*K, 4, L), an
-		int8 one-hot, -> the step's results, on the device. Each large
-		intermediate is released as soon as the next stage no longer needs
-		it."""
+		"""One step's results on the device, from its joint rows. Each large intermediate
+		is released as soon as the next stage no longer needs it.
+		"""
 
 		X1h = inputs.to(self.W0.dtype)
 		z0 = F.conv1d(X1h, self.W0, self.b0, padding=ICONV_PADDING)
@@ -724,9 +600,8 @@ class Engine:
 
 	def _steps(self, X, references, K, G0, consume):
 		"""Every step, in order; consume(a, b, out) receives the results of the
-		sequences [a, b) of each, (y_x, y_r, delta, attr), once they are on
-		the host. On CUDA a step is queued before the host waits for the one
-		before it (the class docstring)."""
+		sequences [a, b) of each, (y_x, y_r, delta, attr), on the host.
+		"""
 
 		N, _, L = X.shape
 

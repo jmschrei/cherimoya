@@ -3,12 +3,9 @@
 #          Jacob Schreiber <jmschreiber91@gmail.com>
 
 """
-This module contains performance measures that are used to evaluate the
-model but are not explicitly used as losses for optimization.
-
-IMPORTANT: MANY OF THESE FUNCTIONS ASSUME THE INPUTS TO BE PREDICTED LOG
-PROBABILITIES AND TRUE COUNTS. THE FIRST ARGUMENT MUST BE IN LOG SPACE
-AND THE SECOND ARGUMENT MUST BE IN COUNT SPACE FOR THESE FUNCTIONS.
+Performance measures that evaluate a model but are not losses it is trained
+with. A function whose arguments are `logps` and `true_counts` takes the
+predictions in log space and the observed signal in counts.
 """
 
 import torch
@@ -22,21 +19,14 @@ from .losses import _pool_groups
 
 
 def smooth_gaussian1d(x, kernel_sigma, kernel_width):
-	"""Smooth a signal along the sequence length axis.
+	"""Smooth a signal along the sequence length axis with a Gaussian kernel.
 
-	This function is a replacement for the scipy.ndimage.gaussian1d
-	function that works on PyTorch tensors. It applies a Gaussian kernel
-	to each position which is equivalent to applying a convolution across
-	the sequence with weights equal to that of a Gaussian distribution.
-	Each sequence, and each channel within the sequence, is smoothed
-	independently.
-
+	Each sequence, and each channel within it, is smoothed independently.
 
 	Parameters
 	----------
 	x: torch.tensor, shape=(n_sequences, n_channels, seq_len)
-		A tensor to smooth along the last axis. n_channels must be at
-		least 1.
+		A tensor to smooth along the last axis.
 
 	kernel_sigma: float
 		The standard deviation of the Gaussian to be applied.
@@ -65,23 +55,20 @@ def smooth_gaussian1d(x, kernel_sigma, kernel_width):
 def batched_smoothed_function(logps, true_counts, f, smooth_predictions=False, 
 	smooth_true=False, kernel_sigma=7, kernel_width=81, 
 	exponentiate_logps=False, batch_size=200):
-	"""Batch a calculation with optional smoothing.
-
-	Given a set of predicted and true values, apply some function to them in
-	a batched manner and store the results. Optionally, either the true values
-	or the predicted ones can be smoothed.
+	"""Apply a function to predicted and true values in batches, smoothing
+	either of them first if asked.
 
 
 	Parameters
 	----------
 	logps: torch.tensor
-		A tensor of the predicted log probability values.
+		The predicted log probabilities.
 
 	true_counts: torch.tensor
-		A tensor of the true values, usually integer counts.
+		The true values, usually integer counts.
 
 	f: function
-		A function to be applied to the predicted and true values.
+		The function to apply, which returns one value per example and channel.
 
 	smooth_predictions: bool, optional
 		Whether to apply a Gaussian filter to the predictions. Default is 
@@ -108,8 +95,8 @@ def batched_smoothed_function(logps, true_counts, f, smooth_predictions=False,
 
 	Returns
 	-------
-	results: torch.tensor
-		The results of applying the function to the tensor.
+	results: torch.tensor, shape=(n, n_channels)
+		The values the function returned.
 	"""
 
 	n = logps.shape[0]
@@ -140,29 +127,8 @@ def batched_smoothed_function(logps, true_counts, f, smooth_predictions=False,
 
 
 def _kl_divergence(probs1, probs2):
-	"""The KL-divergence between two tensors across the last axis.
-	
-	Computes the KL divergence in the last dimension of `probs1` and `probs2`
-	as KL(P1 || P2). `probs1` and `probs2` must be the same shape. For example,
-	if they are both A x B x L arrays, then the KL divergence of corresponding
-	L-arrays will be computed and returned in an A x B array. Does not
-	renormalize the arrays. If probs2[i] is 0, that value contributes 0.
-
-
-	Parameters
-	----------
-	probs1: torch.Tensor
-		A tensor of probabilities. This must not be log probabilities.
-
-	probs2: torch.Tensor
-		A tensor of probabilities. This must not be log probabilities.
-
-
-	Returns
-	-------
-	kl: torch.Tensor
-		The KL divergence for each element.
-	"""
+	"""KL(probs1 || probs2) across the last axis, of probabilities that are not
+	renormalized. A position where either is 0 contributes 0."""
 
 	idxs = ((probs1 != 0) & (probs2 != 0))
 	quot_ = torch.divide(probs1, probs2)
@@ -173,31 +139,26 @@ def _kl_divergence(probs1, probs2):
 
 
 def jensen_shannon_distance(logps, true_counts):
-	"""The Jensen-Shannon distance between two tensors across the last axis.
+	"""The Jensen-Shannon divergence between two tensors across the last axis.
 
-	Computes the Jensen-Shannon divergence in the last dimension of `logps` and
-	`true_counts`; despite the name, no square root is taken, so this is the
-	divergence rather than the distance. These two tensors must be the same
-	shape. For example, if they are both A x B x L arrays, then the divergence
-	of corresponding L-arrays will be computed and returned in an A x B array.
-	This will renormalize the
-	arrays so that each subarray sums to 1. If the sum of a subarray is 0, then
-	the resulting JSD will be NaN.
+	Despite the name, no square root is taken, so this is the divergence rather
+	than the distance. Both tensors are normalized to sum to 1 across the last
+	axis; where the counts sum to 0, the result is NaN.
 
 
 	Parameters
 	----------
 	logps: torch.Tensor
-		A tensor of log probabilities or logits. This must be in log space.
+		Log probabilities or logits.
 
-	true_counts: torch.Tensor
-		A tensor of true integer counts at each position.
+	true_counts: torch.Tensor, shape=logps.shape
+		The observed counts at each position.
 
 
 	Returns
 	-------
-	jsd: torch.Tensor
-		The Jensen-Shannon divergence for each element.
+	jsd: torch.Tensor, shape=logps.shape[:-1]
+		The Jensen-Shannon divergence of each element.
 	"""
 
 	probs1 = torch.exp(logps)
@@ -215,25 +176,22 @@ def jensen_shannon_distance(logps, true_counts):
 def pearson_corr(arr1, arr2):
 	"""The Pearson correlation between two tensors across the last axis.
 
-	Computes the Pearson correlation in the last dimension of `arr1` and `arr2`.
-	`arr1` and `arr2` must be the same shape. For example, if they are both
-	A x B x L arrays, then the correlation of corresponding L-arrays will be
-	computed and returned in an A x B array.
+	The correlation is 0 where either tensor is constant.
 
 
 	Parameters
 	----------
 	arr1: torch.Tensor
-		One of the tensor to correlate.
+		One of the tensors to correlate.
 
-	arr2: torch.Tensor
-		The other tensor to correlation.
+	arr2: torch.Tensor, shape=arr1.shape
+		The other tensor to correlate.
 
 
 	Returns
 	-------
-	correlation: torch.Tensor
-		The correlation for each element where `n` is arr1.shape[-1].
+	correlation: torch.Tensor, shape=arr1.shape[:-1]
+		The correlation of each element.
 	"""
 
 	mean1 = torch.mean(arr1, axis=-1).unsqueeze(-1)
@@ -253,32 +211,23 @@ def pearson_corr(arr1, arr2):
 def spearman_corr(arr1, arr2):
 	"""The Spearman correlation between two tensors across the last axis.
 
-	Computes the Spearman correlation in the last dimension of `arr1` and `arr2`.
-	`arr1` and `arr2` must be the same shape. For example, if they are both
-	A x B x L arrays, then the correlation of corresponding L-arrays will be
-	computed and returned in an A x B array.
-
-	Ranks are ordinal: ``argsort().argsort()`` assigns every element a
-	distinct rank, and ties are broken by position in the tensor rather
-	than shared as they would be under an average or dense ranking. For
-	the continuous values this is used on, ties are rare enough that the
-	difference does not show up; on heavily tied input it would.
+	Ties are broken by position in the tensor rather than given a shared rank,
+	so the result is not the usual Spearman correlation for heavily tied input.
 
 
 	Parameters
 	----------
 	arr1: torch.Tensor
-		One of the tensor to correlate. This can be any number of dimensions but the
-		correlation is calculated across the last dimension.
+		One of the tensors to correlate.
 
-	arr2: torch.Tensor
-		The other tensor to correlation.
+	arr2: torch.Tensor, shape=arr1.shape
+		The other tensor to correlate.
 
 
 	Returns
 	-------
-	correlation: torch.Tensor
-		The correlation for each element.
+	correlation: torch.Tensor, shape=arr1.shape[:-1]
+		The correlation of each element.
 	"""
 
 	ranks1 = arr1.argsort().argsort().type(torch.float32)
@@ -287,12 +236,7 @@ def spearman_corr(arr1, arr2):
 
 
 def mean_squared_error(arr1, arr2):
-	"""The mean squared error between two tensors averaged along the last axis.
-
-	Computes the element-wise squared error between two tensors and averages
-	these across the last dimension. `arr1` and `arr2` must be the same shape. 
-	For example, if they are both A x B x L arrays, then the MSE of 
-	corresponding L-arrays will be computed and returned in an A x B array.
+	"""The mean squared error between two tensors across the last axis.
 
 
 	Parameters
@@ -300,14 +244,14 @@ def mean_squared_error(arr1, arr2):
 	arr1: torch.Tensor
 		A tensor of values.
 
-	arr2: torch.Tensor
-		Another tensor of values with the same shape as arr1.
+	arr2: torch.Tensor, shape=arr1.shape
+		Another tensor of values.
 
 
 	Returns
 	-------
-	mse: torch.Tensor
-		The L2 distance between two tensors.
+	mse: torch.Tensor, shape=arr1.shape[:-1]
+		The mean squared error of each element.
 	"""
 
 	return torch.mean(torch.square(arr1 - arr2), axis=-1)
@@ -316,106 +260,77 @@ def mean_squared_error(arr1, arr2):
 def calculate_performance_measures(logps, true_counts, pred_log_counts,
 	labels=None, kernel_sigma=7, kernel_width=81, smooth_true=False,
 	smooth_predictions=False, measures=None, signal_groups=None):
-	"""Calculates a set of performance measures given true and observed data.
+	"""Calculate a set of performance measures from predicted and observed data.
 
-	This function will take in observed readouts, predicted profiles, and
-	predicted counts, and calculate a series of specified performance measures
-	on them. Each performance measure could be calculated individually using
-	its function, but this function provides a wrapper around running any
-	number of them. The measures one can choose are:
+	The profile measures compare the observed and predicted profile of each
+	example and channel:
 
-	Profile performance measures:
+	- ``profile_mnll``: the multinomial negative log-likelihood of the observed
+	  profile.
+	- ``profile_jsd``: the Jensen-Shannon divergence.
+	- ``profile_pearson``: the Pearson correlation.
+	- ``profile_spearman``: the Spearman correlation.
 
-	- ``profile_mnll``: the multinomial log-likelihood of the observed
-	  profile given the predicted logits.
-	- ``profile_jsd``: the Jensen-Shannon divergence between the observed
-	  profile and the predicted probabilities.
-	- ``profile_pearson``: the Pearson correlation between the observed
-	  profile and the predicted probabilities.
-	- ``profile_spearman``: the Spearman correlation between the observed
-	  profiles and the predicted probabilities.
+	The count measures compare the observed and predicted log counts across
+	examples:
 
-	Count performance measures:
+	- ``count_pearson``: the Pearson correlation.
+	- ``count_spearman``: the Spearman correlation.
+	- ``count_mse``: the mean squared error.
 
-	- ``count_pearson``: the Pearson correlation between the observed log
-	  counts and the predicted log counts.
-	- ``count_spearman``: the Spearman correlation between the observed
-	  log counts and the predicted log counts.
-	- ``count_mse``: the mean-squared error between the observed log
-	  counts and the predicted log counts.
-
-	Optionally, one can choose to smooth the *observed* data before calculating
-	the profile correlations and JSD. It is important to note that this smoothing
-	is not being done on the predictions, but on the observed bp-resolution
-	counts, with the reasoning being that these counts are sparse due to their
-	bp resolution nature. The smoothing is done according to a Gaussian with a
-	sigma and kernel width as specified.
+	The observed profile, which is sparse at basepair resolution, can be smoothed
+	with a Gaussian before the profile correlations and divergence are taken.
 
 
 	Parameters
 	----------
 	logps: torch.Tensor, shape=(n, n_strands, length)
-		The predicted logits or log probabilities for each basepir for each strand. 
-		If the predictions are unstranded, this dimension must be 1.
+		The predicted logits or log probabilities of each channel.
 
 	true_counts: torch.Tensor, shape=(n, n_strands, length)
-		The integer counts of the number of reads per basepair in the observed data,
-		in any dtype. A dtype other than float32 or float64 is converted to
-		float32 a batch at a time.
+		The observed counts at each position, in any dtype. A dtype other than
+		float32 or float64 is converted to float32 a batch at a time.
 
 	pred_log_counts: torch.Tensor, shape=(n, n_outputs)
-		The predicted log counts for each example.
+		The predicted log counts of each example.
 
 	labels: torch.Tensor, shape=(n,) or None, optional
-		Whether each example is a peak (1) or a background locus (0).
-		When given, every requested measure is additionally computed on
-		the peak rows alone and returned under a ``within_peak_``
-		prefix, and ``auprc`` / ``auroc`` are added for separating the
-		two classes. Those two are scored against
-		``pred_log_counts[:, 0]`` — the first count output only — so for
-		a multi-group model they describe that group rather than the
-		model as a whole. ``signal_groups`` applies to the
-		``within_peak_`` measures exactly as it does to the others.
-		Default is None.
+		Whether each example is a peak (1) or a background locus (0). If given,
+		each measure is also computed on the peaks alone and returned under a
+		``within_peak_`` prefix, and ``auprc`` and ``auroc`` for separating the
+		two classes are added. Those two score the first count output only, so
+		for a model with several groups they describe the first. Default is
+		None.
 
 	kernel_sigma: int, optional
-		If smoothing the observed profile, the sigma to use in the Gaussian
-		smoothing. Default is 7.
+		The standard deviation of the Gaussian. Default is 7.
 
 	kernel_width: int, optional
-		If smoothing the observed profile, the kernel width to use in the Gaussian
-		smoothing. Default is 81.
+		The width of the Gaussian kernel. Default is 81.
 
 	smooth_true: bool, optional
-		Whether to smooth the observed data using a Gassian kernel. Default is False.
+		Whether to smooth the observed profile, for every profile measure but
+		``profile_mnll``. Default is False.
 
 	smooth_predictions: bool, optional
-		Whether to smooth the predicted values using a Gaussian kernel. Default is
-		False.
+		Whether to smooth the predicted profile. Default is False.
 
 	measures: None or list, optional
-		If a list of strings, each string should correspond to a performance measure
-		to calculate. If None, calculate all performance measures.
+		The names of the measures to calculate. If None, calculate all of them.
+		Default is None.
 
 	signal_groups: list of int or None, optional
-		Group sizes for the channel dimension of ``true_counts``. When
-		given, count metrics pool the true counts per group so a
-		``(+, -)`` pair contributes a single per-group target — matching
-		the per-group count head. When None and there is more than one
-		predicted count, behavior falls back to the legacy "all
-		channels summed into one total" target. Default is None.
+		The number of channels in each signal group. If given, the observed
+		counts are summed within each group, as the count head predicts them. If
+		None, they are summed over every channel, and each predicted count is
+		compared with that total. Default is None.
 
 
 	Returns
 	-------
 	measures_: dict of torch.Tensors
-		A dictionary where the keys are the names of performance measures and the
-		values are tensors containing the values. Each profile performance measure
-		has the shape (n, n_channels), and each count performance measure the
-		shape (n_groups,) when `signal_groups` is given and (n_outputs,)
-		otherwise. With `labels`, the measures on the peaks alone are added
-		under a ``within_peak_`` prefix, along with the floats ``auprc`` and
-		``auroc``.
+		The measures by name. A profile measure has shape (n, n_strands) and a
+		count measure (n_outputs,); ``auprc`` and ``auroc`` are floats.
 	"""
 
 	from sklearn.metrics import average_precision_score
@@ -424,8 +339,6 @@ def calculate_performance_measures(logps, true_counts, pred_log_counts,
 	if labels is not None:
 		in_peaks = labels == 1
 		
-		# `signal_groups` has to come along, or the within-peak count
-		# target pools differently from the outer one.
 		measures_ = calculate_performance_measures(
 			logps[in_peaks],
 			_signed_view(true_counts)[in_peaks].view(true_counts.dtype),
@@ -442,7 +355,6 @@ def calculate_performance_measures(logps, true_counts, pred_log_counts,
 			"within_peak_" + key: value for key, value in measures_.items()
 		}
 
-		# First count output only; see the `labels` docstring entry.
 		measures_['auprc'] = average_precision_score(labels, pred_log_counts[:, 0])
 		measures_['auroc'] = roc_auc_score(labels, pred_log_counts[:, 0])
 		
@@ -482,8 +394,7 @@ def calculate_performance_measures(logps, true_counts, pred_log_counts,
 	per_channel = _sum_counts(true_counts, -1)
 
 	if signal_groups is not None:
-		# A grouping that does not match the count head would otherwise
-		# score every prediction against the all-channel total.
+		# Any other grouping would score the predictions against wrong totals.
 		_validate_signal_groups(signal_groups)
 		if n_pred != len(signal_groups):
 			raise ValueError("signal_groups has {} groups but pred_log_counts "

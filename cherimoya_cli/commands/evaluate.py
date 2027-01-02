@@ -98,10 +98,9 @@ def run(args):
 		summits=parameters["summits"],
 	)
 
-	# The signals of the peaks and the negatives are kept apart rather than
-	# joined, which would hold them twice for a moment. Their inputs, which
-	# do not grow with the number of tracks, are joined, so the model sees
-	# the batches it did when the two were predicted together.
+	# The signals of the peaks and the negatives are not joined, which would hold
+	# them twice for a moment. Their inputs, which do not grow with the number of
+	# tracks, are.
 	y_parts = [examples[1]]
 	X_parts = [examples[0]]
 	X_ctl_parts = [examples[2]] if parameters["controls"] is not None else None
@@ -133,8 +132,7 @@ def run(args):
 		model_signal_groups = signal_groups
 
 	if parameters["reverse_complement_average"]:
-		# The reverse complement swaps the strands within each group but
-		# keeps the groups in order, as it does in training.
+		# The strands are swapped within each group, as in training.
 		signal_perm = channel_permutation_from_groups(model.signal_groups)
 		if X_ctl is not None:
 			control_perm = channel_permutation_from_groups(control_groups)
@@ -162,13 +160,11 @@ def run(args):
 
 		return y_hat_logits, y_hat_logcounts
 
-	# The loci are predicted a chunk at a time and only the measures of each
-	# locus are kept, so neither the logits of the whole set nor the
-	# measures' temporaries over it are ever held. A chunk is a whole number
-	# of batches, so the model sees the batches it would over the whole set,
-	# and the profile measures, which are computed locus by locus, are taken
-	# over slices of at most `_CHUNK_BYTES` of logits. The negatives need
-	# only their predicted counts.
+	# Only the measures of each locus are kept, so the logits of the whole set
+	# are never held. A chunk is a whole number of batches, so the model sees the
+	# batches it would over the whole set. The profile measures are computed locus
+	# by locus, over slices of at most `_CHUNK_BYTES` of logits. The negatives
+	# need only their predicted counts.
 	profile_names = [name for name in measure_names
 		if name.startswith("profile_")]
 	y_peaks = y_parts[0]
