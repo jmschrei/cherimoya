@@ -50,12 +50,6 @@ It gives attribution methods that find their targets in ``named_modules``, such
 as DeepLIFT/SHAP, a module to hook and a type to register a rule for. See
 :func:`cherimoya.deep_lift_shap.attribution_ops`.
 
-.. note::
-
-   Without gradients on a GPU, the inference megakernel runs instead of this
-   module, so a hook on ``block.conv`` does not fire there. It does with
-   gradients, and on the CPU.
-
 
 FusedDilatedConvNormFunc
 ------------------------
@@ -96,15 +90,16 @@ another order and differ by rounding. Second derivatives raise an error here too
 Inference megakernel
 --------------------
 
-Without gradients on a GPU, a block runs as two kernels. These need its linear
-weights in the precision of their products:
+Without gradients on a GPU, a block runs as two kernels, unless one of its layers
+has a hook or was replaced. The kernels need the linear weights in the precision
+of their products:
 
 * ``.eval()`` converts the weights once and keeps the result, outside of what
   ``torch.compile`` compiles. Without ``.eval()`` the predictions are the same,
   but every call converts the weights again. :doc:`../benchmarks` has the cost.
 * ``.train()`` drops the converted weights, and ``load_state_dict`` renews them.
   They are not in the state dict.
-* A weight that is written in place in evaluation mode, by hand or by an
-  :class:`~cherimoya.EMA` swap, makes the converted ones out of date.
+* A weight that is replaced or written in place in evaluation mode, by hand or by
+  an :class:`~cherimoya.EMA` swap, makes the converted ones out of date.
   :class:`~cherimoya.Cherimoya` notices and renews them before each call. A block
   that is compiled and called on its own needs another ``.eval()``.

@@ -774,11 +774,7 @@ class FusedDilatedConvNorm(torch.nn.Module):
 
 	It calls :func:`fused_dilated_conv_norm`. As a module it is a node that
 	attribution methods which walk the module tree, such as DeepLIFT, can hook
-	or replace.
-
-	When :class:`CheriBlock` uses its inference kernels, on CUDA without
-	gradients, they compute this operation and the module is not called, so a
-	hook here captures nothing. Attributions need gradients and are not affected.
+	or replace. :class:`CheriBlock` calls it whenever it has a hook.
 
 	Parameters
 	----------
@@ -869,9 +865,13 @@ class CheriBlock(torch.nn.Module):
 	  input their matrix products are in bf16, which trades precision for speed.
 	* On CUDA in training mode with gradients, the whole block as one
 	  differentiable function that keeps only the block's input for the backward
-	  pass, when no submodule has a hook and the kernels support the input.
+	  pass, when the kernels support the input.
 	* On CUDA otherwise, a fused kernel for the convolution and normalization
 	  and PyTorch operations for the rest.
+
+	The second and third do not call the submodules. A block whose submodules have
+	hooks or were replaced by other kinds, or whose ``residual_scale`` is a tensor,
+	runs as the fourth.
 
 	Parameters
 	----------
@@ -930,9 +930,12 @@ class CheriBlock(torch.nn.Module):
 		self.register_buffer('_w2_eval_bf16', None, persistent=False)
 		self.register_buffer('_w2_eval_native', None, persistent=False)
 
-		# A plain attribute, not a buffer: a tuple of ints that must
-		# stay out of the state dict.
+		# A plain attribute, not a buffer: it must stay out of the state dict.
 		self._eval_cache_version = None
+
+		# The two weights that the buffers came from. Holding them keeps their
+		# ids, which `_weight_versions` compares, from being given to others.
+		self._eval_cache_weights = None
 
 		# The tensors behind the three buffers, kept while training so that
 		# the next evaluation writes to the same memory. A CUDA graph reads
@@ -993,11 +996,19 @@ class CheriBlock(torch.nn.Module):
 		mode or clear it, keeping its memory, on entering training mode."""
 
 		super().train(mode)
-		if mode:
+		self._refresh_eval_cache()
+		return self
+
+	def _refresh_eval_cache(self):
+		"""Fill the cache of MLP weights if the inference kernels can use it, and
+		clear it otherwise."""
+
+		if self.training or not self._can_skip_submodules():
 			self._w1_eval_bf16 = None
 			self._w2_eval_bf16 = None
 			self._w2_eval_native = None
 			self._eval_cache_version = None
+			self._eval_cache_weights = None
 		else:
 			with torch.no_grad():
 				w2_folded = self.linear2.weight * self.residual_scale
@@ -1006,7 +1017,8 @@ class CheriBlock(torch.nn.Module):
 					self.linear1.weight.to(torch.bfloat16, copy=True),
 					w2_folded.to(torch.bfloat16), w2_folded))
 			self._eval_cache_version = self._weight_versions()
-		return self
+			self._eval_cache_weights = (self.linear1.weight,
+				self.linear2.weight)
 
 	def _in_eval_memory(self, tensors):
 		"""The tensors, copied to the memory of the last evaluation's if it
@@ -1026,7 +1038,9 @@ class CheriBlock(torch.nn.Module):
 		return held
 
 	def _weight_versions(self):
-		"""The version counters of the two weights the cache derives from.
+		"""What the cache derives from: the two weights, as their version counters
+		and ids, and the residual scale. None if the kernels that read the cache
+		cannot run this block.
 
 		A counter advances on every in-place write that does not go through
 		``.data``, such as an optimizer step or an EMA swap, so a cache whose
@@ -1035,40 +1049,64 @@ class CheriBlock(torch.nn.Module):
 		then counts as current, and an edit made inside that mode is not seen.
 		"""
 
+		if not self._can_skip_submodules():
+			return None
+
 		w1, w2 = self.linear1.weight, self.linear2.weight
 		if w1.is_inference() or w2.is_inference():
 			return None
-		return (w1._version, w2._version)
+		return (w1._version, w2._version, id(w1), id(w2), self.residual_scale)
+
+	def _has_original_layers(self):
+		"""Whether the submodules are what `__init__` builds, apart from the values
+		and the hidden width of their weights, and residual_scale is a number, so
+		that the weights tell what the block computes."""
+
+		# This runs several times per call of a block, and `self.conv` is slower.
+		get = self._modules.get
+		conv, activation = get('conv'), get('activation')
+		linear1, linear2 = get('linear1'), get('linear2')
+		return (type(conv) is FusedDilatedConvNorm
+			and conv.dilation == self.dilation
+			and type(linear1) is type(linear2) is torch.nn.Linear
+			and linear1._parameters.get('bias', 0) is None
+			and linear2._parameters.get('bias', 0) is None
+			and type(activation) is torch.nn.GELU
+			and activation.approximate == 'tanh'
+			and isinstance(self.residual_scale, (int, float))
+			and 'forward' not in conv.__dict__
+			and 'forward' not in linear1.__dict__
+			and 'forward' not in linear2.__dict__
+			and 'forward' not in activation.__dict__)
+
+	def _can_skip_submodules(self):
+		"""Whether the kernels, which read the weights and call no submodule, give
+		what calling the submodules would."""
+
+		return self._has_original_layers() and not _has_hooks(self.children())
 
 	def _can_use_inference_path(self, X):
 		"""Whether the inference kernels can run this input. 16 is the smallest
 		BLOCK_HK that the kernel autotunes over, and Triton's smallest reduction
 		width for a dot."""
 
-		hidden = self.expansion * self.n_filters
 		return (HAS_TRITON
 			and X.is_cuda
 			and not torch.is_grad_enabled()
-			and hidden % 16 == 0
-			and self.n_filters >= 16)
+			and self.n_filters >= 16
+			and self._can_skip_submodules()
+			and self.linear1.weight.shape[0] % 16 == 0)
 
 	def _can_use_training_path(self, X):
 		"""Whether the block runs as one differentiable function.
 
-		That function calls none of the submodules, so none can have a hook or
-		have been replaced by another type. The GPU and the shape of the input
-		decide the rest, in `_block_kernels.supports`."""
+		The GPU and the shapes of the input and weights are checked in
+		`_block_kernels.supports`."""
 
 		return (HAS_TRITON
 			and self.training
 			and torch.is_grad_enabled()
-			and type(self.conv) is FusedDilatedConvNorm
-			and type(self.linear1) is torch.nn.Linear
-			and type(self.linear2) is torch.nn.Linear
-			and type(self.activation) is torch.nn.GELU
-			and self.activation.approximate == 'tanh'
-			and not _has_hooks(self.children())
-			and self.linear1.bias is None and self.linear2.bias is None
+			and self._can_skip_submodules()
 			and _block_kernels.supports(X, self.conv.conv_weight,
 				self.linear1.weight))
 

@@ -14,7 +14,6 @@ import torch
 from ._utils import _has_hooks
 from ._utils import _is_same_padded
 from .cheri import CheriBlock
-from .cheri import FusedDilatedConvNorm
 from .cherimoya import Cherimoya
 
 
@@ -33,11 +32,7 @@ def not_standard(model, profile=True):
 		return "the model has no blocks"
 	if any(type(block) is not CheriBlock for block in model.blocks):
 		return "a block is not a CheriBlock"
-	if not all(type(block.conv) is FusedDilatedConvNorm
-			and _is_tanh_gelu(block.activation)
-			and type(block.linear1) is type(block.linear2) is torch.nn.Linear
-			and block.linear1.bias is None and block.linear2.bias is None
-			for block in model.blocks):
+	if not all(block._has_original_layers() for block in model.blocks):
 		return "a layer of a block was replaced"
 	if not (_is_same_padded(model.iconv) and _is_tanh_gelu(model.igelu)
 			and type(model.linear) is torch.nn.Linear
